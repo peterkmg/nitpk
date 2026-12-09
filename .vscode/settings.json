@@ -1,0 +1,6 @@
+{
+  "goose.compilerPath": "goose",
+  "goose.checkOnSave": true,
+  "goose.checkTimeout": 15000,
+  "goose.runArguments": []
+}

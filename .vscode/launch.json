@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug xdg-configure on the selected display",
+      "type": "lldb-dap",
+      "request": "launch",
+      "debugAdapterExecutable": "/usr/bin/goose-dap",
+      "preLaunchTask": "Build xdg-configure for debugging",
+      "program": "${workspaceFolder}/.lit/cache/xdg-configure/probe",
+      "cwd": "${workspaceFolder}",
+      "sourceMap": [
+        ["${workspaceFolder}/.lit/cache/xdg-configure", "${workspaceFolder}/tests/xdg-configure"]
+      ]
+    }
+  ]
+}
