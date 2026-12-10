@@ -12,6 +12,8 @@ static struct wl_surface *surface;
 static struct xdg_surface *role;
 static struct xdg_toplevel *toplevel;
 static uint32_t configure_serial;
+static uint32_t compositor_adv_version;
+static uint32_t shell_adv_version;
 static bool configured;
 static bool closed;
 
@@ -23,9 +25,12 @@ static const struct xdg_wm_base_listener shell_listener = { .ping = ping };
 
 static void global_added(void *data, struct wl_registry *reg, uint32_t name,
                          const char *interface, uint32_t version) {
-    if (!compositor && !strcmp(interface, wl_compositor_interface.name))
+    if (!compositor && !strcmp(interface, wl_compositor_interface.name)) {
+        compositor_adv_version = version;
         compositor = wl_registry_bind(reg, name, &wl_compositor_interface, 1);
+    }
     if (!shell && !strcmp(interface, xdg_wm_base_interface.name)) {
+        shell_adv_version = version;
         shell = wl_registry_bind(reg, name, &xdg_wm_base_interface, 1);
         if (shell) xdg_wm_base_add_listener(shell, &shell_listener, NULL);
     }
@@ -93,6 +98,14 @@ uint8_t acknowledge_and_destroy(uint32_t serial) {
     xdg_surface_destroy(role);
     wl_surface_destroy(surface);
     return wl_display_roundtrip(display) >= 0;
+}
+
+uint32_t compositor_advertised_version(void) {
+    return compositor_adv_version;
+}
+
+uint32_t shell_advertised_version(void) {
+    return shell_adv_version;
 }
 
 void disconnect_shell(void) {
