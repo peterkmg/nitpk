@@ -1,6 +1,19 @@
 // Lifecycle, configure tracking, role validation, and dispatch for xdg_surface.
 namespace core;
 
+// Reports whether `xs` currently has a live toplevel or popup role attached.
+//
+// **Parameters**
+//
+// - `xs` — `xdg_surface` entity to inspect.
+//
+// **Returns**
+//
+// `true` if `xs.toplevel` or `xs.popup` is a valid handle, `false` if roleless.
+fn has_xdg_role(xs: XdgSurface&) -> bool {
+  is_valid(xs.toplevel) || is_valid(xs.popup)
+}
+
 // Validates that `call.handle` is a live roleless `xdg_surface` whose `wl_surface` permits `desired`.
 // Posts `already_constructed` or `wm_base.role` on conflict so callers can proceed directly to role creation.
 //
@@ -28,7 +41,7 @@ fn check_xdg_role_slot(
   let xs .= state.xdg_surfaces[call.handle.slot];
 
   // if xdg_surface already has a toplevel or popup role, post already_constructed error
-  guard !is_valid(xs.toplevel) && !is_valid(xs.popup) else {
+  guard !has_xdg_role(xs) else {
     post_error(srv, tx, call, xdg::SURFACE_ERROR_ALREADY_CONSTRUCTED, "xdg_surface already has a role");
     return Handle {}, false;
   }
@@ -36,20 +49,9 @@ fn check_xdg_role_slot(
   let surf_h = xs.surface;
   if has_slot(state.surfaces, surf_h) {
     let existing = state.surfaces[surf_h.slot].role;
-    let conflict = match desired {
-      XdgToplevel => match existing {
-        XdgPopup => true,
-        _ => false,
-      },
-      XdgPopup => match existing {
-        XdgToplevel => true,
-        _ => false,
-      },
-      None => false,
-    };
 
     // if wl_surface was previously assigned a different permanent role, post wm_base.role error
-    guard !conflict else {
+    guard existing == SurfaceRole.None || existing == desired else {
       let err_id = wm_error_target(state, call.handle, call.obj_id);
       wire::post_error(
         srv,
@@ -86,28 +88,11 @@ fn create_xdg_surface(
   // if wm_base handle is stale, do nothing
   guard has_slot(state.wm_bases, call.handle);
 
-  let entry = wire::lookup_object(srv, call.client_slot, req.surface);
+  let surf_h, surf_ok = resolve_object(srv, state, call.client_slot, req.surface, ObjectKind.Surface);
 
-  // if req.surface is unbound, post wm_base.role error
-  guard entry else {
-    post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "unknown wl_surface");
-    return;
-  }
-
-  var surf_h = Handle {};
-  match entry.obj {
-    Surface s => {
-      surf_h = make_handle(s.slot, s.gen);
-    },
-    _ => {
-      post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "object is not a wl_surface");
-      return;
-    },
-  }
-
-  // if underlying wl_surface entity is defunct, post wm_base.role error
-  guard has_slot(state.surfaces, surf_h) else {
-    post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "defunct wl_surface");
+  // if req.surface is unbound, wrong type, or defunct, post wm_base.role error
+  guard surf_ok else {
+    post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "invalid wl_surface");
     return;
   }
 
@@ -165,10 +150,9 @@ fn destroy_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
   let wm_h = state.xdg_surfaces[call.handle.slot].wm_base;
 
   // if a toplevel or popup role object is still attached, post defunct_role_object error
-  guard !is_valid(state.xdg_surfaces[call.handle.slot].toplevel)
-    && !is_valid(state.xdg_surfaces[call.handle.slot].popup) else {
-      post_error(srv, tx, call, xdg::SURFACE_ERROR_DEFUNCT_ROLE_OBJECT, "xdg_surface destroyed before its role object");
-      return;
+  guard !has_xdg_role(state.xdg_surfaces[call.handle.slot]) else {
+    post_error(srv, tx, call, xdg::SURFACE_ERROR_DEFUNCT_ROLE_OBJECT, "xdg_surface destroyed before its role object");
+    return;
   }
 
   if has_slot(state.surfaces, surf_h) && same_handle(state.surfaces[surf_h.slot].xdg_surface, call.handle) {
@@ -206,7 +190,7 @@ fn set_window_geometry(
   let xs .= state.xdg_surfaces[call.handle.slot];
 
   // if no toplevel or popup role has been constructed yet, post not_constructed error
-  guard is_valid(xs.toplevel) || is_valid(xs.popup) else {
+  guard has_xdg_role(xs) else {
     post_error(srv, tx, call, xdg::SURFACE_ERROR_NOT_CONSTRUCTED, "xdg_surface has no role constructed");
     return;
   }
@@ -221,7 +205,7 @@ fn set_window_geometry(
     x: req.x,
     y: req.y,
     width: req.width,
-    height: req.height
+    height: req.height,
   };
 
   xs.has_geometry = true;
@@ -241,8 +225,8 @@ fn reset_xdg_configure_state(xs: XdgSurface&) {
   xs.has_acked = false;
 }
 
-// Appends an unacked configure serial to `xs`'s bounded FIFO (capacity 64), lazily compacting
-// consumed front slots when the backing array fills.
+// Appends an unacked configure serial to `xs`'s bounded FIFO (capacity `MAX_PENDING_SERIALS`),
+// lazily compacting consumed front slots when the backing array fills.
 //
 // **Parameters**
 //
@@ -251,10 +235,10 @@ fn reset_xdg_configure_state(xs: XdgSurface&) {
 //
 // **Returns**
 //
-// `true` if recorded, `false` if 64 unacked serials are already pending.
+// `true` if recorded, `false` if `MAX_PENDING_SERIALS` unacked serials are already pending.
 fn record_configure_serial(xs: XdgSurface&, serial: u32) -> bool {
-  // compact consumed front slots lazily only when the backing array hits capacity 64
-  if xs.pending_head > 0 && xs.pending_serials.len == 64 {
+  // compact consumed front slots lazily only when the backing array hits capacity
+  if xs.pending_head > 0 && xs.pending_serials.len == MAX_PENDING_SERIALS {
     let remain = xs.pending_serials.len - xs.pending_head;
     for i in remain {
       xs.pending_serials[i] = xs.pending_serials[xs.pending_head + i];
@@ -264,8 +248,8 @@ fn record_configure_serial(xs: XdgSurface&, serial: u32) -> bool {
     xs.pending_head = 0;
   }
 
-  // if 64 unacked serials are still pending after compaction, fail so caller defers configure
-  guard xs.pending_serials.len < 64 else { return false; }
+  // if unacked serial queue is still full after compaction, fail so caller defers configure
+  guard xs.pending_serials.len < MAX_PENDING_SERIALS else { return false; }
 
   xs.pending_serials.push(serial);
   return true;
@@ -283,14 +267,15 @@ fn record_configure_serial(xs: XdgSurface&, serial: u32) -> bool {
 // Allocated serial and `true` if emission should proceed, or `(0, false)` if deferred.
 fn begin_configure(state: State&, xdg_h: Handle) -> u32, bool {
   let serial = next_serial(state);
+  let xs .= state.xdg_surfaces[xdg_h.slot];
 
   // if unacked serial queue is full, mark configure_deferred to retry on next ack_configure
-  guard record_configure_serial(state.xdg_surfaces[xdg_h.slot], serial) else {
-    state.xdg_surfaces[xdg_h.slot].configure_deferred = true;
+  guard record_configure_serial(xs, serial) else {
+    xs.configure_deferred = true;
     return 0, false;
   }
 
-  state.xdg_surfaces[xdg_h.slot].configure_deferred = false;
+  xs.configure_deferred = false;
   return serial, true;
 }
 
@@ -390,9 +375,7 @@ fn emit_role_configure(
   xdg_h: Handle,
 ) -> bool {
   // if xdg_surface handle is stale, return false
-  guard has_slot(state.xdg_surfaces, xdg_h) else {
-    return false;
-  }
+  guard has_slot(state.xdg_surfaces, xdg_h) else { return false; }
 
   let top_h = state.xdg_surfaces[xdg_h.slot].toplevel;
   if has_slot(state.toplevels, top_h) {
@@ -418,63 +401,60 @@ fn emit_role_configure(
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_surface` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+//
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_xdg_surface(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::SURFACE_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, post invalid_method error
-      guard xdg::decode_surface_destroy(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if trailing payload bytes exist on destroy, report bad args
+      guard xdg::decode_surface_destroy(r) else { return DispatchResult.BadArgs; }
 
       destroy_xdg_surface(srv, tx, state, call);
     },
     xdg::SURFACE_REQ_GET_TOPLEVEL => {
       let req, ok = xdg::decode_surface_get_toplevel(r);
 
-      // if get_toplevel payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if get_toplevel payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       create_toplevel(srv, tx, state, call, req.id);
     },
     xdg::SURFACE_REQ_GET_POPUP => {
       let req, ok = xdg::decode_surface_get_popup(r);
 
-      // if get_popup payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if get_popup payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       create_popup(srv, tx, state, call, req);
     },
     xdg::SURFACE_REQ_SET_WINDOW_GEOMETRY => {
       let req, ok = xdg::decode_surface_set_window_geometry(r);
 
-      // if set_window_geometry payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if set_window_geometry payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       set_window_geometry(srv, tx, state, call, req);
     },
     xdg::SURFACE_REQ_ACK_CONFIGURE => {
       let req, ok = xdg::decode_surface_ack_configure(r);
 
-      // if ack_configure payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if ack_configure payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       if ack_configure(srv, tx, state, call, req.serial) {
         emit_role_configure(srv, tx, state, call.client_slot, call.handle);
       }
     },
-    _ => bad_opcode(srv, tx, call),
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }

@@ -24,53 +24,17 @@ fn resolve_popup_positioner(
   wm_err_id: u32,
   pos_obj_id: u32,
 ) -> Handle, bool {
-  let pos_entry = wire::lookup_object(srv, call.client_slot, pos_obj_id);
+  let pos_h, pos_ok = resolve_object(srv, state, call.client_slot, pos_obj_id, ObjectKind.XdgPositioner);
 
-  // if positioner object id is unknown, post invalid_positioner error and fail
-  guard pos_entry else {
+  // if positioner is missing, wrong type, defunct, or incomplete, post invalid_positioner error
+  guard pos_ok && is_positioner_complete(state.positioners[pos_h.slot]) else {
     wire::post_error(
       srv,
       tx,
       call.client_slot,
       wm_err_id,
       xdg::WM_BASE_ERROR_INVALID_POSITIONER,
-      "unknown xdg_positioner",
-    );
-
-    return Handle {}, false;
-  }
-
-  var pos_h = Handle {};
-  match pos_entry.obj {
-    XdgPositioner p => {
-      pos_h = Handle {
-        slot: p.slot,
-        gen: p.gen
-      };
-    },
-    _ => {
-      wire::post_error(
-        srv,
-        tx,
-        call.client_slot,
-        wm_err_id,
-        xdg::WM_BASE_ERROR_INVALID_POSITIONER,
-        "object is not an xdg_positioner",
-      );
-
-      return Handle {}, false;
-    },
-  }
-
-  // if positioner is defunct or missing size/anchor_rect, post invalid_positioner error and fail
-  guard has_slot(state.positioners, pos_h) && is_positioner_complete(state.positioners[pos_h.slot]) else {
-    wire::post_error(
-      srv,
-      tx,
-      call.client_slot,
-      wm_err_id,
-      xdg::WM_BASE_ERROR_INVALID_POSITIONER,
-      "incomplete xdg_positioner",
+      "invalid or incomplete xdg_positioner",
     );
 
     return Handle {}, false;
@@ -102,7 +66,7 @@ fn resolve_popup_parent(
   wm_err_id: u32,
   parent_obj_id: u32,
 ) -> Handle, bool {
-  // if parent_obj_id is null (unsupported without external parent protocols), post invalid_popup_parent
+  // if parent_obj_id is null (unsupported in v1), post invalid_popup_parent error
   guard parent_obj_id != 0 else {
     wire::post_error(
       srv,
@@ -116,46 +80,10 @@ fn resolve_popup_parent(
     return Handle {}, false;
   }
 
-  let parent_entry = wire::lookup_object(srv, call.client_slot, parent_obj_id);
+  let parent_h, parent_ok = resolve_object(srv, state, call.client_slot, parent_obj_id, ObjectKind.XdgSurface);
 
-  // if parent object id is unknown, post invalid_popup_parent error and fail
-  guard parent_entry else {
-    wire::post_error(
-      srv,
-      tx,
-      call.client_slot,
-      wm_err_id,
-      xdg::WM_BASE_ERROR_INVALID_POPUP_PARENT,
-      "unknown popup parent",
-    );
-
-    return Handle {}, false;
-  }
-
-  var parent_h = Handle {};
-  match parent_entry.obj {
-    XdgSurface ps => {
-      parent_h = Handle {
-        slot: ps.slot,
-        gen: ps.gen
-      };
-    },
-    _ => {
-      wire::post_error(
-        srv,
-        tx,
-        call.client_slot,
-        wm_err_id,
-        xdg::WM_BASE_ERROR_INVALID_POPUP_PARENT,
-        "popup parent is not an xdg_surface",
-      );
-
-      return Handle {}, false;
-    },
-  }
-
-  // if parent xdg_surface is defunct or equals this popup's surface, post invalid_popup_parent
-  guard has_slot(state.xdg_surfaces, parent_h) && !same_handle(parent_h, call.handle) else {
+  // if parent is missing, wrong type, defunct, or self-parented, post invalid_popup_parent
+  guard parent_ok && !same_handle(parent_h, call.handle) else {
     wire::post_error(
       srv,
       tx,
@@ -318,26 +246,31 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_popup` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_popup(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::POPUP_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, post invalid_method error
-      guard xdg::decode_popup_destroy(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if trailing payload bytes exist on destroy, report bad args
+      guard xdg::decode_popup_destroy(r) else { return DispatchResult.BadArgs; }
 
       destroy_popup(srv, tx, state, call);
     },
     xdg::POPUP_REQ_GRAB => {
       let _, ok = xdg::decode_popup_grab(r);
 
-      // if grab payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if grab payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
     },
-    _ => bad_opcode(srv, tx, call),
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }

@@ -1,6 +1,7 @@
 // Wire request router, wl_display/wl_registry dispatch, and O(client objects) client teardown.
 namespace core;
 
+import .wl.region;
 import .wl.surface;
 import .xdg.popup;
 import .xdg.positioner;
@@ -18,19 +19,21 @@ const MAX_FRAMES_PER_DRAIN: i64 = 64;
 // - `tx` — Shared transmit byte pool.
 // - `call` — Request metadata targeting `wl_display` (object ID 1).
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: binary::Reader&) {
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: binary::Reader&) -> DispatchResult {
   match call.opcode {
     wl::DISPLAY_REQ_SYNC => {
       let req, ok = wl::decode_display_sync(r);
 
-      // if sync payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if sync payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if callback id fails to bind, error was already posted so return
-      guard wire::bind_object(srv, tx, call.client_slot, req.callback, wire::Object.Callback, 1);
+      guard wire::bind_object(srv, tx, call.client_slot, req.callback, wire::Object.Callback, 1) else {
+        return DispatchResult.Ok;
+      }
 
       wl::send_callback_done(srv.out_buf, req.callback, 0);
       wire::queue_events(srv, tx, call.client_slot);
@@ -39,19 +42,20 @@ fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: bina
     wl::DISPLAY_REQ_GET_REGISTRY => {
       let req, ok = wl::decode_display_get_registry(r);
 
-      // if get_registry payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if get_registry payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if registry id fails to bind, error was already posted so return
-      guard wire::bind_object(srv, tx, call.client_slot, req.registry, wire::Object.Registry, 1);
+      guard wire::bind_object(srv, tx, call.client_slot, req.registry, wire::Object.Registry, 1) else {
+        return DispatchResult.Ok;
+      }
 
       wire::advertise_globals(srv, tx, call.client_slot, req.registry);
     },
-    _ => bad_opcode(srv, tx, call),
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }
 
 // Validates that a `wl_registry.bind` request matches the expected global interface and version range.
@@ -100,34 +104,45 @@ fn validate_global_bind(
 // - `state` — Core protocol entity state (used when binding `xdg_wm_base`).
 // - `call` — Request metadata targeting the `wl_registry` object.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_registry(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
-  // if opcode is not wl_registry.bind, post invalid_method error
-  guard call.opcode == wl::REGISTRY_REQ_BIND else {
-    bad_opcode(srv, tx, call);
-    return;
-  }
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_registry(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
+  // if opcode is not wl_registry.bind, report bad opcode
+  guard call.opcode == wl::REGISTRY_REQ_BIND else { return DispatchResult.BadOpcode; }
 
   let req, ok = wl::decode_registry_bind(r);
 
-  // if bind payload is malformed, post invalid_method error
-  guard ok else {
-    bad_args(srv, tx, call);
-    return;
-  }
+  // if bind payload is malformed, report bad args
+  guard ok else { return DispatchResult.BadArgs; }
 
   match req.name {
     wire::GLOBAL_COMPOSITOR => {
       // if interface or version check failed, error was already posted so return
-      guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, wl::COMPOSITOR_VERSION);
+      guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, wl::COMPOSITOR_VERSION) else {
+        return DispatchResult.Ok;
+      }
+
       wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Compositor, req.version);
     },
     wire::GLOBAL_XDG_WM_BASE => {
       // if interface or version check failed, error was already posted so return
-      guard validate_global_bind(srv, tx, call, req, xdg::WM_BASE_INTERFACE, xdg::WM_BASE_VERSION);
+      guard validate_global_bind(srv, tx, call, req, xdg::WM_BASE_INTERFACE, xdg::WM_BASE_VERSION) else {
+        return DispatchResult.Ok;
+      }
+
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
     },
     _ => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding"),
   }
+
+  return DispatchResult.Ok;
 }
 
 // Resolves `hdr.object_id` in the wire table and routes `payload` to its interface dispatcher,
@@ -167,47 +182,45 @@ fn dispatch_message(
 
   var r = binary::reader(payload);
 
-  match entry.obj {
-    Display => {
-      dispatch_display(srv, tx, call, r)
-    },
-    Registry => {
-      dispatch_registry(srv, tx, state, call, r)
-    },
-    Callback => {
-      bad_opcode(srv, tx, call)
-    },
-    Compositor => {
-      dispatch_compositor(srv, tx, state, call, r)
-    },
+  let res = match entry.obj {
+    Display => dispatch_display(srv, tx, call, r),
+    Registry => dispatch_registry(srv, tx, state, call, r),
+    Callback => DispatchResult.BadOpcode,
+    Compositor => dispatch_compositor(srv, tx, state, call, r),
     Surface s => {
       call.handle = make_handle(s.slot, s.gen);
-      dispatch_surface(srv, tx, state, call, r);
+      dispatch_surface(srv, tx, state, call, r)
     },
     Region reg => {
       call.handle = make_handle(reg.slot, reg.gen);
-      dispatch_region(srv, tx, state, call, r);
+      dispatch_region(srv, tx, state, call, r)
     },
     XdgWmBase wm => {
       call.handle = make_handle(wm.slot, wm.gen);
-      dispatch_wm_base(srv, tx, state, call, r);
+      dispatch_wm_base(srv, tx, state, call, r)
     },
     XdgPositioner pos => {
       call.handle = make_handle(pos.slot, pos.gen);
-      dispatch_positioner(srv, tx, state, call, r);
+      dispatch_positioner(srv, tx, state, call, r)
     },
     XdgSurface xs => {
       call.handle = make_handle(xs.slot, xs.gen);
-      dispatch_xdg_surface(srv, tx, state, call, r);
+      dispatch_xdg_surface(srv, tx, state, call, r)
     },
     XdgToplevel top => {
       call.handle = make_handle(top.slot, top.gen);
-      dispatch_toplevel(srv, tx, state, call, r);
+      dispatch_toplevel(srv, tx, state, call, r)
     },
     XdgPopup pop => {
       call.handle = make_handle(pop.slot, pop.gen);
-      dispatch_popup(srv, tx, state, call, r);
+      dispatch_popup(srv, tx, state, call, r)
     },
+  };
+
+  match res {
+    Ok => {},
+    BadArgs => bad_args(srv, tx, call),
+    BadOpcode => bad_opcode(srv, tx, call),
   }
 }
 

@@ -107,7 +107,7 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
 }
 
 // Emits `xdg_toplevel.configure` followed by `xdg_surface.configure`, or defers emission
-// when the surface's 64-entry unacked configure serial queue is full.
+// when the surface's unacked configure serial queue is full.
 //
 // **Parameters**
 //
@@ -131,16 +131,16 @@ fn emit_toplevel_configure(
   guard ok;
 
   var states: u8[..16] = [];
-  if state.toplevels[top_h.slot].maximized {
+  let top .= state.toplevels[top_h.slot];
+  if top.maximized {
     push_state_u32le(states, xdg::TOPLEVEL_STATE_MAXIMIZED);
   }
 
-  if state.toplevels[top_h.slot].fullscreen {
+  if top.fullscreen {
     push_state_u32le(states, xdg::TOPLEVEL_STATE_FULLSCREEN);
   }
 
-  let top_id = state.toplevels[top_h.slot].object_id;
-  xdg::send_toplevel_configure(srv.out_buf, top_id, 0, 0, states);
+  xdg::send_toplevel_configure(srv.out_buf, top.object_id, 0, 0, states);
   finish_configure(srv, tx, state, client_slot, xdg_h, serial);
 }
 
@@ -190,14 +190,14 @@ fn set_toplevel_flag(
 // - `state` — Core state owning the `toplevel` pool.
 // - `call` — Request metadata targeting the `xdg_toplevel`.
 // - `bound` — Whether to update minimum or maximum size hints.
-// - `size` — Requested bound `(width, height)` stored in `Rect.width` and `Rect.height`.
+// - `size` — Requested width/height bound.
 fn set_toplevel_size_bound(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
   bound: SizeBound,
-  size: Rect,
+  size: Size,
 ) {
   // if toplevel handle is stale, do nothing
   guard has_slot(state.toplevels, call.handle);
@@ -263,26 +263,12 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
     return;
   }
 
-  let entry = wire::lookup_object(srv, call.client_slot, parent_obj_id);
+  let parent_h, parent_ok = resolve_object(srv, state, call.client_slot, parent_obj_id, ObjectKind.XdgToplevel);
 
-  // if parent object id is unknown, post invalid_parent error
-  guard entry else {
-    post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "unknown parent toplevel");
+  // if parent object id is unknown, wrong type, or defunct, post invalid_parent error
+  guard parent_ok else {
+    post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "invalid parent toplevel");
     return;
-  }
-
-  var parent_h = Handle {};
-  match entry.obj {
-    XdgToplevel p => {
-      parent_h = Handle {
-        slot: p.slot,
-        gen: p.gen
-      };
-    },
-    _ => {
-      post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "parent is not an xdg_toplevel");
-      return;
-    },
   }
 
   // walk the ancestor chain to reject self-parenting or cycles before mutating parent
@@ -299,64 +285,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
   state.toplevels[call.handle.slot].parent = parent_h;
 }
 
-// Decodes and validates no-op metadata and interactive requests on an `xdg_toplevel`.
-//
-// **Parameters**
-//
-// - `srv` — Wire server used for error delivery.
-// - `tx` — Shared transmit byte pool.
-// - `call` — Request metadata targeting the `xdg_toplevel` object.
-// - `r` — Payload reader positioned at the request arguments.
-fn dispatch_toplevel_meta(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: binary::Reader&) {
-  match call.opcode {
-    xdg::TOPLEVEL_REQ_SET_TITLE => {
-      let _, ok = xdg::decode_toplevel_set_title(r);
-
-      // if set_title payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-    },
-    xdg::TOPLEVEL_REQ_SET_APP_ID => {
-      let _, ok = xdg::decode_toplevel_set_app_id(r);
-
-      // if set_app_id payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-    },
-    xdg::TOPLEVEL_REQ_SHOW_WINDOW_MENU => {
-      let _, ok = xdg::decode_toplevel_show_window_menu(r);
-
-      // if show_window_menu payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-    },
-    xdg::TOPLEVEL_REQ_MOVE => {
-      let _, ok = xdg::decode_toplevel_move(r);
-
-      // if move payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-    },
-    xdg::TOPLEVEL_REQ_SET_MINIMIZED => {
-      // if trailing payload bytes exist on set_minimized, post invalid_method error
-      guard xdg::decode_toplevel_set_minimized(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
-    },
-    _ => bad_opcode(srv, tx, call),
-  }
-}
-
-// Decodes and executes state-toggle requests (`maximized`/`fullscreen`) on an `xdg_toplevel`.
+// Decodes and executes state-toggle and metadata requests on an `xdg_toplevel`.
 //
 // **Parameters**
 //
@@ -365,47 +294,58 @@ fn dispatch_toplevel_meta(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_toplevel` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_toplevel_state(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+//
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_toplevel_state(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::TOPLEVEL_REQ_SET_MAXIMIZED => {
-      // if trailing payload bytes exist on set_maximized, post invalid_method error
-      guard xdg::decode_toplevel_set_maximized(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard xdg::decode_toplevel_set_maximized(r) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Maximized, true);
     },
     xdg::TOPLEVEL_REQ_UNSET_MAXIMIZED => {
-      // if trailing payload bytes exist on unset_maximized, post invalid_method error
-      guard xdg::decode_toplevel_unset_maximized(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard xdg::decode_toplevel_unset_maximized(r) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Maximized, false);
     },
     xdg::TOPLEVEL_REQ_SET_FULLSCREEN => {
       let _, ok = xdg::decode_toplevel_set_fullscreen(r);
-      // if set_fullscreen payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Fullscreen, true);
     },
     xdg::TOPLEVEL_REQ_UNSET_FULLSCREEN => {
-      // if trailing payload bytes exist on unset_fullscreen, post invalid_method error
-      guard xdg::decode_toplevel_unset_fullscreen(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard xdg::decode_toplevel_unset_fullscreen(r) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Fullscreen, false);
     },
-    _ => dispatch_toplevel_meta(srv, tx, call, r),
+    xdg::TOPLEVEL_REQ_SET_TITLE => {
+      let _, ok = xdg::decode_toplevel_set_title(r);
+      guard ok else { return DispatchResult.BadArgs; }
+    },
+    xdg::TOPLEVEL_REQ_SET_APP_ID => {
+      let _, ok = xdg::decode_toplevel_set_app_id(r);
+      guard ok else { return DispatchResult.BadArgs; }
+    },
+    xdg::TOPLEVEL_REQ_SHOW_WINDOW_MENU => {
+      let _, ok = xdg::decode_toplevel_show_window_menu(r);
+      guard ok else { return DispatchResult.BadArgs; }
+    },
+    xdg::TOPLEVEL_REQ_MOVE => {
+      let _, ok = xdg::decode_toplevel_move(r);
+      guard ok else { return DispatchResult.BadArgs; }
+    },
+    xdg::TOPLEVEL_REQ_SET_MINIMIZED => {
+      guard xdg::decode_toplevel_set_minimized(r) else { return DispatchResult.BadArgs; }
+    },
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }
 
 // Decodes and executes `xdg_toplevel` requests (lifecycle, size hints, parent, resize, states).
@@ -417,68 +357,50 @@ fn dispatch_toplevel_state(srv: wire::Server&, tx: slice_pool<u8>&, state: State
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_toplevel` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+//
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_toplevel(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::TOPLEVEL_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, post invalid_method error
-      guard xdg::decode_toplevel_destroy(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard xdg::decode_toplevel_destroy(r) else { return DispatchResult.BadArgs; }
       destroy_toplevel(srv, tx, state, call);
     },
     xdg::TOPLEVEL_REQ_SET_MIN_SIZE => {
       let req, ok = xdg::decode_toplevel_set_min_size(r);
-
-      // if set_min_size payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
-      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Min, Rect {
+      guard ok else { return DispatchResult.BadArgs; }
+      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Min, Size {
         width: req.width,
-        height: req.height,
-        ..
+        height: req.height
       });
     },
     xdg::TOPLEVEL_REQ_SET_MAX_SIZE => {
       let req, ok = xdg::decode_toplevel_set_max_size(r);
-      // if set_max_size payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
-      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Max, Rect {
+      guard ok else { return DispatchResult.BadArgs; }
+      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Max, Size {
         width: req.width,
-        height: req.height,
-        ..
+        height: req.height
       });
     },
     xdg::TOPLEVEL_REQ_SET_PARENT => {
       let req, ok = xdg::decode_toplevel_set_parent(r);
-
-      // if set_parent payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_parent(srv, tx, state, call, req.parent);
     },
     xdg::TOPLEVEL_REQ_RESIZE => {
       let req, ok = xdg::decode_toplevel_resize(r);
-
-      // if resize payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
+      guard ok else { return DispatchResult.BadArgs; }
       validate_resize_edge(srv, tx, call, req.edges);
     },
-    _ => dispatch_toplevel_state(srv, tx, state, call, r),
+    _ => { return dispatch_toplevel_state(srv, tx, state, call, r); },
   }
+
+  return DispatchResult.Ok;
 }

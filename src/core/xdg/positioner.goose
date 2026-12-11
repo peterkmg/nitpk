@@ -165,24 +165,31 @@ fn compute_popup_pos(pos: XdgPositioner&) -> i32, i32 {
 // - `state` — Core state owning the positioner pool.
 // - `call` — Request metadata targeting the `xdg_positioner` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn apply_positioner_geom(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+//
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn apply_positioner_geom(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::POSITIONER_REQ_SET_SIZE => {
       let req, ok = xdg::decode_positioner_set_size(r);
 
-      // if set_size payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if set_size payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
         post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "positioner size must be positive");
-        return;
+        return DispatchResult.Ok;
       }
 
       let pos .= state.positioners[call.handle.slot];
@@ -193,19 +200,16 @@ fn apply_positioner_geom(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
     xdg::POSITIONER_REQ_SET_ANCHOR_RECT => {
       let req, ok = xdg::decode_positioner_set_anchor_rect(r);
 
-      // if set_anchor_rect payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if set_anchor_rect payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if anchor rect width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
         post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "positioner anchor rect size must be positive");
-        return;
+        return DispatchResult.Ok;
       }
 
       let pos .= state.positioners[call.handle.slot];
@@ -213,66 +217,27 @@ fn apply_positioner_geom(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
         x: req.x,
         y: req.y,
         width: req.width,
-        height: req.height
+        height: req.height,
       };
-
       pos.has_anchor_rect = true;
     },
-    _ => bad_opcode(srv, tx, call),
-  }
-}
+    xdg::POSITIONER_REQ_SET_OFFSET => {
+      let req, ok = xdg::decode_positioner_set_offset(r);
 
-// Updates validated enum properties (`anchor` and `gravity`) on an `xdg_positioner`.
-//
-// **Parameters**
-//
-// - `srv` — Wire server used for error delivery.
-// - `tx` — Shared transmit byte pool.
-// - `state` — Core state owning the positioner pool.
-// - `call` — Request metadata targeting the `xdg_positioner` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
-fn apply_positioner_enum(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
-  match call.opcode {
-    xdg::POSITIONER_REQ_SET_ANCHOR => {
-      let req, ok = xdg::decode_positioner_set_anchor(r);
-      // if set_anchor payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-      // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
-
-      // if anchor enum is out of range, post invalid_input error
-      guard req.anchor <= xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT else {
-        post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "invalid positioner anchor");
-        return;
-      }
-
-      state.positioners[call.handle.slot].anchor = req.anchor;
-    },
-    xdg::POSITIONER_REQ_SET_GRAVITY => {
-      let req, ok = xdg::decode_positioner_set_gravity(r);
-
-      // if set_gravity payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if set_offset payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
-      // if gravity enum is out of range, post invalid_input error
-      guard req.gravity <= xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT else {
-        post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "invalid positioner gravity");
-        return;
-      }
-
-      state.positioners[call.handle.slot].gravity = req.gravity;
+      let pos .= state.positioners[call.handle.slot];
+      pos.offset_x = req.x;
+      pos.offset_y = req.y;
     },
-    _ => apply_positioner_geom(srv, tx, state, call, r),
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }
 
 // Decodes and executes `xdg_positioner` requests (`destroy` and placement property setters).
@@ -284,47 +249,71 @@ fn apply_positioner_enum(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_positioner` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+//
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_positioner(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::POSITIONER_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, post invalid_method error
-      guard xdg::decode_positioner_destroy(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if trailing payload bytes exist on destroy, report bad args
+      guard xdg::decode_positioner_destroy(r) else { return DispatchResult.BadArgs; }
 
       destroy_positioner(srv, tx, state, call);
+    },
+    xdg::POSITIONER_REQ_SET_ANCHOR => {
+      let req, ok = xdg::decode_positioner_set_anchor(r);
+
+      // if set_anchor payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
+
+      // if positioner handle is stale, do nothing
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+
+      // if anchor enum is out of range, post invalid_input error
+      guard req.anchor <= xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT else {
+        post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "invalid positioner anchor");
+        return DispatchResult.Ok;
+      }
+
+      state.positioners[call.handle.slot].anchor = req.anchor;
+    },
+    xdg::POSITIONER_REQ_SET_GRAVITY => {
+      let req, ok = xdg::decode_positioner_set_gravity(r);
+
+      // if set_gravity payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
+
+      // if positioner handle is stale, do nothing
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+
+      // if gravity enum is out of range, post invalid_input error
+      guard req.gravity <= xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT else {
+        post_error(srv, tx, call, xdg::POSITIONER_ERROR_INVALID_INPUT, "invalid positioner gravity");
+        return DispatchResult.Ok;
+      }
+
+      state.positioners[call.handle.slot].gravity = req.gravity;
     },
     xdg::POSITIONER_REQ_SET_CONSTRAINT_ADJUSTMENT => {
       let req, ok = xdg::decode_positioner_set_constraint_adjustment(r);
 
-      // if set_constraint_adjustment payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if set_constraint_adjustment payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
+      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       state.positioners[call.handle.slot].constraint_adjustment = req.constraint_adjustment;
     },
-    xdg::POSITIONER_REQ_SET_OFFSET => {
-      let req, ok = xdg::decode_positioner_set_offset(r);
-
-      // if set_offset payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
-
-      // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle);
-
-      let pos .= state.positioners[call.handle.slot];
-      pos.offset_x = req.x;
-      pos.offset_y = req.y;
-    },
-    _ => apply_positioner_enum(srv, tx, state, call, r),
+    _ => { return apply_positioner_geom(srv, tx, state, call, r); },
   }
+
+  return DispatchResult.Ok;
 }

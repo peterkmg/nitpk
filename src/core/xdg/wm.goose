@@ -100,48 +100,47 @@ fn wm_error_target(state: State&, xdg_h: Handle, fallback_id: u32) -> u32 {
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_wm_base` object and entity handle.
 // - `r` — Payload reader positioned at the request arguments.
-fn dispatch_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, r: binary::Reader&) {
+// **Returns**
+//
+// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+fn dispatch_wm_base(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  r: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     xdg::WM_BASE_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, post invalid_method error
-      guard xdg::decode_wm_base_destroy(r) else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if trailing payload bytes exist on destroy, report bad args
+      guard xdg::decode_wm_base_destroy(r) else { return DispatchResult.BadArgs; }
 
       destroy_wm_base(srv, tx, state, call);
     },
     xdg::WM_BASE_REQ_CREATE_POSITIONER => {
       let req, ok = xdg::decode_wm_base_create_positioner(r);
 
-      // if create_positioner payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if create_positioner payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       create_positioner(srv, tx, state, call, req.id);
     },
     xdg::WM_BASE_REQ_GET_XDG_SURFACE => {
       let req, ok = xdg::decode_wm_base_get_xdg_surface(r);
 
-      // if get_xdg_surface payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if get_xdg_surface payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
 
       create_xdg_surface(srv, tx, state, call, req);
     },
     xdg::WM_BASE_REQ_PONG => {
       let _, ok = xdg::decode_wm_base_pong(r);
 
-      // if pong payload is malformed, post invalid_method error
-      guard ok else {
-        bad_args(srv, tx, call);
-        return;
-      }
+      // if pong payload is malformed, report bad args
+      guard ok else { return DispatchResult.BadArgs; }
     },
-    _ => bad_opcode(srv, tx, call),
+    _ => { return DispatchResult.BadOpcode; },
   }
+
+  return DispatchResult.Ok;
 }

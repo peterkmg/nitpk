@@ -1,10 +1,19 @@
 // Owning protocol entity pools, generation-checked handles, and request call metadata.
 namespace core;
 
+const MAX_PENDING_FRAME_CBS: i64 = 16;
+const MAX_PENDING_SERIALS: i64 = 64;
+
 // Generation-checked handle referencing an entity slot in a core::State pool.
 struct Handle {
   slot: i32 = -1,
   gen: u32 = 0,
+}
+
+// Signed integer width/height pair used for size hints and dimensions.
+struct Size {
+  width: i32 = 0,
+  height: i32 = 0,
 }
 
 // Signed integer rectangle used for window geometry and popup anchor rects.
@@ -13,6 +22,22 @@ struct Rect {
   y: i32 = 0,
   width: i32 = 0,
   height: i32 = 0,
+}
+
+// Outcome of interface-level request decoding and dispatch, handled centrally by `dispatch_message`.
+enum DispatchResult {
+  Ok,
+  BadArgs,
+  BadOpcode,
+}
+
+// Expected wire object variant for `resolve_object`.
+enum ObjectKind {
+  Surface,
+  Region,
+  XdgPositioner,
+  XdgSurface,
+  XdgToplevel,
 }
 
 // Permanent role kind assigned to a wl_surface (Wayland forbids switching roles).
@@ -316,6 +341,70 @@ fn release_handle_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, h: Handl
   live -= 1;
 
   free.push(h.slot);
+}
+
+// Resolves a client wire object ID against `expected` and verifies its core entity slot is live.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning the object table.
+// - `state` — Core state owning protocol entity pools.
+// - `client_slot` — Owning client slot index.
+// - `obj_id` — Client-supplied Wayland object ID to look up.
+// - `expected` — Required wire object variant.
+//
+// **Returns**
+//
+// Validated entity handle and `true`, or `(Handle {}, false)` if missing, wrong type, or defunct.
+fn resolve_object(
+  srv: wire::Server&,
+  state: State&,
+  client_slot: i32,
+  obj_id: u32,
+  expected: ObjectKind,
+) -> Handle, bool {
+  let entry = wire::lookup_object(srv, client_slot, obj_id);
+
+  // if object id is unbound, return invalid handle and false
+  guard entry else { return Handle {}, false; }
+
+  match expected {
+    Surface => match entry.obj {
+      Surface s => {
+        let h = make_handle(s.slot, s.gen);
+        return h, has_slot(state.surfaces, h);
+      },
+      _ => { return Handle {}, false; },
+    },
+    Region => match entry.obj {
+      Region reg => {
+        let h = make_handle(reg.slot, reg.gen);
+        return h, has_slot(state.regions, h);
+      },
+      _ => { return Handle {}, false; },
+    },
+    XdgPositioner => match entry.obj {
+      XdgPositioner p => {
+        let h = make_handle(p.slot, p.gen);
+        return h, has_slot(state.positioners, h);
+      },
+      _ => { return Handle {}, false; },
+    },
+    XdgSurface => match entry.obj {
+      XdgSurface xs => {
+        let h = make_handle(xs.slot, xs.gen);
+        return h, has_slot(state.xdg_surfaces, h);
+      },
+      _ => { return Handle {}, false; },
+    },
+    XdgToplevel => match entry.obj {
+      XdgToplevel top => {
+        let h = make_handle(top.slot, top.gen);
+        return h, has_slot(state.toplevels, h);
+      },
+      _ => { return Handle {}, false; },
+    },
+  }
 }
 
 // Posts a fatal `wl_display.error` targeting `call.obj_id`.
