@@ -3,13 +3,17 @@ namespace cli;
 
 import os;
 
-const USAGE = "usage: nitpk [--socket NAME] [--ready-fd FD] [--log-stats]\n";
+import src.log.log;
+
+const USAGE = "usage: nitpk [--socket NAME] [--ready-fd FD] [--log-level LEVEL] [--log-stats]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
 
 // Parsed command-line configuration for compositor startup.
 struct Options {
   socket_name: u8[..128] = [],
   ready_fd: i32 = -1,
+  log_level: log::Level = log::Level.Info,
+  has_log_level: bool = false,
   log_stats: bool = false,
 }
 
@@ -100,6 +104,19 @@ fn parse(out: Options&) -> bool {
       guard ok else { return false; }
 
       out.ready_fd = fd;
+    } else if arg == "--log-level" {
+      // if --log-level has no following value, fail parsing
+      guard i + 1 < argv.len else { return false; }
+
+      i += 1;
+
+      let lvl, ok = log::parse_level(argv[i]);
+
+      // if --log-level is not a recognized severity name, fail parsing
+      guard ok else { return false; }
+
+      out.log_level = lvl;
+      out.has_log_level = true;
     } else if arg == "--log-stats" {
       out.log_stats = true;
     } else {

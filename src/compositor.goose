@@ -4,6 +4,7 @@ namespace compositor;
 import .cli.parse;
 import .core.dispatch;
 import .core.state;
+import .log.log;
 import .runtime.event_loop;
 import .wire.server;
 import native.linux;
@@ -50,7 +51,7 @@ fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
 
     // if --ready-fd is closed or invalid, log error and abort startup
     guard ready_fd >= 0 else {
-      write_stderr("nitpk: invalid --ready-fd descriptor\n");
+      log::error("compositor", "invalid --ready-fd descriptor");
       return false;
     }
   }
@@ -58,23 +59,31 @@ fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
   defer linux::close_fd(ready_fd);
 
   var runtime_dir: u8[>..] = [];
+
   // if XDG_RUNTIME_DIR is missing or empty, log error and abort startup
   guard env("XDG_RUNTIME_DIR", runtime_dir) && runtime_dir.len > 0 else {
-    write_stderr("nitpk: XDG_RUNTIME_DIR is not set\n");
+    log::error("compositor", "XDG_RUNTIME_DIR is not set");
     return false;
   }
 
   // if lock acquisition, runtime dir check, or socket bind fails, log error and abort startup
   guard wire::open_server(srv, runtime_dir, opts.socket_name) else {
-    write_stderr("nitpk: failed to open Wayland listening socket\n");
+    log::error("compositor", "failed to open Wayland listening socket");
     return false;
   }
 
   // if writing readiness line fails, close and unlink server before aborting startup
   guard notify_ready(ready_fd, opts.socket_name) else {
-    write_stderr("nitpk: failed to signal readiness\n");
+    log::error("compositor", "failed to signal readiness");
     wire::close_server(srv);
     return false;
+  }
+
+  if log::enabled(log::Level.Info) {
+    var line = log::begin(log::Level.Info, "compositor");
+    log::text(line, "listening");
+    log::kv_str(line, "socket", opts.socket_name);
+    log::finish(line);
   }
 
   return true;
@@ -94,6 +103,11 @@ fn run() -> i32 {
   guard cli::parse(opts) else {
     write_stderr(cli::USAGE);
     return 1;
+  }
+
+  log::init_from_env();
+  if opts.has_log_level {
+    log::set_level(opts.log_level);
   }
 
   // separate rx_pool and tx_pool roots keep rx decoder slices disjoint from tx growth
