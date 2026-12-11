@@ -1,2 +1,5 @@
-.lit/
-.clutch-last-build.json
+.vscode
+.zed
+/build/
+/coverage/
+__pycache__/
