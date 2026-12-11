@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Generate typed Goose Wayland protocol bindings from upstream XML specs."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+VALID_ARG_TYPES = {
+    "int",
+    "uint",
+    "fixed",
+    "string",
+    "object",
+    "new_id",
+    "array",
+    "fd",
+}
+
+GOOSE_KEYWORDS = {
+    "import", "namespace", "struct", "enum", "type", "fn", "thread_fn", "export",
+    "simd", "recursive", "let", "var", "extern", "const", "pad", "reusable",
+    "if", "else", "while", "for", "in", "loop", "block", "guard", "defer",
+    "match", "return", "break", "continue", "as", "true", "false", "null", "self",
+    "bool", "varint", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+}
+
+
+def pkg_var(pkg: str, var: str) -> Path:
+    out = subprocess.check_output(
+        ["pkg-config", f"--variable={var}", pkg], text=True
+    ).strip()
+    return Path(out)
+
+
+def pascal(name: str) -> str:
+    return "".join(part.capitalize() for part in name.split("_") if part)
+
+
+def upper(name: str) -> str:
+    return name.upper()
+
+
+def strip_prefix(iface_name: str, prefix: str) -> str:
+    if iface_name.startswith(prefix):
+        return iface_name[len(prefix) :]
+    return iface_name
+
+
+def parse_int(val: str) -> int:
+    return int(val, 0)
+
+
+def parse_since(elem: ET.Element, context: str) -> int:
+    since = int(elem.attrib.get("since", "1"))
+    if since < 1:
+        raise ValueError(f"{context}: invalid since version {since}")
+    return since
+
+
+def safe_ident(name: str) -> str:
+    return f"{name}_val" if name in GOOSE_KEYWORDS else name
+
+
+def register_symbol(seen: set[str], name: str, context: str) -> None:
+    if name in seen:
+        raise ValueError(f"{context}: duplicate generated symbol {name!r}")
+    seen.add(name)
+
+
+def select_interfaces(
+    root: ET.Element, interfaces: dict[str, int], source: str
+) -> list[tuple[ET.Element, int]]:
+    selected: list[tuple[ET.Element, int]] = []
+    found: set[str] = set()
+    for iface in root.findall("interface"):
+        raw_name = iface.attrib.get("name", "")
+        if not raw_name:
+            raise ValueError(f"{source}: <interface> missing name attribute")
+        if raw_name not in interfaces:
+            continue
+        if raw_name in found:
+            raise ValueError(f"{source}: duplicate <interface name={raw_name!r}>")
+        xml_ver = int(iface.attrib["version"])
+        max_ver = interfaces[raw_name]
+        if max_ver < 1 or max_ver > xml_ver:
+            raise ValueError(
+                f"{source}: requested {raw_name} v{max_ver}, but XML defines v1..v{xml_ver}"
+            )
+        found.add(raw_name)
+        selected.append((iface, max_ver))
+
+    missing = sorted(set(interfaces) - found)
+    if missing:
+        raise ValueError(f"{source}: missing requested interfaces: {', '.join(missing)}")
+    return selected
+
+
+def goose_field_type(arg: ET.Element, context: str) -> list[tuple[str, str]]:
+    kind = arg.attrib.get("type", "")
+    if kind not in VALID_ARG_TYPES:
+        raise ValueError(f"{context}: unsupported Wayland arg type {kind!r}")
+    raw_name = arg.attrib.get("name", "")
+    if not raw_name:
+        raise ValueError(f"{context}: <arg> missing name attribute")
+    name = safe_ident(raw_name)
+    allow_null = arg.attrib.get("allow-null") == "true"
+    if kind == "new_id" and "interface" not in arg.attrib:
+        return [
+            ("interface_name", "const u8[:]"),
+            ("version", "u32"),
+            (name, "u32"),
+        ]
+    if kind == "string" and allow_null:
+        return [(name, "wire::OptStr")]
+    mapping = {
+        "int": "i32",
+        "uint": "u32",
+        "fixed": "i32",
+        "object": "u32",
+        "new_id": "u32",
+        "string": "const u8[:]",
+        "array": "const u8[:]",
+        "fd": "i32",
+    }
+    return [(name, mapping[kind])]
+
+
+def format_goose(text: str, scratch_dir: Path) -> str:
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".goose", dir=scratch_dir, delete=False
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp.write(text)
+    try:
+        subprocess.run(["goosefmt", "format", str(tmp_path)], check=True, cwd=REPO)
+        return tmp_path.read_text()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def emit_or_check(out_path: Path, text: str, check: bool = False) -> bool:
+    formatted = format_goose(text, out_path.parent if out_path.parent.exists() else REPO)
+    if check:
+        return out_path.exists() and out_path.read_text() == formatted
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not out_path.exists() or out_path.read_text() != formatted:
+        out_path.write_text(formatted)
+    return True
+
+
+def append_message_arg_writes(
+    lines: list[str], args: list[ET.Element], context: str
+) -> None:
+    for arg in args:
+        kind = arg.attrib["type"]
+        if kind not in VALID_ARG_TYPES:
+            raise ValueError(f"{context}: unsupported Wayland arg type {kind!r}")
+        name = safe_ident(arg.attrib["name"])
+        allow_null = arg.attrib.get("allow-null") == "true"
+        if kind == "new_id" and "interface" not in arg.attrib:
+            lines.append("    wire::write_string(out, interface_name);")
+            lines.append("    binary::write_u32le(out, version);")
+            lines.append(f"    binary::write_u32le(out, {name});")
+        elif kind in ("uint", "object", "new_id"):
+            lines.append(f"    binary::write_u32le(out, {name});")
+        elif kind in ("int", "fixed"):
+            lines.append(f"    binary::write_i32le(out, {name});")
+        elif kind == "string":
+            if allow_null:
+                lines.append(f"    wire::write_opt_string(out, {name});")
+            else:
+                lines.append(f"    wire::write_string(out, {name});")
+        elif kind == "array":
+            lines.append(f"    wire::write_array(out, {name});")
+        elif kind == "fd":
+            lines.append(
+                f"    guard io::push_fd(out_fds, {name}) else {{ out.resize(start, 0); return false; }}"
+            )
+
+
+def render_protocol(
+    xml_path: Path,
+    namespace: str,
+    prefix: str,
+    interfaces: dict[str, int],
+) -> str:
+    tree = ET.parse(xml_path)
+    root = tree.getroot()
+    selected = select_interfaces(root, interfaces, xml_path.name)
+    seen: set[str] = set()
+    lines: list[str] = [
+        f"// Generated by scripts/gen_wayland.py from {xml_path.name}; do not edit.",
+        f"namespace {namespace};",
+        "",
+    ]
+
+    for iface, max_ver in selected:
+        raw_name = iface.attrib["name"]
+        short = strip_prefix(raw_name, prefix)
+        short_u = upper(short)
+        short_p = pascal(short)
+
+        lines.append(f"// {raw_name} (implemented up to v{max_ver})")
+        for sym, decl in (
+            (f"{short_u}_INTERFACE", f'const {short_u}_INTERFACE = "{raw_name}";'),
+            (f"{short_u}_VERSION", f"const {short_u}_VERSION: u32 = {max_ver};"),
+        ):
+            register_symbol(seen, sym, raw_name)
+            lines.append(decl)
+
+        # Enums
+        for enum in iface.findall("enum"):
+            enum_u = upper(enum.attrib["name"])
+            for entry in enum.findall("entry"):
+                since = parse_since(entry, f"{raw_name}.{enum.attrib['name']}")
+                if since > max_ver:
+                    continue
+                val = parse_int(entry.attrib["value"])
+                entry_u = upper(entry.attrib["name"])
+                sym = f"{short_u}_{enum_u}_{entry_u}"
+                register_symbol(seen, sym, raw_name)
+                lines.append(f"const {sym}: u32 = {val};")
+
+        # Requests: opcodes & since versions
+        requests = iface.findall("request")
+        for opcode, req in enumerate(requests):
+            req_name = req.attrib["name"]
+            since = parse_since(req, f"{raw_name}.{req_name}")
+            if since > max_ver:
+                continue
+            req_u = upper(req_name)
+            sym = f"{short_u}_REQ_{req_u}"
+            register_symbol(seen, sym, raw_name)
+            lines.append(f"const {sym}: u16 = {opcode};")
+            if since > 1:
+                since_sym = f"{sym}_SINCE"
+                register_symbol(seen, since_sym, raw_name)
+                lines.append(f"const {since_sym}: u32 = {since};")
+
+        # Events: opcodes
+        events = iface.findall("event")
+        for opcode, evt in enumerate(events):
+            evt_name = evt.attrib["name"]
+            since = parse_since(evt, f"{raw_name}.{evt_name}")
+            if since > max_ver:
+                continue
+            evt_u = upper(evt_name)
+            sym = f"{short_u}_EVT_{evt_u}"
+            register_symbol(seen, sym, raw_name)
+            lines.append(f"const {sym}: u16 = {opcode};")
+
+        lines.append("")
+
+        # Request structs & decoders
+        for req in requests:
+            req_name = req.attrib["name"]
+            ctx = f"{raw_name}.{req_name}"
+            if parse_since(req, ctx) > max_ver:
+                continue
+            dec_name = f"decode_{short}_{req_name}"
+            register_symbol(seen, dec_name, ctx)
+            args = req.findall("arg")
+            if not args:
+                lines.append(f"fn {dec_name}(r: binary::Reader&) -> bool {{")
+                lines.append("    wire::expect_empty(r)")
+                lines.append("}")
+                lines.append("")
+                continue
+
+            fd_args = [a for a in args if a.attrib.get("type") == "fd"]
+            non_fd_args = [a for a in args if a.attrib.get("type") != "fd"]
+            n_fds = len(fd_args)
+
+            struct_name = f"{short_p}{pascal(req_name)}"
+            register_symbol(seen, struct_name, ctx)
+            fields: list[tuple[str, str]] = []
+            field_seen: set[str] = set()
+            for arg in args:
+                for fn_name, fn_type in goose_field_type(arg, ctx):
+                    register_symbol(field_seen, fn_name, ctx)
+                    fields.append((fn_name, fn_type))
+            field_list = ", ".join(f"{n}: {t}" for n, t in fields)
+            lines.append(f"struct {struct_name} {{ {field_list} }}")
+
+            dec_params = ["r: binary::Reader&"]
+            if n_fds > 0:
+                dec_params.append("fds: io::FdQueue&")
+            lines.append(
+                f"fn {dec_name}({', '.join(dec_params)}) -> {struct_name}, bool {{"
+            )
+            fd_names = {safe_ident(a.attrib["name"]) for a in fd_args}
+            zero_inits = []
+            for n, t in fields:
+                if t == "const u8[:]":
+                    zero_inits.append(f'{n}: ""[..0]')
+                elif t == "wire::OptStr":
+                    zero_inits.append(f"{n}: wire::OptStr {{}}")
+                elif t == "i32" and n in fd_names:
+                    zero_inits.append(f"{n}: -1")
+                else:
+                    zero_inits.append(f"{n}: 0")
+            lines.append(f"    let empty = {struct_name} {{ {', '.join(zero_inits)} }};")
+
+            # Decode and validate all byte fields first so we never pop FDs on malformed payloads.
+            ok_idx = 0
+            for arg in non_fd_args:
+                kind = arg.attrib["type"]
+                name = safe_ident(arg.attrib["name"])
+                allow_null = arg.attrib.get("allow-null") == "true"
+                if kind == "new_id" and "interface" not in arg.attrib:
+                    lines.append(f"    let interface_name, ok_{ok_idx} = wire::read_string(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                    lines.append(f"    let version, ok_{ok_idx} = binary::read_u32le(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                    lines.append(f"    let {name}, ok_{ok_idx} = binary::read_u32le(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                elif kind in ("uint", "object", "new_id"):
+                    lines.append(f"    let {name}, ok_{ok_idx} = binary::read_u32le(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                elif kind in ("int", "fixed"):
+                    lines.append(f"    let {name}, ok_{ok_idx} = binary::read_i32le(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                elif kind == "string":
+                    if allow_null:
+                        lines.append(f"    let {name}, ok_{ok_idx} = wire::read_opt_string(r);")
+                    else:
+                        lines.append(f"    let {name}, ok_{ok_idx} = wire::read_string(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+                elif kind == "array":
+                    lines.append(f"    let {name}, ok_{ok_idx} = wire::read_array(r);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+
+            lines.append("    guard r.pos == r.data.len else { return empty, false; }")
+
+            if n_fds > 0:
+                lines.append(f"    guard io::fd_count(fds) >= {n_fds} else {{ return empty, false; }}")
+                for arg in fd_args:
+                    name = safe_ident(arg.attrib["name"])
+                    lines.append(f"    let {name}, ok_{ok_idx} = io::pop_fd(fds);")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    ok_idx += 1
+
+            field_names = ", ".join(n for n, _ in fields)
+            lines.append(f"    return {struct_name} {{ {field_names} }}, true;")
+            lines.append("}")
+            lines.append("")
+
+        # Event encoders
+        for evt in events:
+            evt_name = evt.attrib["name"]
+            ctx = f"{raw_name}.{evt_name}"
+            if parse_since(evt, ctx) > max_ver:
+                continue
+            send_name = f"send_{short}_{evt_name}"
+            register_symbol(seen, send_name, ctx)
+            args = evt.findall("arg")
+            has_fd = any(a.attrib.get("type") == "fd" for a in args)
+
+            params = ["out: u8[>..]&"]
+            if has_fd:
+                params.append("out_fds: io::FdQueue&")
+            params.append("obj_id: u32")
+            for arg in args:
+                for n, t in goose_field_type(arg, ctx):
+                    params.append(f"{n}: {t}")
+
+            lines.append(f"fn {send_name}({', '.join(params)}) -> bool {{")
+            lines.append(f"    let start = wire::begin_msg(out, obj_id, {short_u}_EVT_{upper(evt_name)});")
+            append_message_arg_writes(lines, args, ctx)
+            lines.append("    wire::finish_msg(out, start)")
+            lines.append("}")
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_client_requests(
+    xml_path: Path,
+    client_namespace: str,
+    proto_namespace: str,
+    prefix: str,
+    interfaces: dict[str, int],
+) -> str:
+    tree = ET.parse(xml_path)
+    root = tree.getroot()
+    selected = select_interfaces(root, interfaces, xml_path.name)
+    seen: set[str] = set()
+    lines: list[str] = [
+        f"// Generated by scripts/gen_wayland.py from {xml_path.name}; do not edit.",
+        f"namespace {client_namespace};",
+        "",
+    ]
+
+    for iface, max_ver in selected:
+        raw_name = iface.attrib["name"]
+        short = strip_prefix(raw_name, prefix)
+        short_u = upper(short)
+
+        lines.append(f"// {raw_name} client requests (up to v{max_ver})")
+        for req in iface.findall("request"):
+            req_name = req.attrib["name"]
+            ctx = f"{raw_name}.{req_name}"
+            if parse_since(req, ctx) > max_ver:
+                continue
+            fn_name = f"req_{short}_{req_name}"
+            register_symbol(seen, fn_name, ctx)
+            args = req.findall("arg")
+            has_fd = any(a.attrib.get("type") == "fd" for a in args)
+
+            params = ["out: u8[>..]&"]
+            if has_fd:
+                params.append("out_fds: io::FdQueue&")
+            params.append("obj_id: u32")
+            for arg in args:
+                for n, t in goose_field_type(arg, ctx):
+                    params.append(f"{n}: {t}")
+
+            lines.append(f"fn {fn_name}({', '.join(params)}) -> bool {{")
+            lines.append(
+                f"    let start = wire::begin_msg(out, obj_id, {proto_namespace}::{short_u}_REQ_{upper(req_name)});"
+            )
+            append_message_arg_writes(lines, args, ctx)
+            lines.append("    wire::finish_msg(out, start)")
+            lines.append("}")
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def generate_all(check: bool = False) -> list[Path]:
+    wl_xml = Path("/usr/share/wayland/wayland.xml")
+    wp_dir = pkg_var("wayland-protocols", "pkgdatadir")
+    xdg_xml = wp_dir / "stable/xdg-shell/xdg-shell.xml"
+
+    wl_interfaces = {
+        "wl_display": 1,
+        "wl_registry": 1,
+        "wl_callback": 1,
+        "wl_compositor": 1,
+        "wl_surface": 1,
+        "wl_region": 1,
+    }
+    xdg_interfaces = {
+        "xdg_wm_base": 1,
+        "xdg_positioner": 1,
+        "xdg_surface": 1,
+        "xdg_toplevel": 1,
+        "xdg_popup": 1,
+    }
+
+    outputs = [
+        (
+            REPO / "src/proto/wayland.goose",
+            render_protocol(wl_xml, "wl", "wl_", wl_interfaces),
+        ),
+        (
+            REPO / "src/proto/xdg_shell.goose",
+            render_protocol(xdg_xml, "xdg", "xdg_", xdg_interfaces),
+        ),
+        (
+            REPO / "tests/common/proto/wayland_client.goose",
+            render_client_requests(wl_xml, "wl_req", "wl", "wl_", wl_interfaces),
+        ),
+        (
+            REPO / "tests/common/proto/xdg_shell_client.goose",
+            render_client_requests(xdg_xml, "xdg_req", "xdg", "xdg_", xdg_interfaces),
+        ),
+        (
+            REPO / "src/proto/proto.goose",
+            "\n".join([
+                "// Generated by scripts/gen_wayland.py; do not edit.",
+                "import .wayland;",
+                "import .xdg_shell;",
+                "",
+            ]),
+        ),
+        (
+            REPO / "tests/common/proto/test_proto.goose",
+            "\n".join([
+                "// Generated by scripts/gen_wayland.py; do not edit.",
+                "import .wayland_client;",
+                "import .xdg_shell_client;",
+                "",
+            ]),
+        ),
+    ]
+
+    stale: list[Path] = []
+    for out_path, content in outputs:
+        if not emit_or_check(out_path, content, check=check):
+            stale.append(out_path)
+    return stale
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify generated files are up to date without modifying them",
+    )
+    args = parser.parse_args()
+    stale = generate_all(check=args.check)
+    if args.check and stale:
+        for path in stale:
+            print(f"stale generated file: {path.relative_to(REPO)}", file=sys.stderr)
+        print("run `just gen-proto` to regenerate protocol bindings", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

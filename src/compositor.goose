@@ -1,0 +1,135 @@
+// Compositor startup and shutdown.
+namespace compositor;
+
+import .cli.parse;
+import .core.dispatch;
+import .core.state;
+import .runtime.event_loop;
+import .wire.server;
+import native.linux;
+
+// Signals compositor readiness by writing "<socket_name>\n" to fd when readiness reporting is enabled.
+//
+// **Parameters**
+//
+// - `fd` — Open readiness pipe descriptor, or a negative value when --ready-fd was not passed.
+// - `socket_name` — Listening Wayland socket name written to the readiness pipe.
+//
+// **Returns**
+//
+// `true` if readiness was disabled or written in full.
+// `false` on write error.
+fn notify_ready(fd: i32, socket_name: const u8[:]) -> bool {
+  // if readiness fd is negative, readiness signaling is disabled so succeed immediately
+  guard fd >= 0 else { return true; }
+
+  var line: u8[..129] = [];
+  line.append(socket_name);
+  line.push('\n');
+
+  return linux::write_fd(fd, line);
+}
+
+// Validates startup preconditions, acquires --ready-fd, opens the Wayland server, and notifies readiness.
+// Closes and unlinks the server if readiness notification fails so the caller never leaks resources.
+//
+// **Parameters**
+//
+// - `srv` — Server state initialized with open epoll, signalfd, lock, and listening descriptors.
+// - `opts` — Parsed CLI options supplying socket_name and optional ready_fd.
+//
+// **Returns**
+//
+// `true` if the server is listening and readiness was signaled.
+// `false` on any startup failure.
+fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
+  var ready_fd: i32 = -1;
+  if opts.ready_fd >= 0 {
+    // acquire --ready-fd before opening server descriptors so fd numbers cannot collide
+    ready_fd = linux::take_ready_fd(opts.ready_fd);
+
+    // if --ready-fd is closed or invalid, log error and abort startup
+    guard ready_fd >= 0 else {
+      write_stderr("nitpk: invalid --ready-fd descriptor\n");
+      return false;
+    }
+  }
+
+  defer linux::close_fd(ready_fd);
+
+  var runtime_dir: u8[>..] = [];
+  // if XDG_RUNTIME_DIR is missing or empty, log error and abort startup
+  guard env("XDG_RUNTIME_DIR", runtime_dir) && runtime_dir.len > 0 else {
+    write_stderr("nitpk: XDG_RUNTIME_DIR is not set\n");
+    return false;
+  }
+
+  // if lock acquisition, runtime dir check, or socket bind fails, log error and abort startup
+  guard wire::open_server(srv, runtime_dir, opts.socket_name) else {
+    write_stderr("nitpk: failed to open Wayland listening socket\n");
+    return false;
+  }
+
+  // if writing readiness line fails, close and unlink server before aborting startup
+  guard notify_ready(ready_fd, opts.socket_name) else {
+    write_stderr("nitpk: failed to signal readiness\n");
+    wire::close_server(srv);
+    return false;
+  }
+
+  return true;
+}
+
+// Runs the full compositor lifecycle: parses CLI flags, allocates root I/O pools and state,
+// starts the Wayland socket server, drives the epoll loop until shutdown, tears down all
+// live clients in order, and prints object/client leak stats when --log-stats is set.
+//
+// **Returns**
+//
+// Process exit status (0 on clean shutdown, 1 on CLI, startup, or fatal epoll error).
+fn run() -> i32 {
+  var opts = cli::Options {};
+
+  // if CLI arguments are invalid, print usage to stderr and exit with status 1
+  guard cli::parse(opts) else {
+    write_stderr(cli::USAGE);
+    return 1;
+  }
+
+  // separate rx_pool and tx_pool roots keep rx decoder slices disjoint from tx growth
+  var srv = wire::Server {};
+  var rx_pool = slice_pool<u8> {};
+  var tx_pool = slice_pool<u8> {};
+  var state = core::State {};
+
+  let ok = {
+    // if server startup fails, exit immediately with status 1
+    guard start_server(srv, opts) else { return 1; }
+
+    // tear down active clients before closing server so epoll and wire tables stay valid
+    defer {
+      for &client, i in srv.clients {
+        if client.active {
+          core::teardown_client(srv, rx_pool, tx_pool, state, i as i32);
+        }
+      }
+
+      wire::close_server(srv);
+    }
+
+    runtime::run(srv, rx_pool, tx_pool, state)
+  };
+
+  if opts.log_stats {
+    print(
+      "nitpk stats: live_core_objects=",
+      core::live_core_object_count(state),
+      " live_wire_objects=",
+      wire::live_wire_object_count(srv),
+      " live_clients=",
+      srv.live_clients,
+    );
+  }
+
+  return if ok { 0 } else { 1 };
+}

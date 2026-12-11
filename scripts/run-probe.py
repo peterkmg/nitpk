@@ -1,13 +1,27 @@
-"""Run the xdg probe on a selected display or in isolated reference sessions."""
+"""Run the xdg probe on a selected display, nitpk, or isolated reference sessions."""
 import argparse
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
+
+
+def proc_fd_count(pid):
+    return len(os.listdir(f"/proc/{pid}/fd"))
+
+
+def wait_fd_count(pid, expected, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    count = proc_fd_count(pid)
+    while count != expected and time.monotonic() < deadline:
+        time.sleep(0.02)
+        count = proc_fd_count(pid)
+    return count
 
 
 @contextmanager
@@ -62,7 +76,7 @@ def probe(client, session):
     subprocess.run([client], env=session, timeout=10, check=True)
 
 
-def run(client, root):
+def run_references(client, root):
     with compositor(root, "jay", ["jay", "run", "--backends", "headless"]) as session:
         probe(client, session)
 
@@ -81,19 +95,176 @@ def run(client, root):
             probe(client, session)
 
 
+def run_nitpk(server, probe_client, root):
+    work = root / "nitpk"
+    runtime = work / "runtime"
+    runtime.mkdir(parents=True, mode=0o700)
+    env = os.environ.copy()
+    for key in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY"):
+        env.pop(key, None)
+    env["XDG_RUNTIME_DIR"] = str(runtime)
+    env["XDG_CURRENT_DESKTOP"] = "nitpk"
+
+    r_fd, w_fd = os.pipe()
+    os.set_inheritable(w_fd, True)
+    log = work / "nitpk.log"
+    proc = None
+    try:
+        with log.open("w") as output:
+            proc = subprocess.Popen(
+                [server, "--socket", "wayland-nitpk", "--ready-fd", str(w_fd), "--log-stats"],
+                env=env,
+                stdout=output,
+                stderr=output,
+                pass_fds=(w_fd,),
+            )
+            os.close(w_fd)
+            w_fd = -1
+            ready, _, _ = select.select([r_fd], [], [], 5.0)
+            if not ready:
+                raise RuntimeError("timed out waiting for nitpk readiness notification")
+            with os.fdopen(r_fd, "r") as reader:
+                r_fd = -1
+                socket_name = reader.readline().strip()
+            if socket_name != "wayland-nitpk":
+                raise RuntimeError(f"nitpk reported unexpected socket: {socket_name!r}")
+            socket_path = runtime / socket_name
+            lock_path = Path(f"{socket_path}.lock")
+            if not socket_path.is_socket():
+                raise RuntimeError(f"nitpk socket missing at {socket_path}")
+
+            # Verify a second instance on the same socket fails without unlinking the live socket.
+            print("nitpk (socket collision)", flush=True)
+            dup = subprocess.run(
+                [server, "--socket", "wayland-nitpk"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            if dup.returncode == 0:
+                raise RuntimeError("second nitpk instance unexpectedly succeeded on locked socket")
+            if not socket_path.is_socket() or not lock_path.exists():
+                raise RuntimeError("failed second nitpk instance removed the running socket or lockfile")
+
+            # Verify an invalid --ready-fd fails cleanly without creating a socket.
+            print("nitpk (invalid ready-fd)", flush=True)
+            bad_fd = subprocess.run(
+                [server, "--socket", "wayland-badfd", "--ready-fd", "999"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            if bad_fd.returncode == 0 or (runtime / "wayland-badfd").exists():
+                raise RuntimeError("nitpk accepted invalid --ready-fd or left stray socket behind")
+
+            print("nitpk (broken readiness pipe)", flush=True)
+            broken_read, broken_write = os.pipe()
+            os.close(broken_read)
+            try:
+                failed_ready = subprocess.run(
+                    [server, "--socket", "wayland-badready", "--ready-fd", str(broken_write)],
+                    env=env,
+                    pass_fds=(broken_write,),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+            finally:
+                os.close(broken_write)
+            if failed_ready.returncode != 1 or "failed to signal readiness" not in failed_ready.stderr:
+                raise RuntimeError(f"unexpected readiness failure: {failed_ready.stderr!r}")
+            if (runtime / "wayland-badready").exists() or (runtime / "wayland-badready.lock").exists():
+                raise RuntimeError("nitpk left its socket or lock behind after readiness failed")
+
+            # Verify a group/world-accessible XDG_RUNTIME_DIR is rejected per XDG spec.
+            print("nitpk (bad runtime-dir perms)", flush=True)
+            bad_dir = work / "runtime-0755"
+            bad_dir.mkdir(mode=0o755)
+            os.chmod(bad_dir, 0o755)
+            bad_perms = subprocess.run(
+                [server, "--socket", "wayland-badperms"],
+                env={**env, "XDG_RUNTIME_DIR": str(bad_dir)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            if bad_perms.returncode == 0 or (bad_dir / "wayland-badperms").exists():
+                raise RuntimeError("nitpk accepted group/world-accessible XDG_RUNTIME_DIR")
+
+            session = {**env, "WAYLAND_DISPLAY": str(socket_path)}
+            fd_base = proc_fd_count(proc.pid)
+
+            print("nitpk (run 1)", flush=True)
+            subprocess.run([probe_client], env=session, timeout=10, check=True)
+            fd_after_1 = wait_fd_count(proc.pid, fd_base)
+
+            print("nitpk (run 2)", flush=True)
+            subprocess.run([probe_client], env=session, timeout=10, check=True)
+            fd_after_2 = wait_fd_count(proc.pid, fd_base)
+
+            print("nitpk (transport)", flush=True)
+            subprocess.run([probe_client, "transport"], env=session, timeout=15, check=True)
+            fd_after_life = wait_fd_count(proc.pid, fd_base)
+
+            print("nitpk (post-error recovery)", flush=True)
+            subprocess.run([probe_client], env=session, timeout=10, check=True)
+            fd_after_3 = wait_fd_count(proc.pid, fd_base)
+
+            if not (fd_base == fd_after_1 == fd_after_2 == fd_after_life == fd_after_3):
+                raise RuntimeError(
+                    f"nitpk FD count drifted: base={fd_base} run1={fd_after_1} "
+                    f"run2={fd_after_2} lifecycle={fd_after_life} recovery={fd_after_3}"
+                )
+            print(f"PASS: nitpk FD count stable at {fd_base} across all runs", flush=True)
+
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=5)
+            proc = None
+            if rc != 0:
+                raise RuntimeError(f"nitpk exited with status {rc} on SIGTERM")
+
+        stats = log.read_text(errors="replace").strip()
+        print(stats, flush=True)
+        for token in ("live_core_objects=0", "live_wire_objects=0", "live_clients=0"):
+            if token not in stats:
+                raise RuntimeError(f"nitpk did not report {token} on exit: {stats!r}")
+    except Exception:
+        if log.exists():
+            print(log.read_text(errors="replace")[-4000:], file=sys.stderr)
+        raise
+    finally:
+        if w_fd >= 0:
+            os.close(w_fd)
+        if r_fd >= 0:
+            os.close(r_fd)
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("display", "references"))
+    parser.add_argument("target", choices=("display", "references", "nitpk"))
     args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
     # Hyprland also places Unix sockets below this path. Keep it short.
     with tempfile.TemporaryDirectory(prefix="pw", dir="/tmp") as tmp:
         root = Path(tmp)
-        build = root / "build"
-        subprocess.run(["just", "_build-probe", build], check=True,
-                       cwd=Path(__file__).resolve().parents[1],
-                       env={**os.environ, "GOOSE_HOME": str(root / "goose-cache")})
-        client = build / "probe"
+        env = {**os.environ, "GOOSE_HOME": str(root / "goose-cache")}
+        probe_build = root / "probe-build"
+        subprocess.run(["just", "_build-probe", probe_build], check=True, cwd=repo, env=env)
+        client = probe_build / "probe"
         if args.target == "display":
             subprocess.run([client], check=True, timeout=10)
+        elif args.target == "references":
+            run_references(client, root)
         else:
-            run(client, root)
+            nitpk_build = root / "nitpk-build"
+            subprocess.run(["just", "_build-nitpk", nitpk_build], check=True, cwd=repo, env=env)
+            run_nitpk(nitpk_build / "nitpk", client, root)

@@ -1,31 +1,71 @@
 default:
     @just --list
 
-check:
-    goose format --check .
-    goose-lit check . --config .litconfig
+# Format Goose and C sources with the project settings.
+fmt:
+    goosefmt format .
+    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
-test:
-    goose-lit tests --config .litconfig
+lint:
+    goosefmt lint src/compositor.goose src/cli/ src/io/ src/runtime/ src/wire/ src/core/ native/ lib/
 
+lint-tests:
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/probe_client/ tests/probe/
+
+# Run all Goose linters across src, native, lib, and tests.
+lint-all: lint lint-tests
+
+check: test-suites
+    python3 -B -m unittest discover -s scripts -p 'test_*.py'
+    python3 -B scripts/gen_wayland.py --check
+    goosefmt format --check .
+    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
+    goose check app.goose
+    goose check tests/probe/probe.goose
+
+# Build the nitpk compositor binary.
+build: (_build-nitpk "build")
+
+# Run nitpk's self-contained test suite (goosetest + live nitpk process tests).
+test: test-suites test-nitpk
+
+# Run live nitpk end-to-end socket, lifecycle, transport, and FD-leak checks.
+test-nitpk:
+    python3 scripts/run-probe.py nitpk
+
+# Run all goosetest suites (unit, protocol, linux) without coverage overhead.
+test-suites:
+    goosetest test --project . --target all --no-coverage
+
+# Generate goosetest coverage report at coverage/goose.json.
+cov:
+    goosetest test --project . --target all --coverage-output coverage/goose.json --coverage-strict
+
+# Extra: run the xdg-configure probe against external reference compositors (jay, labwc, Hyprland).
 test-references:
     python3 scripts/run-probe.py references
 
-# Run the same client against the selected WAYLAND_DISPLAY.
+# Extra: run the xdg-configure probe against a selected WAYLAND_DISPLAY.
 test-display:
     python3 scripts/run-probe.py display
 
-# Keep the generated protocol and debug map available for the debugger.
-debug-build: (_build-probe ".lit/cache/xdg-configure" "-g")
+# Build the reference probe with debug information.
+debug-build: (_build-probe "build/probe" "-g")
+
+# Regenerate Goose Wayland protocol bindings from upstream XML.
+gen-proto:
+    python3 scripts/gen_wayland.py
+
+_build-nitpk build *flags:
+    mkdir -p {{ quote(build) }}
+    python3 scripts/gen_wayland.py
+    goose build {{ flags }} app.goose -o {{ quote(build) }}/nitpk
 
 _build-probe build *flags:
-    mkdir -p {{quote(build)}}
-    wayland-scanner client-header "$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml" {{quote(build)}}/xdg-shell-client.h
-    wayland-scanner private-code "$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml" {{quote(build)}}/xdg-shell-protocol.c
-    cp tests/xdg-configure/probe.goose tests/xdg-configure/probe.build tests/xdg-configure/bridge.c {{quote(build)}}/
-    goose build {{flags}} {{quote(build)}}/probe.goose -o {{quote(build)}}/probe
+    mkdir -p {{ quote(build) }}
+    goose build {{ flags }} tests/probe/probe.goose -o {{ quote(build) }}/probe
 
 # CPU-sample a Goose workload. Pass its entry path relative to the repository.
 profile entry:
-    @mkdir -p .lit
-    goose-pprof record -o .lit/profile.gsprof {{quote(entry)}}
+    @mkdir -p build
+    goose-pprof record -o build/profile.gsprof {{ quote(entry) }}
