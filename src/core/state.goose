@@ -55,6 +55,7 @@ struct Surface {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   role: SurfaceRole = SurfaceRole.None,
+  frame_generation: u32 = 0,
   pending_frame_cbs: u32[..16] = [],
 }
 

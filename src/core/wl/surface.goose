@@ -98,7 +98,9 @@ fn request_surface_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
   // if callback object id fails to bind, error was already posted so return
   guard wire::bind_object(srv, tx, call.client_slot, callback_id, wire::Object.Callback, 1);
 
-  state.surfaces[call.handle.slot].pending_frame_cbs.push(callback_id);
+  let surf .= state.surfaces[call.handle.slot];
+  surf.pending_frame_cbs.push(callback_id);
+  surf.frame_generation = next_gen(surf.frame_generation);
 }
 
 // Validates `wl_surface.attach` buffer references; accepts null buffer `0` and rejects nonzero IDs
@@ -146,6 +148,64 @@ fn validate_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State
   }
 }
 
+// Authority for one pending callback list. Wire IDs can repeat even on the same surface.
+struct FrameBatch {
+  client: Handle,
+  surface: Handle,
+  generation: u32,
+}
+
+// Snapshots the pending callback list of a validated surface.
+//
+// **Parameters**
+//
+// - `srv` — Server owning the current connection.
+// - `state` — Core surface pool.
+// - `surface` — Live surface handle from request dispatch.
+//
+// **Returns**
+//
+// A value identifying this connection, surface and callback list.
+fn frame_batch(srv: wire::Server&, state: State&, surface: Handle) -> FrameBatch {
+  let surf .= state.surfaces[surface.slot];
+  let slot = surf.client_slot;
+
+  return FrameBatch {
+    client: make_handle(slot, srv.clients[slot].gen),
+    surface: surface,
+    generation: surf.frame_generation,
+  };
+}
+
+// Sends done and delete_id once for a still-current callback list.
+//
+// **Parameters**
+//
+// - `srv` — Server owning client slots and wire objects.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core surface pool.
+// - `batch` — Authority captured before delivery.
+fn complete_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, batch: FrameBatch) {
+  let slot = batch.client.slot;
+
+  // a closing connection cannot receive normal events.
+  guard has_slot(srv.clients, batch.client) && !srv.clients[slot].closing;
+  guard has_slot(state.surfaces, batch.surface);
+
+  let surf .= state.surfaces[batch.surface.slot];
+
+  // a new frame request can reuse an already completed callback ID.
+  guard surf.client_slot == slot && surf.frame_generation == batch.generation && surf.pending_frame_cbs.len > 0;
+
+  let now_ms = (clock_ns() / 1_000_000) as! u32;
+  for cb_id in surf.pending_frame_cbs {
+    wl::send_callback_done(srv.out_buf, cb_id, now_ms);
+    wire::queue_events(srv, tx, slot);
+    wire::destroy_object(srv, tx, slot, cb_id, true);
+  }
+  surf.pending_frame_cbs.clear();
+}
+
 // Handles `wl_surface.commit`: completes pending frame callbacks with monotonic milliseconds
 // and emits the initial xdg configure sequence once a toplevel or popup role is constructed.
 //
@@ -159,26 +219,12 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   // if surface handle is stale, do nothing
   guard has_slot(state.surfaces, call.handle);
 
-  let xdg_h = {
-    let surf .= state.surfaces[call.handle.slot];
+  if state.surfaces[call.handle.slot].pending_frame_cbs.len > 0 {
+    let batch = frame_batch(srv, state, call.handle);
+    complete_frame(srv, tx, state, batch);
+  }
 
-    // complete pending wl_surface.frame callbacks on commit with monotonic millisecond time
-    if surf.pending_frame_cbs.len > 0 {
-      let now_ms = (clock_ns() / 1_000_000) as! u32;
-
-      for i in surf.pending_frame_cbs.len {
-        let cb_id = surf.pending_frame_cbs[i];
-        wl::send_callback_done(srv.out_buf, cb_id, now_ms);
-        wire::queue_events(srv, tx, call.client_slot);
-        wire::destroy_object(srv, tx, call.client_slot, cb_id, true);
-      }
-
-      surf.pending_frame_cbs.clear();
-    }
-
-    surf.xdg_surface
-  };
-
+  let xdg_h = state.surfaces[call.handle.slot].xdg_surface;
   if !has_slot(state.xdg_surfaces, xdg_h) || state.xdg_surfaces[xdg_h.slot].initial_commit_done {
     return;
   }
