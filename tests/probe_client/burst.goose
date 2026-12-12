@@ -10,6 +10,15 @@ enum BurstEnd {
 }
 
 // Writes `count` back-to-back `wl_display.sync` frames and either closes immediately or verifies EOF drain.
+//
+// **Parameters**
+//
+// - `count` — Number of sync requests.
+// - `ending` — Whether to close immediately or half-close and drain replies.
+//
+// **Returns**
+//
+// `true` if the burst and requested shutdown checks succeed, `false` otherwise.
 fn burst_sync(count: i64, ending: BurstEnd) -> bool {
   let fd = display_socket();
 

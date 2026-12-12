@@ -391,7 +391,7 @@ fn test_popup_configure_and_overflow_clamp(t: goosetest::Test&) {
   t.assert_eq(200, s.popup_configures[0].width);
   t.assert_eq(100, s.popup_configures[0].height);
 
-  // TOP_LEFT anchor + BOTTOM_RIGHT gravity => (10+5, 20+6) = (15, 26)
+  // anchor TOP_LEFT + gravity BOTTOM_RIGHT => (10+5, 20+6) = (15, 26)
   harness::clear_events(s);
   var p1 = harness::create_xdg_surface(s);
   harness::attach_popup(s, p1, parent.xdg_id, harness::PopupSpec {

@@ -22,7 +22,7 @@ fn test_bind_object_validation_and_reuse(t: goosetest::Test&) {
   harness::attach_client(srv, s);
   defer core::teardown_client(srv, rx, tx, state, s.slot);
 
-  // ID 0, ID 1 (wl_display), and server-range IDs are rejected
+  // reject ID 0, ID 1 (wl_display) and server-range IDs
   t.assert_false(wire::bind_object(srv, tx, s.slot, 0, wire::Object.Callback, 1));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_true(s.has_error);
@@ -108,7 +108,7 @@ fn test_bind_object_enforces_max_client_objs(t: goosetest::Test&) {
   harness::attach_client(srv, s);
   defer core::teardown_client(srv, rx, tx, state, s.slot);
 
-  // ID 1 (wl_display) already occupies 1 of MAX_CLIENT_OBJS slots
+  // the display already occupies one of the MAX_CLIENT_OBJS slots
   var id: u32 = 2;
   while srv.clients[s.slot].live_objects < wire::MAX_CLIENT_OBJS {
     t.assert_true(wire::bind_object(srv, tx, s.slot, id, wire::Object.Callback, 1));

@@ -1,8 +1,20 @@
-BasedOnStyle: LLVM
-Language: Cpp
+BasedOnStyle: WebKit
+ColumnLimit: 100
+DerivePointerAlignment: false
+LineEnding: LF
+InsertNewlineAtEOF: true
 IndentWidth: 2
 TabWidth: 2
 UseTab: Never
-ColumnLimit: 95
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
 PointerAlignment: Left
-InsertNewlineAtEOF: true
+AlignAfterOpenBracket: true
+BreakBeforeCloseBracketIf: true
+BreakBeforeCloseBracketLoop: true
+BreakBeforeCloseBracketSwitch: true
+KeepEmptyLines:
+  AtEndOfFile: false
+  AtStartOfBlock: false
+  AtStartOfFile: false

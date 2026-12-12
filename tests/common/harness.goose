@@ -273,6 +273,15 @@ fn flush(
 // Attaches a synthetic client, binds `wl_registry`, `wl_compositor` v1, and `xdg_wm_base` v1,
 // and clears setup events so `s` starts clean.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Wire server.
+// - `rx` — Receive byte pool.
+// - `tx` — Transmit byte pool.
+// - `state` — Protocol state.
+// - `s` — Synthetic client session.
 fn open_session<C>(
   t: C&,
   srv: wire::Server&,
@@ -297,6 +306,15 @@ fn open_session<C>(
 
 // Tears down `s` and asserts that zero core objects, wire objects, and clients remain live.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Wire server.
+// - `rx` — Receive byte pool.
+// - `tx` — Transmit byte pool.
+// - `state` — Protocol state.
+// - `s` — Synthetic client session.
 fn close_session<C>(
   t: C&,
   srv: wire::Server&,
@@ -312,6 +330,18 @@ fn close_session<C>(
 }
 
 // Sends a `wl_display.sync` roundtrip, flushes, and checks that the callback completed without error.
+//
+// **Parameters**
+//
+// - `srv` — Wire server.
+// - `rx` — Receive byte pool.
+// - `tx` — Transmit byte pool.
+// - `state` — Protocol state.
+// - `s` — Synthetic client session.
+//
+// **Returns**
+//
+// `true` if the matching callback arrived without an error, `false` otherwise.
 fn sync(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
@@ -336,6 +366,14 @@ fn sync(
 }
 
 // Queues `wl_compositor.create_surface` and `xdg_wm_base.get_xdg_surface` without a role.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+//
+// **Returns**
+//
+// Allocated surface and wrapper IDs with no role.
 fn create_xdg_surface(s: Session&) -> SurfaceIds {
   let wl_id = alloc_id(s);
   let xdg_id = alloc_id(s);
@@ -349,6 +387,11 @@ fn create_xdg_surface(s: Session&) -> SurfaceIds {
 }
 
 // Queues `xdg_surface.get_toplevel` for an existing roleless `xdg_surface`.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+// - `ids` — Surface IDs updated with the new role ID.
 fn attach_toplevel(s: Session&, ids: SurfaceIds&) {
   let role_id = alloc_id(s);
   track(s, role_id, TrackKind.Toplevel);
@@ -357,6 +400,14 @@ fn attach_toplevel(s: Session&, ids: SurfaceIds&) {
 }
 
 // Queues `wl_surface`, `xdg_surface`, and `xdg_toplevel` creation in one call.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+//
+// **Returns**
+//
+// Allocated surface, wrapper and role IDs.
 fn create_toplevel(s: Session&) -> SurfaceIds {
   var ids = create_xdg_surface(s);
   attach_toplevel(s, ids);
@@ -365,6 +416,19 @@ fn create_toplevel(s: Session&) -> SurfaceIds {
 
 // Creates a toplevel, performs the initial commit, flushes, and returns its configure serial.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Wire server.
+// - `rx` — Receive byte pool.
+// - `tx` — Transmit byte pool.
+// - `state` — Protocol state.
+// - `s` — Synthetic client session.
+//
+// **Returns**
+//
+// Surface IDs and the initial configure serial.
 fn create_configured_toplevel<C>(
   t: C&,
   srv: wire::Server&,
@@ -385,6 +449,13 @@ fn create_configured_toplevel<C>(
 }
 
 // Creates a temporary `xdg_positioner` from `spec`, attaches an `xdg_popup` to `ids`, and destroys the positioner.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+// - `ids` — Popup surface IDs updated with the new role ID.
+// - `parent_xdg_id` — Parent xdg_surface ID.
+// - `spec` — Positioner geometry and constraints.
 fn attach_popup(s: Session&, ids: SurfaceIds&, parent_xdg_id: u32, spec: PopupSpec) {
   let pos = alloc_id(s);
   xdg_req::req_wm_base_create_positioner(s.req, s.wm_base, pos);
@@ -418,6 +489,16 @@ fn attach_popup(s: Session&, ids: SurfaceIds&, parent_xdg_id: u32, spec: PopupSp
 }
 
 // Returns the most recent `xdg_surface.configure` serial decoded for `xdg_id`.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+// - `xdg_id` — Target xdg_surface ID.
+//
+// **Returns**
+//
+// Latest matching serial and `true`.
+// `(0, false)` if no configure was recorded.
 fn latest_configure_serial(s: Session&, xdg_id: u32) -> u32, bool {
   var serial: u32 = 0;
   var found = false;
@@ -432,6 +513,15 @@ fn latest_configure_serial(s: Session&, xdg_id: u32) -> u32, bool {
 }
 
 // Counts how many `xdg_surface.configure` events were decoded for `xdg_id`.
+//
+// **Parameters**
+//
+// - `s` — Synthetic client session.
+// - `xdg_id` — Target xdg_surface ID.
+//
+// **Returns**
+//
+// Number of matching configure events.
 fn count_configures(s: Session&, xdg_id: u32) -> i64 {
   var n: i64 = 0;
   for ev in s.xdg_configures {
@@ -445,6 +535,14 @@ fn count_configures(s: Session&, xdg_id: u32) -> i64 {
 
 // Asserts that `s` received a fatal `wl_display.error` matching `expected_id` and `expected_code`.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Wire server.
+// - `s` — Synthetic client session.
+// - `expected_id` — Expected offending object ID.
+// - `expected_code` — Expected protocol error code.
 fn assert_error<C>(
   t: C&,
   srv: wire::Server&,

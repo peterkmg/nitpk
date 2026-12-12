@@ -8,6 +8,16 @@ struct UnixAddress {
   path: u8[108] = [0; 108],
 }
 
+// Builds a pathname socket address.
+//
+// **Parameters**
+//
+// - `path` — Filesystem path of the Unix socket.
+// - `out` — Destination address.
+//
+// **Returns**
+//
+// `true` on success, `false` for an empty, oversized or NUL-containing path.
 fn unix_address(path: const u8[:], out: UnixAddress&) -> bool {
   guard path.len > 0 && path.len <= MAX_UNIX_PATH && position(path, 0) < 0 else { return false; }
   out = UnixAddress {};
@@ -15,6 +25,16 @@ fn unix_address(path: const u8[:], out: UnixAddress&) -> bool {
   return true;
 }
 
+// Copies a filesystem path and appends a NUL terminator.
+//
+// **Parameters**
+//
+// - `path` — Unterminated path.
+// - `out` — Storage for the path and terminator.
+//
+// **Returns**
+//
+// `true` on success, `false` for an empty, oversized or NUL-containing path.
 fn terminate_path(path: const u8[:], out: u8[256]&) -> bool {
   guard path.len > 0 && path.len < 256 && position(path, 0) < 0 else { return false; }
   out[..path.len].copy_from(path);
@@ -22,6 +42,16 @@ fn terminate_path(path: const u8[:], out: u8[256]&) -> bool {
   return true;
 }
 
+// Connects a close-on-exec stream socket.
+//
+// **Parameters**
+//
+// - `path` — Filesystem path of the Unix socket.
+//
+// **Returns**
+//
+// Owned connection descriptor on success.
+// `-1` for an invalid path or socket failure.
 fn unix_connect(path: const u8[:]) -> i32 {
   var addr = UnixAddress {};
   guard unix_address(path, addr) else { return -1; }
@@ -36,6 +66,20 @@ fn unix_connect(path: const u8[:]) -> i32 {
   return fd;
 }
 
+// Locks the socket path and starts a nonblocking listener.
+//
+// **Parameters**
+//
+// - `path` — Filesystem path of the Unix socket.
+// - `lock_path` — Companion lock path.
+// - `lock_fd` — Receives the held lock descriptor or `-1`.
+// - `owns_lock` — Receives ownership of the lock path on success.
+// - `owns_socket` — Receives ownership of the socket path on success.
+//
+// **Returns**
+//
+// Owned listening descriptor on success.
+// `-1` on failure with both ownership flags cleared.
 fn unix_listen(
   path: const u8[:],
   lock_path: const u8[:],
@@ -84,6 +128,16 @@ fn unix_listen(
   return listener;
 }
 
+// Closes the listener and removes owned paths before releasing the lock.
+//
+// **Parameters**
+//
+// - `listen_fd` — Listening descriptor.
+// - `lock_fd` — Held lock descriptor.
+// - `path` — Filesystem path of the Unix socket.
+// - `lock_path` — Companion lock path.
+// - `owns_socket` — Whether to unlink the socket.
+// - `owns_lock` — Whether to unlink the lock file.
 fn unix_cleanup(
   listen_fd: i32,
   lock_fd: i32,
@@ -97,7 +151,7 @@ fn unix_cleanup(
 
   var name: u8[256] = [0; 256];
 
-  // Keep the lock held until both names have been removed.
+  // keep the lock held until both names have been removed.
   if owns_socket && terminate_path(path, name) {
     unlink(name[0]);
   }

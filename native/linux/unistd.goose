@@ -14,12 +14,27 @@ extern fn read(fd: i32, out: u8&, len: u64) -> i64;
 
 extern fn write(fd: i32, input: const u8&, count: u64) -> i64;
 
+// Closes a descriptor if it is nonnegative.
+//
+// **Parameters**
+//
+// - `fd` — Owned descriptor or a negative sentinel.
 fn close_fd(fd: i32) {
   if fd >= 0 {
     close(fd);
   }
 }
 
+// Writes the entire buffer, retrying interrupted writes.
+//
+// **Parameters**
+//
+// - `fd` — Destination descriptor.
+// - `buf` — Bytes to write.
+//
+// **Returns**
+//
+// `true` if all bytes were written, `false` if progress stopped early.
 fn write_fd(fd: i32, buf: const u8[:]) -> bool {
   var offset: i64 = 0;
   while offset < buf.len {

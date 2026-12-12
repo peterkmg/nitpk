@@ -10,6 +10,16 @@ extern fn open_with_mode(path: const u8&, flags: i32, mode: u32) -> i32 = "shim_
 
 extern fn dup_fd_cloexec(fd: i32, minimum_fd: i32) -> i32 = "shim_dup_fd_cloexec";
 
+// Duplicates the readiness descriptor with close-on-exec and closes the original on success.
+//
+// **Parameters**
+//
+// - `fd` — Descriptor supplied by the launcher.
+//
+// **Returns**
+//
+// Owned duplicate on success.
+// `-1` if the descriptor is invalid or duplication fails.
 fn take_ready_fd(fd: i32) -> i32 {
   guard fd >= 0 else { return -1; }
 

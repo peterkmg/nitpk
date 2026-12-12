@@ -15,6 +15,15 @@ extern fn fstat(fd: i32, out: FileStatus&) -> i32 = "shim_fstat";
 
 extern fn fstatat(fd: i32, path: const u8&, flags: i32, out: FileStatus&) -> i32 = "shim_fstatat";
 
+// Checks ownership, privacy and access to the runtime directory.
+//
+// **Parameters**
+//
+// - `dir` — Runtime directory path.
+//
+// **Returns**
+//
+// `true` for an accessible private directory owned by the effective user, `false` otherwise.
 fn check_runtime_dir(dir: const u8[:]) -> bool {
   var path: u8[256] = [0; 256];
 
@@ -29,6 +38,15 @@ fn check_runtime_dir(dir: const u8[:]) -> bool {
     && access(path[0], 7) == 0;
 }
 
+// Removes a socket path without following symbolic links.
+//
+// **Parameters**
+//
+// - `path` — NUL-terminated path protected by the listener lock.
+//
+// **Returns**
+//
+// `true` if removed or already absent, `false` for other file types or errors.
 fn remove_stale_socket(path: const u8[:]) -> bool {
   var status = FileStatus {};
 

@@ -17,18 +17,20 @@ static_assert(offsetof(struct shim_file_status, uid) == 16, "FileStatus uid offs
 static_assert(offsetof(struct shim_file_status, mode) == 20, "FileStatus mode offset");
 static_assert(sizeof(struct shim_file_status) == 24, "FileStatus size");
 
-static void write_file_status(void* out, const struct stat* status) {
+static void write_file_status(void* out, const struct stat* status)
+{
   const struct shim_file_status record = {
-      .inode = status->st_ino,
-      .device = status->st_dev,
-      .uid = status->st_uid,
-      .mode = status->st_mode,
+    .inode = status->st_ino,
+    .device = status->st_dev,
+    .uid = status->st_uid,
+    .mode = status->st_mode,
   };
 
   memcpy(out, &record, sizeof(record));
 }
 
-int32_t shim_fstat(int32_t fd, void* out) {
+int32_t shim_fstat(int32_t fd, void* out)
+{
   struct stat status;
 
   const int result = fstat(fd, &status);
@@ -39,7 +41,8 @@ int32_t shim_fstat(int32_t fd, void* out) {
   return result;
 }
 
-int32_t shim_fstatat(int32_t fd, const uint8_t* path, int32_t flags, void* out) {
+int32_t shim_fstatat(int32_t fd, const uint8_t* path, int32_t flags, void* out)
+{
   struct stat status;
 
   const int result = fstatat(fd, (const char*)path, &status, flags);

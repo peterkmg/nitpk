@@ -79,10 +79,28 @@ const HOST_READ = Scope {
   ACCESS_HOST_READ
 };
 
+// Checks for Vulkan 1.3 or later in the standard API variant.
+//
+// **Parameters**
+//
+// - `version` — Packed Vulkan API version.
+//
+// **Returns**
+//
+// `true` for a supported version, `false` otherwise.
 fn supports_1_3(version: u32) -> bool {
   (version >> 29) == 0 && version >= API_1_3
 }
 
+// Borrows the text in a fixed-size Vulkan property.
+//
+// **Parameters**
+//
+// - `bytes` — Property bytes, possibly NUL-padded.
+//
+// **Returns**
+//
+// Slice up to the first NUL, or the whole input if none occurs.
 fn property_text(bytes: const u8[:]) -> const u8[:] {
   for byte, i in bytes {
     if byte == 0 { return bytes[..i]; }

@@ -41,6 +41,11 @@ struct Surface {
 }
 
 // Connects to the target Wayland display socket from `WAYLAND_SOCKET` or `WAYLAND_DISPLAY`.
+//
+// **Returns**
+//
+// Inherited or newly connected display descriptor.
+// `-1` on invalid settings or connection failure.
 fn display_socket() -> i32 {
   var inherited: u8[>..] = [];
   if env("WAYLAND_SOCKET", inherited) {
@@ -72,6 +77,14 @@ fn display_socket() -> i32 {
 }
 
 // Connects to the Wayland display and binds `wl_compositor` v1 and `xdg_wm_base` v1.
+//
+// **Parameters**
+//
+// - `c` — Client to initialize.
+//
+// **Returns**
+//
+// `true` once both globals are bound, `false` on setup failure.
 fn connect(c: Client&) -> bool {
   c.fd = display_socket();
 
@@ -91,12 +104,24 @@ fn connect(c: Client&) -> bool {
 }
 
 // Closes the client socket descriptor and marks the client disconnected.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
 fn disconnect(c: Client&) {
   linux::close_fd(c.fd);
   c.fd = -1;
 }
 
 // Allocates the next client-side Wayland object ID.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+//
+// **Returns**
+//
+// Next unused client object ID.
 fn allocate_id(c: Client&) -> u32 {
   let id = c.next_id;
   c.next_id += 1;
@@ -104,6 +129,15 @@ fn allocate_id(c: Client&) -> u32 {
 }
 
 // Reads exactly `out.len` bytes from `fd`, returning `false` on EOF or error.
+//
+// **Parameters**
+//
+// - `fd` — Connected socket.
+// - `out` — Destination to fill.
+//
+// **Returns**
+//
+// `true` for a full buffer, `false` on EOF or error.
 fn read_exact(fd: i32, out: u8[:]) -> bool {
   var off: i64 = 0;
   while off < out.len {
@@ -119,6 +153,16 @@ fn read_exact(fd: i32, out: u8[:]) -> bool {
 }
 
 // Handles an incoming `wl_display` event (`error` or `delete_id`).
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+// - `op` — Event opcode.
+// - `r` — Reader over the event payload.
+//
+// **Returns**
+//
+// `true` for a valid delete_id, `false` for a protocol error or invalid event.
 fn display_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
   match op {
     wl::DISPLAY_EVT_DELETE_ID => {
@@ -141,6 +185,16 @@ fn display_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
 }
 
 // Handles an incoming `wl_registry` event and binds `wl_compositor` and `xdg_wm_base` at v1.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+// - `op` — Event opcode.
+// - `r` — Reader over the event payload.
+//
+// **Returns**
+//
+// `true` for a recognized, well-formed event, `false` otherwise.
 fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
   let global, global_ok = binary::read_u32le(r);
 
@@ -174,6 +228,14 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
 }
 
 // Flushes queued requests, reads one Wayland event frame, and dispatches it.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+//
+// **Returns**
+//
+// `true` if the event was handled, `false` on transport or protocol failure.
 fn dispatch(c: Client&) -> bool {
   if c.tx.len > 0 {
     // if flushing queued requests fails, abort dispatch
@@ -218,6 +280,14 @@ fn dispatch(c: Client&) -> bool {
 }
 
 // Performs a `wl_display.sync` roundtrip and returns `true` when the callback completes cleanly.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+//
+// **Returns**
+//
+// `true` on sync completion, `false` if dispatch fails.
 fn roundtrip(c: Client&) -> bool {
   c.sync_id = allocate_id(c);
   c.sync_done = false;
