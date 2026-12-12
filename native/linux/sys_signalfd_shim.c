@@ -6,7 +6,8 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 
-int32_t shim_signalfd_create(const void* signal_numbers, uint64_t count, int32_t flags) {
+int32_t shim_signalfd_create(const void* signal_numbers, uint64_t count, int32_t flags)
+{
   sigset_t mask;
   if (sigemptyset(&mask) < 0) {
     return -1;
@@ -37,7 +38,8 @@ int32_t shim_signalfd_create(const void* signal_numbers, uint64_t count, int32_t
   return fd;
 }
 
-int32_t shim_read_signal_record(int32_t fd) {
+int32_t shim_read_signal_record(int32_t fd)
+{
   struct signalfd_siginfo record;
 
   const ssize_t count = read(fd, &record, sizeof(record));

@@ -25,18 +25,19 @@ struct shim_vk_scope {
 
 static_assert(sizeof(struct shim_vk_scope) == 16);
 
-static const VkImageSubresourceRange color_range = {
-    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
+static const VkImageSubresourceRange color_range
+    = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
 
-int32_t shim_vk_create_instance(uint32_t version, uint64_t* out) {
+int32_t shim_vk_create_instance(uint32_t version, uint64_t* out)
+{
   const VkApplicationInfo app = {
-      .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-      .apiVersion = version,
+    .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    .apiVersion = version,
   };
 
   const VkInstanceCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-      .pApplicationInfo = &app,
+    .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    .pApplicationInfo = &app,
   };
 
   VkInstance instance;
@@ -49,22 +50,25 @@ int32_t shim_vk_create_instance(uint32_t version, uint64_t* out) {
   return result;
 }
 
-void shim_vk_destroy_instance(uint64_t instance) {
+void shim_vk_destroy_instance(uint64_t instance)
+{
   vkDestroyInstance(DISPATCH(VkInstance, instance), nullptr);
 }
 
-int32_t shim_vk_physical_device_count(uint64_t instance, uint32_t* count) {
+int32_t shim_vk_physical_device_count(uint64_t instance, uint32_t* count)
+{
   return vkEnumeratePhysicalDevices(DISPATCH(VkInstance, instance), count, nullptr);
 }
 
-int32_t shim_vk_physical_devices(uint64_t instance, uint32_t* count, uint64_t* out) {
+int32_t shim_vk_physical_devices(uint64_t instance, uint32_t* count, uint64_t* out)
+{
   VkPhysicalDevice* devices = calloc(*count, sizeof(*devices));
   if (devices == nullptr) {
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
 
-  const VkResult result =
-      vkEnumeratePhysicalDevices(DISPATCH(VkInstance, instance), count, devices);
+  const VkResult result
+      = vkEnumeratePhysicalDevices(DISPATCH(VkInstance, instance), count, devices);
 
   if (result == VK_SUCCESS) {
     for (uint32_t i = 0; i < *count; ++i) {
@@ -88,28 +92,29 @@ struct shim_vk_properties {
 
 static_assert(sizeof(struct shim_vk_properties) == 780);
 
-void shim_vk_physical_properties(uint64_t physical, void* out) {
+void shim_vk_physical_properties(uint64_t physical, void* out)
+{
   const VkPhysicalDevice dev = DISPATCH(VkPhysicalDevice, physical);
 
-  VkPhysicalDeviceProperties props = {};
+  VkPhysicalDeviceProperties props = { };
   vkGetPhysicalDeviceProperties(dev, &props);
 
   struct shim_vk_properties result = {
-      .version = props.apiVersion,
-      .framebuffer_width = props.limits.maxFramebufferWidth,
-      .framebuffer_height = props.limits.maxFramebufferHeight,
+    .version = props.apiVersion,
+    .framebuffer_width = props.limits.maxFramebufferWidth,
+    .framebuffer_height = props.limits.maxFramebufferHeight,
   };
 
   memcpy(result.name, props.deviceName, sizeof(result.name));
 
   if (props.apiVersion >= VK_API_VERSION_1_2) {
     VkPhysicalDeviceDriverProperties driver = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
     };
 
     VkPhysicalDeviceProperties2 props2 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-        .pNext = &driver,
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+      .pNext = &driver,
     };
 
     vkGetPhysicalDeviceProperties2(dev, &props2);
@@ -121,13 +126,14 @@ void shim_vk_physical_properties(uint64_t physical, void* out) {
   memcpy(out, &result, sizeof(result));
 }
 
-void shim_vk_device_features(uint64_t physical, uint32_t* rendering, uint32_t* sync) {
-  VkPhysicalDeviceVulkan13Features core = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+void shim_vk_device_features(uint64_t physical, uint32_t* rendering, uint32_t* sync)
+{
+  VkPhysicalDeviceVulkan13Features core
+      = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 
   VkPhysicalDeviceFeatures2 features = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-      .pNext = &core,
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    .pNext = &core,
   };
 
   vkGetPhysicalDeviceFeatures2(DISPATCH(VkPhysicalDevice, physical), &features);
@@ -135,20 +141,20 @@ void shim_vk_device_features(uint64_t physical, uint32_t* rendering, uint32_t* s
   *sync = core.synchronization2;
 }
 
-void shim_vk_queue_family_count(uint64_t physical, uint32_t* count) {
-  vkGetPhysicalDeviceQueueFamilyProperties(DISPATCH(VkPhysicalDevice, physical), count,
-                                           nullptr);
+void shim_vk_queue_family_count(uint64_t physical, uint32_t* count)
+{
+  vkGetPhysicalDeviceQueueFamilyProperties(DISPATCH(VkPhysicalDevice, physical), count, nullptr);
 }
 
-int32_t shim_vk_queue_family_flags(uint64_t physical, uint32_t* count, uint32_t* out) {
+int32_t shim_vk_queue_family_flags(uint64_t physical, uint32_t* count, uint32_t* out)
+{
   VkQueueFamilyProperties* families = calloc(*count, sizeof(*families));
 
   if (families == nullptr) {
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
 
-  vkGetPhysicalDeviceQueueFamilyProperties(DISPATCH(VkPhysicalDevice, physical), count,
-                                           families);
+  vkGetPhysicalDeviceQueueFamilyProperties(DISPATCH(VkPhysicalDevice, physical), count, families);
 
   for (uint32_t i = 0; i < *count; ++i) {
     out[i] = families[i].queueFlags;
@@ -159,7 +165,8 @@ int32_t shim_vk_queue_family_flags(uint64_t physical, uint32_t* count, uint32_t*
   return VK_SUCCESS;
 }
 
-uint32_t shim_vk_memory_type_flags(uint64_t physical, uint32_t* out) {
+uint32_t shim_vk_memory_type_flags(uint64_t physical, uint32_t* out)
+{
   VkPhysicalDeviceMemoryProperties props;
 
   vkGetPhysicalDeviceMemoryProperties(DISPATCH(VkPhysicalDevice, physical), &props);
@@ -171,33 +178,35 @@ uint32_t shim_vk_memory_type_flags(uint64_t physical, uint32_t* out) {
   return props.memoryTypeCount;
 }
 
-int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rendering,
-                              uint32_t sync, uint64_t* out) {
+int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rendering, uint32_t sync,
+                              uint64_t* out)
+{
   const float priority = 1.0f;
 
   const VkDeviceQueueCreateInfo queue = {
-      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-      .queueFamilyIndex = family,
-      .queueCount = 1,
-      .pQueuePriorities = &priority,
+    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    .queueFamilyIndex = family,
+    .queueCount = 1,
+    .pQueuePriorities = &priority,
   };
 
   const VkPhysicalDeviceVulkan13Features core = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-      .synchronization2 = sync,
-      .dynamicRendering = rendering,
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+    .synchronization2 = sync,
+    .dynamicRendering = rendering,
   };
 
   const VkDeviceCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = &core,
-      .queueCreateInfoCount = 1,
-      .pQueueCreateInfos = &queue,
+    .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    .pNext = &core,
+    .queueCreateInfoCount = 1,
+    .pQueueCreateInfos = &queue,
   };
 
   VkDevice device;
-  const VkResult result =
-      vkCreateDevice(DISPATCH(VkPhysicalDevice, physical), &info, nullptr, &device);
+
+  const VkResult result
+      = vkCreateDevice(DISPATCH(VkPhysicalDevice, physical), &info, nullptr, &device);
 
   if (result == VK_SUCCESS) {
     *out = DISPATCH_TOKEN(device);
@@ -206,18 +215,21 @@ int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rende
   return result;
 }
 
-void shim_vk_destroy_device(uint64_t device) {
+void shim_vk_destroy_device(uint64_t device)
+{
   vkDestroyDevice(DISPATCH(VkDevice, device), nullptr);
 }
 
-void shim_vk_get_queue(uint64_t device, uint32_t family, uint64_t* out) {
+void shim_vk_get_queue(uint64_t device, uint32_t family, uint64_t* out)
+{
   VkQueue queue;
   vkGetDeviceQueue(DISPATCH(VkDevice, device), family, 0, &queue);
   *out = DISPATCH_TOKEN(queue);
 }
 
-int32_t shim_vk_image_limits(uint64_t physical, int32_t format, uint32_t usage,
-                             uint32_t* width, uint32_t* height) {
+int32_t shim_vk_image_limits(uint64_t physical, int32_t format, uint32_t usage, uint32_t* width,
+                             uint32_t* height)
+{
   VkImageFormatProperties props;
 
   const VkResult result = vkGetPhysicalDeviceImageFormatProperties(
@@ -232,20 +244,21 @@ int32_t shim_vk_image_limits(uint64_t physical, int32_t format, uint32_t usage,
   return result;
 }
 
-int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usage,
-                                   uint32_t width, uint32_t height, uint64_t* out) {
+int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usage, uint32_t width,
+                                   uint32_t height, uint64_t* out)
+{
   const VkImageCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      .imageType = VK_IMAGE_TYPE_2D,
-      .format = (VkFormat)format,
-      .extent = {width, height, 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = usage,
-      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .imageType = VK_IMAGE_TYPE_2D,
+    .format = (VkFormat)format,
+    .extent = { width, height, 1 },
+    .mipLevels = 1,
+    .arrayLayers = 1,
+    .samples = VK_SAMPLE_COUNT_1_BIT,
+    .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = usage,
+    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
 
   VkImage image;
@@ -258,12 +271,13 @@ int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usa
   return result;
 }
 
-void shim_vk_destroy_image(uint64_t device, uint64_t image) {
+void shim_vk_destroy_image(uint64_t device, uint64_t image)
+{
   vkDestroyImage(DISPATCH(VkDevice, device), HANDLE(VkImage, image), nullptr);
 }
 
-void shim_vk_image_requirements(uint64_t device, uint64_t image, uint64_t* size,
-                                uint32_t* types) {
+void shim_vk_image_requirements(uint64_t device, uint64_t image, uint64_t* size, uint32_t* types)
+{
   VkMemoryRequirements req;
 
   vkGetImageMemoryRequirements(DISPATCH(VkDevice, device), HANDLE(VkImage, image), &req);
@@ -272,19 +286,20 @@ void shim_vk_image_requirements(uint64_t device, uint64_t image, uint64_t* size,
   *types = req.memoryTypeBits;
 }
 
-int32_t shim_vk_bind_image_memory(uint64_t device, uint64_t image, uint64_t memory) {
+int32_t shim_vk_bind_image_memory(uint64_t device, uint64_t image, uint64_t memory)
+{
   return vkBindImageMemory(DISPATCH(VkDevice, device), HANDLE(VkImage, image),
                            HANDLE(VkDeviceMemory, memory), 0);
 }
 
-int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t format,
-                                  uint64_t* out) {
+int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t format, uint64_t* out)
+{
   const VkImageViewCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = HANDLE(VkImage, image),
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = (VkFormat)format,
-      .subresourceRange = color_range,
+    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    .image = HANDLE(VkImage, image),
+    .viewType = VK_IMAGE_VIEW_TYPE_2D,
+    .format = (VkFormat)format,
+    .subresourceRange = color_range,
   };
 
   VkImageView view;
@@ -298,16 +313,18 @@ int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t forma
   return result;
 }
 
-void shim_vk_destroy_image_view(uint64_t device, uint64_t view) {
+void shim_vk_destroy_image_view(uint64_t device, uint64_t view)
+{
   vkDestroyImageView(DISPATCH(VkDevice, device), HANDLE(VkImageView, view), nullptr);
 }
 
-int32_t shim_vk_create_buffer(uint64_t device, uint64_t size, uint32_t usage, uint64_t* out) {
+int32_t shim_vk_create_buffer(uint64_t device, uint64_t size, uint32_t usage, uint64_t* out)
+{
   const VkBufferCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-      .size = size,
-      .usage = usage,
-      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    .size = size,
+    .usage = usage,
+    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
   };
 
   VkBuffer buffer;
@@ -320,35 +337,38 @@ int32_t shim_vk_create_buffer(uint64_t device, uint64_t size, uint32_t usage, ui
   return result;
 }
 
-void shim_vk_destroy_buffer(uint64_t device, uint64_t buffer) {
+void shim_vk_destroy_buffer(uint64_t device, uint64_t buffer)
+{
   vkDestroyBuffer(DISPATCH(VkDevice, device), HANDLE(VkBuffer, buffer), nullptr);
 }
 
-void shim_vk_buffer_requirements(uint64_t device, uint64_t buffer, uint64_t* size,
-                                 uint32_t* types) {
+void shim_vk_buffer_requirements(uint64_t device, uint64_t buffer, uint64_t* size, uint32_t* types)
+{
   VkMemoryRequirements req;
+
   vkGetBufferMemoryRequirements(DISPATCH(VkDevice, device), HANDLE(VkBuffer, buffer), &req);
+
   *size = req.size;
   *types = req.memoryTypeBits;
 }
 
-int32_t shim_vk_bind_buffer_memory(uint64_t device, uint64_t buffer, uint64_t memory) {
+int32_t shim_vk_bind_buffer_memory(uint64_t device, uint64_t buffer, uint64_t memory)
+{
   return vkBindBufferMemory(DISPATCH(VkDevice, device), HANDLE(VkBuffer, buffer),
                             HANDLE(VkDeviceMemory, memory), 0);
 }
 
-int32_t shim_vk_allocate_memory(uint64_t device, uint64_t size, uint32_t index,
-                                uint64_t* out) {
+int32_t shim_vk_allocate_memory(uint64_t device, uint64_t size, uint32_t index, uint64_t* out)
+{
   const VkMemoryAllocateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      .allocationSize = size,
-      .memoryTypeIndex = index,
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .allocationSize = size,
+    .memoryTypeIndex = index,
   };
 
   VkDeviceMemory memory;
 
-  const VkResult result =
-      vkAllocateMemory(DISPATCH(VkDevice, device), &info, nullptr, &memory);
+  const VkResult result = vkAllocateMemory(DISPATCH(VkDevice, device), &info, nullptr, &memory);
 
   if (result == VK_SUCCESS) {
     *out = HANDLE_TOKEN(memory);
@@ -357,16 +377,17 @@ int32_t shim_vk_allocate_memory(uint64_t device, uint64_t size, uint32_t index,
   return result;
 }
 
-void shim_vk_free_memory(uint64_t device, uint64_t memory) {
+void shim_vk_free_memory(uint64_t device, uint64_t memory)
+{
   vkFreeMemory(DISPATCH(VkDevice, device), HANDLE(VkDeviceMemory, memory), nullptr);
 }
 
-int32_t shim_vk_map_memory(uint64_t device, uint64_t memory, uint64_t* out) {
+int32_t shim_vk_map_memory(uint64_t device, uint64_t memory, uint64_t* out)
+{
   void* mapped;
 
-  const VkResult result =
-      vkMapMemory(DISPATCH(VkDevice, device), HANDLE(VkDeviceMemory, memory), 0, VK_WHOLE_SIZE,
-                  0, &mapped);
+  const VkResult result = vkMapMemory(DISPATCH(VkDevice, device), HANDLE(VkDeviceMemory, memory), 0,
+                                      VK_WHOLE_SIZE, 0, &mapped);
 
   if (result == VK_SUCCESS) {
     *out = DISPATCH_TOKEN(mapped);
@@ -375,34 +396,37 @@ int32_t shim_vk_map_memory(uint64_t device, uint64_t memory, uint64_t* out) {
   return result;
 }
 
-int32_t shim_vk_invalidate_memory(uint64_t device, uint64_t memory) {
+int32_t shim_vk_invalidate_memory(uint64_t device, uint64_t memory)
+{
   const VkMappedMemoryRange range = {
-      .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-      .memory = HANDLE(VkDeviceMemory, memory),
-      .size = VK_WHOLE_SIZE,
+    .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+    .memory = HANDLE(VkDeviceMemory, memory),
+    .size = VK_WHOLE_SIZE,
   };
 
   return vkInvalidateMappedMemoryRanges(DISPATCH(VkDevice, device), 1, &range);
 }
 
-void shim_vk_unmap_memory(uint64_t device, uint64_t memory) {
+void shim_vk_unmap_memory(uint64_t device, uint64_t memory)
+{
   vkUnmapMemory(DISPATCH(VkDevice, device), HANDLE(VkDeviceMemory, memory));
 }
 
-void shim_vk_copy_mapped_bytes(uint64_t mapped, uint8_t* out, uint64_t size) {
+void shim_vk_copy_mapped_bytes(uint64_t mapped, uint8_t* out, uint64_t size)
+{
   memcpy(out, DISPATCH(const void*, mapped), size);
 }
 
-int32_t shim_vk_create_command_pool(uint64_t device, uint32_t family, uint64_t* out) {
+int32_t shim_vk_create_command_pool(uint64_t device, uint32_t family, uint64_t* out)
+{
   const VkCommandPoolCreateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-      .queueFamilyIndex = family,
+    .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    .queueFamilyIndex = family,
   };
 
   VkCommandPool pool;
 
-  const VkResult result =
-      vkCreateCommandPool(DISPATCH(VkDevice, device), &info, nullptr, &pool);
+  const VkResult result = vkCreateCommandPool(DISPATCH(VkDevice, device), &info, nullptr, &pool);
 
   if (result == VK_SUCCESS) {
     *out = HANDLE_TOKEN(pool);
@@ -411,16 +435,18 @@ int32_t shim_vk_create_command_pool(uint64_t device, uint32_t family, uint64_t* 
   return result;
 }
 
-void shim_vk_destroy_command_pool(uint64_t device, uint64_t pool) {
+void shim_vk_destroy_command_pool(uint64_t device, uint64_t pool)
+{
   vkDestroyCommandPool(DISPATCH(VkDevice, device), HANDLE(VkCommandPool, pool), nullptr);
 }
 
-int32_t shim_vk_allocate_command_buffer(uint64_t device, uint64_t pool, uint64_t* out) {
+int32_t shim_vk_allocate_command_buffer(uint64_t device, uint64_t pool, uint64_t* out)
+{
   const VkCommandBufferAllocateInfo info = {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-      .commandPool = HANDLE(VkCommandPool, pool),
-      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-      .commandBufferCount = 1,
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = HANDLE(VkCommandPool, pool),
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
   };
 
   VkCommandBuffer cmd;
@@ -433,125 +459,131 @@ int32_t shim_vk_allocate_command_buffer(uint64_t device, uint64_t pool, uint64_t
   return result;
 }
 
-int32_t shim_vk_begin_commands(uint64_t cmd) {
+int32_t shim_vk_begin_commands(uint64_t cmd)
+{
   const VkCommandBufferBeginInfo info = {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
 
   return vkBeginCommandBuffer(DISPATCH(VkCommandBuffer, cmd), &info);
 }
 
-int32_t shim_vk_end_commands(uint64_t cmd) {
+int32_t shim_vk_end_commands(uint64_t cmd)
+{
   return vkEndCommandBuffer(DISPATCH(VkCommandBuffer, cmd));
 }
 
-void shim_vk_image_barrier(uint64_t cmd, uint64_t image, int32_t old_layout,
-                           int32_t new_layout, const void* src, const void* dst) {
+void shim_vk_image_barrier(uint64_t cmd, uint64_t image, int32_t old_layout, int32_t new_layout,
+                           const void* src, const void* dst)
+{
   struct shim_vk_scope source, destination;
 
   memcpy(&source, src, sizeof(source));
   memcpy(&destination, dst, sizeof(destination));
 
   const VkImageMemoryBarrier2 barrier = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-      .srcStageMask = source.stage,
-      .srcAccessMask = source.access,
-      .dstStageMask = destination.stage,
-      .dstAccessMask = destination.access,
-      .oldLayout = (VkImageLayout)old_layout,
-      .newLayout = (VkImageLayout)new_layout,
-      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .image = HANDLE(VkImage, image),
-      .subresourceRange = color_range,
+    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+    .srcStageMask = source.stage,
+    .srcAccessMask = source.access,
+    .dstStageMask = destination.stage,
+    .dstAccessMask = destination.access,
+    .oldLayout = (VkImageLayout)old_layout,
+    .newLayout = (VkImageLayout)new_layout,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .image = HANDLE(VkImage, image),
+    .subresourceRange = color_range,
   };
 
   const VkDependencyInfo dependency = {
-      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-      .imageMemoryBarrierCount = 1,
-      .pImageMemoryBarriers = &barrier,
+    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+    .imageMemoryBarrierCount = 1,
+    .pImageMemoryBarriers = &barrier,
   };
 
   vkCmdPipelineBarrier2(DISPATCH(VkCommandBuffer, cmd), &dependency);
 }
 
-void shim_vk_buffer_barrier(uint64_t cmd, uint64_t buffer, const void* src, const void* dst) {
+void shim_vk_buffer_barrier(uint64_t cmd, uint64_t buffer, const void* src, const void* dst)
+{
   struct shim_vk_scope source, destination;
 
   memcpy(&source, src, sizeof(source));
   memcpy(&destination, dst, sizeof(destination));
 
   const VkBufferMemoryBarrier2 barrier = {
-      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-      .srcStageMask = source.stage,
-      .srcAccessMask = source.access,
-      .dstStageMask = destination.stage,
-      .dstAccessMask = destination.access,
-      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .buffer = HANDLE(VkBuffer, buffer),
-      .size = VK_WHOLE_SIZE,
+    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+    .srcStageMask = source.stage,
+    .srcAccessMask = source.access,
+    .dstStageMask = destination.stage,
+    .dstAccessMask = destination.access,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .buffer = HANDLE(VkBuffer, buffer),
+    .size = VK_WHOLE_SIZE,
   };
 
   const VkDependencyInfo dependency = {
-      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-      .bufferMemoryBarrierCount = 1,
-      .pBufferMemoryBarriers = &barrier,
+    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+    .bufferMemoryBarrierCount = 1,
+    .pBufferMemoryBarriers = &barrier,
   };
 
   vkCmdPipelineBarrier2(DISPATCH(VkCommandBuffer, cmd), &dependency);
 }
 
-void shim_vk_begin_color_rendering(uint64_t cmd, uint64_t view, uint32_t width,
-                                   uint32_t height, int32_t layout, const float* color) {
+void shim_vk_begin_color_rendering(uint64_t cmd, uint64_t view, uint32_t width, uint32_t height,
+                                   int32_t layout, const float* color)
+{
   VkRenderingAttachmentInfo attachment = {
-      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-      .imageView = HANDLE(VkImageView, view),
-      .imageLayout = (VkImageLayout)layout,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = HANDLE(VkImageView, view),
+    .imageLayout = (VkImageLayout)layout,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
   };
 
-  memcpy(attachment.clearValue.color.float32, color,
-         sizeof(attachment.clearValue.color.float32));
+  memcpy(attachment.clearValue.color.float32, color, sizeof(attachment.clearValue.color.float32));
 
   const VkRenderingInfo info = {
-      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-      .renderArea.extent = {width, height},
-      .layerCount = 1,
-      .colorAttachmentCount = 1,
-      .pColorAttachments = &attachment,
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+    .renderArea.extent = { width, height },
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &attachment,
   };
 
   vkCmdBeginRendering(DISPATCH(VkCommandBuffer, cmd), &info);
 }
 
-void shim_vk_clear_color_rect(uint64_t cmd, int32_t x, int32_t y, uint32_t width,
-                              uint32_t height, const float* color) {
-  VkClearAttachment attachment = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT};
+void shim_vk_clear_color_rect(uint64_t cmd, int32_t x, int32_t y, uint32_t width, uint32_t height,
+                              const float* color)
+{
+  VkClearAttachment attachment = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
 
-  memcpy(attachment.clearValue.color.float32, color,
-         sizeof(attachment.clearValue.color.float32));
+  memcpy(attachment.clearValue.color.float32, color, sizeof(attachment.clearValue.color.float32));
 
-  const VkClearRect rect = {.rect = {{x, y}, {width, height}}, .layerCount = 1};
+  const VkClearRect rect = { .rect = { { x, y }, { width, height } }, .layerCount = 1 };
 
   vkCmdClearAttachments(DISPATCH(VkCommandBuffer, cmd), 1, &attachment, 1, &rect);
 }
 
 void shim_vk_end_rendering(uint64_t cmd) { vkCmdEndRendering(DISPATCH(VkCommandBuffer, cmd)); }
 
-void shim_vk_copy_image_to_buffer(uint64_t cmd, uint64_t image, int32_t layout,
-                                  uint64_t buffer, uint32_t width, uint32_t height) {
-  const VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                  .imageExtent = {width, height, 1}};
+void shim_vk_copy_image_to_buffer(uint64_t cmd, uint64_t image, int32_t layout, uint64_t buffer,
+                                  uint32_t width, uint32_t height)
+{
+  const VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                   .imageExtent = { width, height, 1 } };
 
   vkCmdCopyImageToBuffer(DISPATCH(VkCommandBuffer, cmd), HANDLE(VkImage, image),
                          (VkImageLayout)layout, HANDLE(VkBuffer, buffer), 1, &copy);
 }
 
-int32_t shim_vk_create_fence(uint64_t device, uint64_t* out) {
-  const VkFenceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+int32_t shim_vk_create_fence(uint64_t device, uint64_t* out)
+{
+  const VkFenceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 
   VkFence fence;
 
@@ -563,26 +595,29 @@ int32_t shim_vk_create_fence(uint64_t device, uint64_t* out) {
   return result;
 }
 
-void shim_vk_destroy_fence(uint64_t device, uint64_t fence) {
+void shim_vk_destroy_fence(uint64_t device, uint64_t fence)
+{
   vkDestroyFence(DISPATCH(VkDevice, device), HANDLE(VkFence, fence), nullptr);
 }
 
-int32_t shim_vk_submit(uint64_t queue, uint64_t cmd, uint64_t fence) {
+int32_t shim_vk_submit(uint64_t queue, uint64_t cmd, uint64_t fence)
+{
   const VkCommandBufferSubmitInfo command = {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-      .commandBuffer = DISPATCH(VkCommandBuffer, cmd),
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+    .commandBuffer = DISPATCH(VkCommandBuffer, cmd),
   };
 
   const VkSubmitInfo2 info = {
-      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-      .commandBufferInfoCount = 1,
-      .pCommandBufferInfos = &command,
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+    .commandBufferInfoCount = 1,
+    .pCommandBufferInfos = &command,
   };
 
   return vkQueueSubmit2(DISPATCH(VkQueue, queue), 1, &info, HANDLE(VkFence, fence));
 }
 
-int32_t shim_vk_wait_fence(uint64_t device, uint64_t fence, uint64_t timeout) {
+int32_t shim_vk_wait_fence(uint64_t device, uint64_t fence, uint64_t timeout)
+{
   const VkFence native = HANDLE(VkFence, fence);
   return vkWaitForFences(DISPATCH(VkDevice, device), 1, &native, VK_TRUE, timeout);
 }
