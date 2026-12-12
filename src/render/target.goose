@@ -1,0 +1,100 @@
+// Offscreen color attachments owned by the renderer.
+namespace render;
+
+import .device;
+import native.vulkan.vulkan;
+import src.log.log;
+
+namespace vk = vulkan;
+
+// Owns the image, its backing allocation and the view used for rendering.
+struct Target {
+  image: vk::Image = 0,
+  memory: vk::Memory = 0,
+  view: vk::ImageView = 0,
+  width: u32 = 0,
+  height: u32 = 0,
+}
+
+// Allocates a device-local RGBA8 attachment that can be copied after rendering.
+// The target can outlive individual command buffers and submissions.
+//
+// **Parameters**
+//
+// - `device` — Open device that will own the allocation.
+// - `target` — Empty target populated on success.
+// - `width` — Width in physical pixels.
+// - `height` — Height in physical pixels.
+//
+// **Returns**
+//
+// `true` if the attachment is ready for its first layout transition.
+// `false` on invalid dimensions, an occupied target or allocation failure.
+fn open_target(device: const Device&, target: Target&, width: u32, height: u32) -> bool {
+  // reject empty extents and preserve any existing allocation
+  guard device.handle != 0 && target.image == 0 && width > 0 && height > 0 else { return false; }
+
+  // the image and framebuffer limits can differ for the same device
+  guard width <= device.max_width && height <= device.max_height else { return false; }
+
+  let created = vk::create_color_image(device.handle, TARGET_FORMAT, TARGET_USAGE, width, height, target.image);
+  guard succeeded("vkCreateImage", created) else { return false; }
+
+  // the view is created last, so a missing view means initialization failed
+  defer if target.view == 0 {
+    close_target(device, target);
+  }
+
+  var size: u64 = 0;
+  var bits: u32 = 0;
+  vk::image_requirements(device.handle, target.image, size, bits);
+
+  let index = memory_type(device, bits, vk::MEMORY_DEVICE_LOCAL);
+  guard index >= 0 else {
+    log::error("render", "no compatible device-local memory for color attachment");
+    return false;
+  }
+
+  let allocated = vk::allocate_memory(device.handle, size, index as u32, target.memory);
+  guard succeeded("vkAllocateMemory", allocated) else { return false; }
+
+  let bound = vk::bind_image_memory(device.handle, target.image, target.memory);
+  guard succeeded("vkBindImageMemory", bound) else { return false; }
+
+  let viewed = vk::create_color_view(device.handle, target.image, TARGET_FORMAT, target.view);
+  guard succeeded("vkCreateImageView", viewed) else { return false; }
+
+  target.width = width;
+  target.height = height;
+  return true;
+}
+
+// Begins a full redraw after all earlier uses of the target have retired.
+// Discards previous contents and leaves the color pass open for the caller's draw commands.
+//
+// **Parameters**
+//
+// - `cmd` — Recording graphics command buffer.
+// - `target` — Initialized color attachment.
+// - `color` — Linear RGBA clear value.
+fn begin_redraw(cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&) {
+  let layout = vk::LAYOUT_COLOR_ATTACHMENT;
+
+  vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_WRITE);
+  vk::begin_color_rendering(cmd, target.view, target.width, target.height, layout, color);
+}
+
+// Releases the view before the image and frees the backing memory last.
+//
+// **Parameters**
+//
+// - `device` — Device that created the target.
+// - `target` — Partially initialized or retired attachment, reset for reuse.
+fn close_target(device: const Device&, target: Target&) {
+  guard target.image != 0;
+
+  vk::destroy_image_view(device.handle, target.view);
+  vk::destroy_image(device.handle, target.image);
+  vk::free_memory(device.handle, target.memory);
+  target = Target {};
+}

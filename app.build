@@ -7,5 +7,7 @@ c_sources_linux = [
   "native/linux/sys_signalfd_shim.c",
   "native/linux/sys_socket_shim.c",
   "native/linux/sys_stat_shim.c",
+  "native/vulkan/vulkan_shim.c",
 ];
+c_libs_linux = ["vulkan"];
 c_flags_cc = ["-std=c23", "-Wall", "-Wextra"];

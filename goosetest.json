@@ -10,6 +10,14 @@
       ],
       "build": "app.build",
       "mirror": { "policy": "off", "pairs": [] }
+    },
+    {
+      "name": "vulkan",
+      "tests": [
+        { "path": "tests/vulkan", "kind": "integration" }
+      ],
+      "build": "app.build",
+      "mirror": { "policy": "off", "pairs": [] }
     }
   ]
 }

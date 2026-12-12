@@ -7,10 +7,10 @@ fmt:
     find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
 lint:
-    goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/runtime/ src/wire/ src/core/ native/ lib/
+    goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/render/ src/runtime/ src/wire/ src/core/ native/ lib/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/probe_client/ tests/probe/
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/probe_client/ tests/probe/ tests/vulkan/
 
 # Run all Goose linters across src, native, lib, and tests.
 lint-all: lint lint-tests
@@ -33,13 +33,17 @@ test: test-suites test-nitpk
 test-nitpk:
     python3 scripts/run-probe.py nitpk
 
-# Run all goosetest suites (unit, protocol, linux) without coverage overhead.
+# Run the offscreen integration suite on a Vulkan 1.3 graphics device.
+test-vulkan:
+    goosetest test --project . --target vulkan --no-coverage
+
+# Run the unit, protocol and Linux suites without requiring a GPU.
 test-suites:
-    goosetest test --project . --target all --no-coverage
+    goosetest test --project . --target nitpk --no-coverage
 
 # Generate goosetest coverage report at coverage/goose.json.
 cov:
-    goosetest test --project . --target all --coverage-output coverage/goose.json --coverage-strict
+    goosetest test --project . --target nitpk --coverage-output coverage/goose.json --coverage-strict
 
 # Extra: run the xdg-configure probe against external reference compositors (jay, labwc, Hyprland).
 test-references:
