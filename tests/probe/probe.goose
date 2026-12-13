@@ -43,6 +43,22 @@ fn run_configure() {
     guard client::await_configure(c, slot, serial) else { fail("Connection closed before configure"); }
 
     client::ack_configure(c, slot, serial);
+
+    // exercise a state-only response after destroying the region used for both hints
+    let surf = c.surfaces[slot];
+    let reg = client::allocate_id(c);
+    wl_req::req_compositor_create_region(c.tx, c.compositor, reg);
+    wl_req::req_region_add(c.tx, reg, -12, -12, 664, 504);
+    wl_req::req_region_subtract(c.tx, reg, 10, 10, 20, 20);
+    wl_req::req_surface_set_input_region(c.tx, surf.wl_id, reg);
+    wl_req::req_region_add(c.tx, reg, 10, 10, 20, 20);
+    wl_req::req_surface_set_opaque_region(c.tx, surf.wl_id, reg);
+    wl_req::req_region_destroy(c.tx, reg);
+    wl_req::req_surface_damage(c.tx, surf.wl_id, 0, 0, 640, 480);
+    xdg_req::req_surface_set_window_geometry(c.tx, surf.xdg_id, 0, 0, 640, 480);
+    xdg_req::req_toplevel_set_min_size(c.tx, surf.role_id, 320, 240);
+    client::commit(c, slot);
+
     client::destroy_role(c, slot);
     client::destroy_xdg_surface(c, slot);
     client::destroy_wl_surface(c, slot);
@@ -52,7 +68,7 @@ fn run_configure() {
   }
 
   print(
-    "PASS: two xdg-toplevel configure/ack/destroy cycles (wl_compositor advertised v",
+    "PASS: two xdg-toplevel configure/ack/commit/destroy cycles (wl_compositor advertised v",
     c.compositor_version,
     " bound v1, xdg_wm_base advertised v",
     c.shell_version,

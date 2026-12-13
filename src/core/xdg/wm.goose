@@ -12,7 +12,7 @@ namespace core;
 // - `new_id` — Newly allocated client object ID for `xdg_wm_base`.
 // - `version` — Negotiated `xdg_wm_base` interface version.
 fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client_slot: i32, new_id: u32, version: u32) {
-  let h = peek_next_handle(state.wm_bases, state.free_wm_bases);
+  let handle = peek_next_handle(state.wm_bases, state.free_wm_bases);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -20,7 +20,7 @@ fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client
     tx,
     client_slot,
     new_id,
-    wire::Object.XdgWmBase { slot: h.slot, gen: h.gen },
+    wire::Object.XdgWmBase { slot: handle.slot, gen: handle.gen },
     version,
   );
 
@@ -30,7 +30,7 @@ fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client
     state.live_wm_bases,
     XdgWmBase {
       active: true,
-      gen: h.gen,
+      gen: handle.gen,
       client_slot: client_slot,
       object_id: new_id,
       ..
@@ -71,21 +71,21 @@ fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // **Parameters**
 //
 // - `state` — Core state owning `xdg_surface` and `wm_base` pools.
-// - `xdg_h` — Handle to the `xdg_surface` whose `wm_base` is looked up.
-// - `fallback_id` — Object ID returned when `xdg_h` or its `wm_base` is no longer active.
+// - `xdg_handle` — Handle to the `xdg_surface` whose `wm_base` is looked up.
+// - `fallback_id` — Object ID returned when `xdg_handle` or its `wm_base` is no longer active.
 //
 // **Returns**
 //
 // Owning `xdg_wm_base` object ID if active, otherwise `fallback_id`.
-fn wm_error_target(state: State&, xdg_h: Handle, fallback_id: u32) -> u32 {
-  if !has_slot(state.xdg_surfaces, xdg_h) {
+fn wm_error_target(state: State&, xdg_handle: Handle, fallback_id: u32) -> u32 {
+  if !has_slot(state.xdg_surfaces, xdg_handle) {
     return fallback_id;
   }
 
-  let wm_h = state.xdg_surfaces[xdg_h.slot].wm_base;
+  let wm_handle = state.xdg_surfaces[xdg_handle.slot].wm_base;
 
-  return if has_slot(state.wm_bases, wm_h) {
-    state.wm_bases[wm_h.slot].object_id
+  return if has_slot(state.wm_bases, wm_handle) {
+    state.wm_bases[wm_handle.slot].object_id
   } else {
     fallback_id
   };
@@ -99,7 +99,7 @@ fn wm_error_target(state: State&, xdg_h: Handle, fallback_id: u32) -> u32 {
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_wm_base` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
@@ -108,17 +108,17 @@ fn dispatch_wm_base(
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   match call.opcode {
     xdg::WM_BASE_REQ_DESTROY => {
       // if trailing payload bytes exist on destroy, report bad args
-      guard xdg::decode_wm_base_destroy(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_wm_base_destroy(reader) else { return DispatchResult.BadArgs; }
 
       destroy_wm_base(srv, tx, state, call);
     },
     xdg::WM_BASE_REQ_CREATE_POSITIONER => {
-      let req, ok = xdg::decode_wm_base_create_positioner(r);
+      let req, ok = xdg::decode_wm_base_create_positioner(reader);
 
       // if create_positioner payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -126,7 +126,7 @@ fn dispatch_wm_base(
       create_positioner(srv, tx, state, call, req.id);
     },
     xdg::WM_BASE_REQ_GET_XDG_SURFACE => {
-      let req, ok = xdg::decode_wm_base_get_xdg_surface(r);
+      let req, ok = xdg::decode_wm_base_get_xdg_surface(reader);
 
       // if get_xdg_surface payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -134,7 +134,7 @@ fn dispatch_wm_base(
       create_xdg_surface(srv, tx, state, call, req);
     },
     xdg::WM_BASE_REQ_PONG => {
-      let _, ok = xdg::decode_wm_base_pong(r);
+      let _, ok = xdg::decode_wm_base_pong(reader);
 
       // if pong payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }

@@ -1,9 +1,6 @@
 // Lifecycle, placement math, and request dispatch for xdg_positioner.
 namespace core;
 
-const I32_MIN: i64 = -2147483648;
-const I32_MAX: i64 = 2147483647;
-
 // Allocates an `xdg_positioner` entity and binds `new_id` in the client's wire object table.
 //
 // **Parameters**
@@ -14,7 +11,7 @@ const I32_MAX: i64 = 2147483647;
 // - `call` — Request metadata for the owning `xdg_wm_base` (supplies `client_slot` and `version`).
 // - `new_id` — Newly allocated client object ID for `xdg_positioner`.
 fn create_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let h = peek_next_handle(state.positioners, state.free_positioners);
+  let handle = peek_next_handle(state.positioners, state.free_positioners);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -22,7 +19,7 @@ fn create_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cal
     tx,
     call.client_slot,
     new_id,
-    wire::Object.XdgPositioner { slot: h.slot, gen: h.gen },
+    wire::Object.XdgPositioner { slot: handle.slot, gen: handle.gen },
     call.version,
   );
 
@@ -32,7 +29,7 @@ fn create_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cal
     state.live_positioners,
     XdgPositioner {
       active: true,
-      gen: h.gen,
+      gen: handle.gen,
       client_slot: call.client_slot,
       object_id: new_id,
       ..
@@ -60,34 +57,13 @@ fn destroy_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, ca
 //
 // **Parameters**
 //
-// - `pos` — Positioner entity to check.
+// - `positioner` — Positioner entity to check.
 //
 // **Returns**
 //
-// `true` if both `set_size` and `set_anchor_rect` have succeeded on `pos`.
-fn is_positioner_complete(pos: XdgPositioner&) -> bool {
-  pos.has_size && pos.has_anchor_rect
-}
-
-// Clamps a widened `i64` coordinate into the signed 32-bit Wayland coordinate range.
-//
-// **Parameters**
-//
-// - `v` — Widened coordinate value computed in `i64` to avoid debug overflow traps.
-//
-// **Returns**
-//
-// `v` clamped to `[I32_MIN, I32_MAX]` as `i32`.
-fn clamp_i32(v: i64) -> i32 {
-  if v < I32_MIN {
-    return I32_MIN as i32;
-  }
-
-  if v > I32_MAX {
-    return I32_MAX as i32;
-  }
-
-  return v as i32;
+// `true` if both `set_size` and `set_anchor_rect` have succeeded on `positioner`.
+fn is_positioner_complete(positioner: XdgPositioner&) -> bool {
+  positioner.has_size && positioner.has_anchor_rect
 }
 
 // Computes parent-relative popup `(x, y)` coordinates from an `xdg_positioner`'s anchor rect,
@@ -95,65 +71,65 @@ fn clamp_i32(v: i64) -> i32 {
 //
 // **Parameters**
 //
-// - `pos` — Complete `xdg_positioner` entity supplying geometry and placement rules.
+// - `positioner` — Complete `xdg_positioner` entity supplying geometry and placement rules.
 //
 // **Returns**
 //
 // Clamped `(x, y)` popup top-left coordinates relative to the parent window geometry.
-fn compute_popup_pos(pos: XdgPositioner&) -> i32, i32 {
-  let ax_base: i64 = pos.anchor_rect.x;
-  let ay_base: i64 = pos.anchor_rect.y;
-  let aw: i64 = pos.anchor_rect.width;
-  let ah: i64 = pos.anchor_rect.height;
-  let pw: i64 = pos.width;
-  let ph: i64 = pos.height;
+fn compute_popup_position(positioner: XdgPositioner&) -> i32, i32 {
+  let left: i64 = positioner.anchor_rect.x;
+  let top: i64 = positioner.anchor_rect.y;
+  let anchor_width: i64 = positioner.anchor_rect.width;
+  let anchor_height: i64 = positioner.anchor_rect.height;
+  let popup_width: i64 = positioner.width;
+  let popup_height: i64 = positioner.height;
 
   // resolve anchor point on the parent anchor rectangle (default/NONE uses center)
-  let anchor_x: i64 = match pos.anchor {
+  let anchor_x: i64 = match positioner.anchor {
     xdg::POSITIONER_ANCHOR_LEFT,
     xdg::POSITIONER_ANCHOR_TOP_LEFT,
-    xdg::POSITIONER_ANCHOR_BOTTOM_LEFT => ax_base,
+    xdg::POSITIONER_ANCHOR_BOTTOM_LEFT => left,
     xdg::POSITIONER_ANCHOR_RIGHT,
     xdg::POSITIONER_ANCHOR_TOP_RIGHT,
-    xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT => ax_base + aw,
-    _ => ax_base + (aw / 2),
+    xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT => left + anchor_width,
+    _ => left + (anchor_width / 2),
   };
 
-  let anchor_y: i64 = match pos.anchor {
+  let anchor_y: i64 = match positioner.anchor {
     xdg::POSITIONER_ANCHOR_TOP,
     xdg::POSITIONER_ANCHOR_TOP_LEFT,
-    xdg::POSITIONER_ANCHOR_TOP_RIGHT => ay_base,
+    xdg::POSITIONER_ANCHOR_TOP_RIGHT => top,
     xdg::POSITIONER_ANCHOR_BOTTOM,
     xdg::POSITIONER_ANCHOR_BOTTOM_LEFT,
-    xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT => ay_base + ah,
-    _ => ay_base + (ah / 2),
+    xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT => top + anchor_height,
+    _ => top + (anchor_height / 2),
   };
 
   // shift popup top-left relative to anchor point according to gravity (default/NONE centers)
-  let grav_dx: i64 = match pos.gravity {
+  let gravity_x: i64 = match positioner.gravity {
     xdg::POSITIONER_GRAVITY_RIGHT,
     xdg::POSITIONER_GRAVITY_TOP_RIGHT,
     xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT => 0,
     xdg::POSITIONER_GRAVITY_LEFT,
     xdg::POSITIONER_GRAVITY_TOP_LEFT,
-    xdg::POSITIONER_GRAVITY_BOTTOM_LEFT => -pw,
-    _ => -(pw / 2),
+    xdg::POSITIONER_GRAVITY_BOTTOM_LEFT => -popup_width,
+    _ => -(popup_width / 2),
   };
 
-  let grav_dy: i64 = match pos.gravity {
+  let gravity_y: i64 = match positioner.gravity {
     xdg::POSITIONER_GRAVITY_BOTTOM,
     xdg::POSITIONER_GRAVITY_BOTTOM_LEFT,
     xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT => 0,
     xdg::POSITIONER_GRAVITY_TOP,
     xdg::POSITIONER_GRAVITY_TOP_LEFT,
-    xdg::POSITIONER_GRAVITY_TOP_RIGHT => -ph,
-    _ => -(ph / 2),
+    xdg::POSITIONER_GRAVITY_TOP_RIGHT => -popup_height,
+    _ => -(popup_height / 2),
   };
 
-  let px = anchor_x + grav_dx + pos.offset_x;
-  let py = anchor_y + grav_dy + pos.offset_y;
+  let popup_x = anchor_x + gravity_x + positioner.offset_x;
+  let popup_y = anchor_y + gravity_y + positioner.offset_y;
 
-  return clamp_i32(px), clamp_i32(py);
+  return clamp_i32(popup_x), clamp_i32(popup_y);
 }
 
 // Updates validated geometry properties (`size` and `anchor_rect`) on an `xdg_positioner`.
@@ -164,21 +140,21 @@ fn compute_popup_pos(pos: XdgPositioner&) -> i32, i32 {
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core state owning the positioner pool.
 // - `call` — Request metadata targeting the `xdg_positioner` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
-fn apply_positioner_geom(
+fn apply_positioner_geometry(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   match call.opcode {
     xdg::POSITIONER_REQ_SET_SIZE => {
-      let req, ok = xdg::decode_positioner_set_size(r);
+      let req, ok = xdg::decode_positioner_set_size(reader);
 
       // if set_size payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -192,13 +168,13 @@ fn apply_positioner_geom(
         return DispatchResult.Ok;
       }
 
-      let pos .= state.positioners[call.handle.slot];
-      pos.width = req.width;
-      pos.height = req.height;
-      pos.has_size = true;
+      let positioner .= state.positioners[call.handle.slot];
+      positioner.width = req.width;
+      positioner.height = req.height;
+      positioner.has_size = true;
     },
     xdg::POSITIONER_REQ_SET_ANCHOR_RECT => {
-      let req, ok = xdg::decode_positioner_set_anchor_rect(r);
+      let req, ok = xdg::decode_positioner_set_anchor_rect(reader);
 
       // if set_anchor_rect payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -212,17 +188,12 @@ fn apply_positioner_geom(
         return DispatchResult.Ok;
       }
 
-      let pos .= state.positioners[call.handle.slot];
-      pos.anchor_rect = Rect {
-        x: req.x,
-        y: req.y,
-        width: req.width,
-        height: req.height,
-      };
-      pos.has_anchor_rect = true;
+      let positioner .= state.positioners[call.handle.slot];
+      positioner.anchor_rect = make_rect(req.x, req.y, req.width, req.height);
+      positioner.has_anchor_rect = true;
     },
     xdg::POSITIONER_REQ_SET_OFFSET => {
-      let req, ok = xdg::decode_positioner_set_offset(r);
+      let req, ok = xdg::decode_positioner_set_offset(reader);
 
       // if set_offset payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -230,9 +201,9 @@ fn apply_positioner_geom(
       // if positioner handle is stale, do nothing
       guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
-      let pos .= state.positioners[call.handle.slot];
-      pos.offset_x = req.x;
-      pos.offset_y = req.y;
+      let positioner .= state.positioners[call.handle.slot];
+      positioner.offset_x = req.x;
+      positioner.offset_y = req.y;
     },
     _ => { return DispatchResult.BadOpcode; },
   }
@@ -248,7 +219,7 @@ fn apply_positioner_geom(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_positioner` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
@@ -258,17 +229,17 @@ fn dispatch_positioner(
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   match call.opcode {
     xdg::POSITIONER_REQ_DESTROY => {
       // if trailing payload bytes exist on destroy, report bad args
-      guard xdg::decode_positioner_destroy(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_positioner_destroy(reader) else { return DispatchResult.BadArgs; }
 
       destroy_positioner(srv, tx, state, call);
     },
     xdg::POSITIONER_REQ_SET_ANCHOR => {
-      let req, ok = xdg::decode_positioner_set_anchor(r);
+      let req, ok = xdg::decode_positioner_set_anchor(reader);
 
       // if set_anchor payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -285,7 +256,7 @@ fn dispatch_positioner(
       state.positioners[call.handle.slot].anchor = req.anchor;
     },
     xdg::POSITIONER_REQ_SET_GRAVITY => {
-      let req, ok = xdg::decode_positioner_set_gravity(r);
+      let req, ok = xdg::decode_positioner_set_gravity(reader);
 
       // if set_gravity payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -302,7 +273,7 @@ fn dispatch_positioner(
       state.positioners[call.handle.slot].gravity = req.gravity;
     },
     xdg::POSITIONER_REQ_SET_CONSTRAINT_ADJUSTMENT => {
-      let req, ok = xdg::decode_positioner_set_constraint_adjustment(r);
+      let req, ok = xdg::decode_positioner_set_constraint_adjustment(reader);
 
       // if set_constraint_adjustment payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -312,7 +283,7 @@ fn dispatch_positioner(
 
       state.positioners[call.handle.slot].constraint_adjustment = req.constraint_adjustment;
     },
-    _ => { return apply_positioner_geom(srv, tx, state, call, r); },
+    _ => { return apply_positioner_geometry(srv, tx, state, call, reader); },
   }
 
   return DispatchResult.Ok;

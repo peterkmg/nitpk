@@ -4,13 +4,13 @@ default:
 # Format Goose and C sources with the project settings.
 fmt:
     goosefmt format .
-    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
+    find native lib/pixman -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
 lint:
     goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/render/ src/runtime/ src/wire/ src/core/ native/ lib/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/probe_client/ tests/probe/ tests/vulkan/
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/probe_client/ tests/probe/ tests/vulkan/
 
 # Run all Goose linters across src, native, lib, and tests.
 lint-all: lint lint-tests
@@ -19,7 +19,7 @@ check: test-suites
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
     python3 -B scripts/gen_wayland.py --check
     goosefmt format --check .
-    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
+    find native lib/pixman -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
     goose check app.goose
     goose check tests/probe/probe.goose
 

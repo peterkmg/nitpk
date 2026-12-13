@@ -41,23 +41,23 @@ fn is_surface_visible(state: State&, surface: Handle) -> bool {
 // - `state` — Core state owning the surface and its batch list.
 // - `batch` — Live batch linked into a live surface.
 fn unlink_surface_batch(state: State&, batch: Handle) {
-  let surf = state.frame_batches[batch.slot].surface;
+  let surface = state.frame_batches[batch.slot].surface;
   let prev = state.frame_batches[batch.slot].prev;
   let next = state.frame_batches[batch.slot].next;
 
   if is_valid(prev) {
     state.frame_batches[prev.slot].next = next;
   } else {
-    state.surfaces[surf.slot].first_batch = next;
+    state.surfaces[surface.slot].first_batch = next;
   }
 
   if is_valid(next) {
     state.frame_batches[next.slot].prev = prev;
   } else {
-    state.surfaces[surf.slot].last_batch = prev;
+    state.surfaces[surface.slot].last_batch = prev;
   }
 
-  state.surfaces[surf.slot].batch_count -= 1;
+  state.surfaces[surface.slot].batch_count -= 1;
 }
 
 // Compacts retired batch handles out of `state.frame_queue` in place.
@@ -245,12 +245,12 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
   }
 
   let client = make_handle(call.client_slot, srv.clients[call.client_slot].gen);
-  let surf .= state.surfaces[call.handle.slot];
+  let surface .= state.surfaces[call.handle.slot];
 
-  if is_valid(surf.last_batch) {
-    state.frame_batches[surf.last_batch.slot].next = handle;
+  if is_valid(surface.last_batch) {
+    state.frame_batches[surface.last_batch.slot].next = handle;
   } else {
-    surf.first_batch = handle;
+    surface.first_batch = handle;
   }
 
   reset_frame_batch_slot(
@@ -258,13 +258,13 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
     handle.gen,
     client,
     call.handle,
-    surf.last_batch,
-    surf.pending_frame_cbs,
+    surface.last_batch,
+    surface.pending_frame_cbs,
   );
 
-  surf.pending_frame_cbs.clear();
-  surf.last_batch = handle;
-  surf.batch_count += 1;
+  surface.pending_frame_cbs.clear();
+  surface.last_batch = handle;
+  surface.batch_count += 1;
   state.frame_queue.push(handle);
 
   state.live_frame_batches += 1;
@@ -349,14 +349,14 @@ fn complete_frame_batch(
   // if batch was already retired, do nothing
   guard has_slot(state.frame_batches, batch) else { return FrameDelivery.AlreadyRetired; }
 
-  let client_h = state.frame_batches[batch.slot].client;
-  let surface_h = state.frame_batches[batch.slot].surface;
-  let slot = client_h.slot;
-  let authorized = has_slot(srv.clients, client_h)
+  let client = state.frame_batches[batch.slot].client;
+  let surface = state.frame_batches[batch.slot].surface;
+  let slot = client.slot;
+  let authorized = has_slot(srv.clients, client)
     && !srv.clients[slot].closing
     && !srv.clients[slot].peer_hup
-    && has_slot(state.surfaces, surface_h)
-    && state.surfaces[surface_h.slot].client_slot == slot
+    && has_slot(state.surfaces, surface)
+    && state.surfaces[surface.slot].client_slot == slot
     && state.frame_batches[batch.slot].callbacks.len > 0;
 
   if !authorized {
@@ -364,7 +364,7 @@ fn complete_frame_batch(
     return FrameDelivery.Stale;
   }
 
-  if !state.surfaces[surface_h.slot].visible || is_valid(state.frame_batches[batch.slot].prev) {
+  if !state.surfaces[surface.slot].visible || is_valid(state.frame_batches[batch.slot].prev) {
     state.frame_batches[batch.slot].detached = false;
     state.frame_batches[batch.slot].ready = true;
     return FrameDelivery.Held;
@@ -429,16 +429,16 @@ fn has_eligible_frame_work(srv: wire::Server&, state: State&) -> bool {
       continue;
     }
 
-    let client_h = state.frame_batches[handle.slot].client;
-    let surface_h = state.frame_batches[handle.slot].surface;
+    let client = state.frame_batches[handle.slot].client;
+    let surface = state.frame_batches[handle.slot].surface;
 
-    if is_valid(state.frame_batches[handle.slot].prev) || !has_slot(srv.clients, client_h)
-      || srv.clients[client_h.slot].closing || srv.clients[client_h.slot].peer_hup {
+    if is_valid(state.frame_batches[handle.slot].prev) || !has_slot(srv.clients, client)
+      || srv.clients[client.slot].closing || srv.clients[client.slot].peer_hup {
         continue;
     }
 
-    if has_slot(state.surfaces, surface_h) && state.surfaces[surface_h.slot].visible
-      && state.surfaces[surface_h.slot].client_slot == client_h.slot {
+    if has_slot(state.surfaces, surface) && state.surfaces[surface.slot].visible
+      && state.surfaces[surface.slot].client_slot == client.slot {
         return true;
     }
   }

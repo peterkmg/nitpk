@@ -11,7 +11,7 @@ namespace core;
 // - `call` — Request metadata for the owning `wl_compositor` (supplies `client_slot` and `version`).
 // - `new_id` — Newly allocated client object ID for `wl_region`.
 fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let h = peek_next_handle(state.regions, state.free_regions);
+  let handle = peek_next_handle(state.regions, state.free_regions);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -19,7 +19,7 @@ fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     tx,
     call.client_slot,
     new_id,
-    wire::Object.Region { slot: h.slot, gen: h.gen },
+    wire::Object.Region { slot: handle.slot, gen: handle.gen },
     call.version,
   );
 
@@ -27,29 +27,34 @@ fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     state.regions,
     state.free_regions,
     state.live_regions,
-    Region {
+    RegionResource {
       active: true,
-      gen: h.gen,
+      gen: handle.gen,
       client_slot: call.client_slot,
       object_id: new_id,
+      ..
     },
   );
 }
 
-// Destroys a `wl_region` entity and removes its wire object entry.
+// Releases the native value before recycling the protocol slot.
 //
 // **Parameters**
 //
-// - `srv` — Wire server owning the object table.
-// - `tx` — Shared transmit byte pool.
-// - `state` — Core state owning the region pool.
-// - `call` — Request metadata targeting the `wl_region` to destroy.
-fn destroy_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  // if region handle is stale, do nothing
-  guard has_slot(state.regions, call.handle);
+// - `state` — Owner of the region pool.
+// - `handle` — Region being destroyed or disconnected.
+//
+// **Returns**
+//
+// `true` if the resource was released.
+// `false` for a stale handle.
+fn release_region(state: State&, handle: Handle) -> bool {
+  guard has_slot(state.regions, handle) else { return false; }
 
-  release_handle_slot(state.regions, state.free_regions, state.live_regions, call.handle);
-  wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+  clear_region(state.regions[handle.slot].value);
+  release_handle_slot(state.regions, state.free_regions, state.live_regions, handle);
+
+  return true;
 }
 
 // Decodes and executes `wl_region` requests (`destroy`, `add`, `subtract`).
@@ -60,38 +65,53 @@ fn destroy_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `wl_region` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
-// `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
+// `DispatchResult.Ok` after handling a valid request or ignoring a stale handle.
+// `DispatchResult.BadArgs` for a malformed payload.
+// `DispatchResult.BadOpcode` for an unknown request.
 fn dispatch_region(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
-  match call.opcode {
+  var rect = Rect {};
+  let op = match call.opcode {
     wl::REGION_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, report bad args
-      guard wl::decode_region_destroy(r) else { return DispatchResult.BadArgs; }
+      guard wl::decode_region_destroy(reader) else { return DispatchResult.BadArgs; }
 
-      destroy_region(srv, tx, state, call);
+      if release_region(state, call.handle) {
+        wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+      }
+
+      return DispatchResult.Ok;
     },
     wl::REGION_REQ_ADD => {
-      let _, ok = wl::decode_region_add(r);
-
-      // if add payload is malformed, report bad args
+      let req, ok = wl::decode_region_add(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
+      rect = make_rect(req.x, req.y, req.width, req.height);
+      RegionOp.Add
     },
     wl::REGION_REQ_SUBTRACT => {
-      let _, ok = wl::decode_region_subtract(r);
-
-      // if subtract payload is malformed, report bad args
+      let req, ok = wl::decode_region_subtract(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
+      rect = make_rect(req.x, req.y, req.width, req.height);
+      RegionOp.Subtract
     },
     _ => { return DispatchResult.BadOpcode; },
+  };
+
+  guard has_slot(state.regions, call.handle) else { return DispatchResult.Ok; }
+
+  let value .= state.regions[call.handle.slot].value;
+  if !apply_region_rect(value, op, rect) {
+    post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store region");
   }
 
   return DispatchResult.Ok;

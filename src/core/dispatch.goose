@@ -1,9 +1,11 @@
 // Wire request router, wl_display/wl_registry dispatch, and O(client objects) client teardown.
 namespace core;
 
+import .wl.commit;
 import .wl.frame;
 import .wl.region;
 import .wl.surface;
+import .xdg.configure;
 import .xdg.popup;
 import .xdg.positioner;
 import .xdg.surface;
@@ -19,15 +21,15 @@ const MAX_FRAMES_PER_DRAIN: i64 = 64;
 // - `srv` — Wire server owning the object table and staging buffer.
 // - `tx` — Shared transmit byte pool.
 // - `call` — Request metadata targeting `wl_display` (object ID 1).
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
-fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: binary::Reader&) -> DispatchResult {
+fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, reader: binary::Reader&) -> DispatchResult {
   match call.opcode {
     wl::DISPLAY_REQ_SYNC => {
-      let req, ok = wl::decode_display_sync(r);
+      let req, ok = wl::decode_display_sync(reader);
 
       // if sync payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -41,7 +43,7 @@ fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: bina
       wire::destroy_object(srv, tx, call.client_slot, req.callback, true);
     },
     wl::DISPLAY_REQ_GET_REGISTRY => {
-      let req, ok = wl::decode_display_get_registry(r);
+      let req, ok = wl::decode_display_get_registry(reader);
 
       // if get_registry payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
@@ -104,7 +106,7 @@ fn validate_global_bind(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state (used when binding `xdg_wm_base`).
 // - `call` — Request metadata targeting the `wl_registry` object.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
@@ -114,12 +116,12 @@ fn dispatch_registry(
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   // if opcode is not wl_registry.bind, report bad opcode
   guard call.opcode == wl::REGISTRY_REQ_BIND else { return DispatchResult.BadOpcode; }
 
-  let req, ok = wl::decode_registry_bind(r);
+  let req, ok = wl::decode_registry_bind(reader);
 
   // if bind payload is malformed, report bad args
   guard ok else { return DispatchResult.BadArgs; }
@@ -182,44 +184,44 @@ fn dispatch_message(
     handle: Handle {},
   };
 
-  var r = binary::reader(payload);
+  var reader = binary::reader(payload);
 
-  let res = match entry.obj {
-    Display => dispatch_display(srv, tx, call, r),
-    Registry => dispatch_registry(srv, tx, state, call, r),
+  let result = match entry.obj {
+    Display => dispatch_display(srv, tx, call, reader),
+    Registry => dispatch_registry(srv, tx, state, call, reader),
     Callback => DispatchResult.BadOpcode,
-    Compositor => dispatch_compositor(srv, tx, state, call, r),
-    Surface s => {
-      call.handle = make_handle(s.slot, s.gen);
-      dispatch_surface(srv, tx, state, call, r)
+    Compositor => dispatch_compositor(srv, tx, state, call, reader),
+    Surface surface => {
+      call.handle = make_handle(surface.slot, surface.gen);
+      dispatch_surface(srv, tx, state, call, reader)
     },
-    Region reg => {
-      call.handle = make_handle(reg.slot, reg.gen);
-      dispatch_region(srv, tx, state, call, r)
+    Region region => {
+      call.handle = make_handle(region.slot, region.gen);
+      dispatch_region(srv, tx, state, call, reader)
     },
-    XdgWmBase wm => {
-      call.handle = make_handle(wm.slot, wm.gen);
-      dispatch_wm_base(srv, tx, state, call, r)
+    XdgWmBase wm_base => {
+      call.handle = make_handle(wm_base.slot, wm_base.gen);
+      dispatch_wm_base(srv, tx, state, call, reader)
     },
-    XdgPositioner pos => {
-      call.handle = make_handle(pos.slot, pos.gen);
-      dispatch_positioner(srv, tx, state, call, r)
+    XdgPositioner positioner => {
+      call.handle = make_handle(positioner.slot, positioner.gen);
+      dispatch_positioner(srv, tx, state, call, reader)
     },
-    XdgSurface xs => {
-      call.handle = make_handle(xs.slot, xs.gen);
-      dispatch_xdg_surface(srv, tx, state, call, r)
+    XdgSurface xdg_surface => {
+      call.handle = make_handle(xdg_surface.slot, xdg_surface.gen);
+      dispatch_xdg_surface(srv, tx, state, call, reader)
     },
-    XdgToplevel top => {
-      call.handle = make_handle(top.slot, top.gen);
-      dispatch_toplevel(srv, tx, state, call, r)
+    XdgToplevel toplevel => {
+      call.handle = make_handle(toplevel.slot, toplevel.gen);
+      dispatch_toplevel(srv, tx, state, call, reader)
     },
-    XdgPopup pop => {
-      call.handle = make_handle(pop.slot, pop.gen);
-      dispatch_popup(srv, tx, state, call, r)
+    XdgPopup popup => {
+      call.handle = make_handle(popup.slot, popup.gen);
+      dispatch_popup(srv, tx, state, call, reader)
     },
   };
 
-  match res {
+  match result {
     Ok => {},
     BadArgs => bad_args(srv, tx, call),
     BadOpcode => bad_opcode(srv, tx, call),
@@ -270,11 +272,11 @@ fn drain_client_messages(
 
         return false;
       },
-      Complete c => {
-        let msg_len = c.header.size as i64;
+      Complete message => {
+        let msg_len = message.header.size as i64;
 
         // borrow payload zero-copy from rx while dispatch mutates tx, state, and srv
-        dispatch_message(srv, tx, state, client_slot, c.header, view[wire::HEADER_BYTES..msg_len]);
+        dispatch_message(srv, tx, state, client_slot, message.header, view[wire::HEADER_BYTES..msg_len]);
         wire::consume_recv(srv.clients[client_slot], msg_len);
         processed += 1;
       },
@@ -317,53 +319,37 @@ fn teardown_client(
     guard entry else { continue; }
 
     match entry.obj {
-      Surface s => {
-        let h = Handle {
-          slot: s.slot,
-          gen: s.gen
-        };
-
-        if has_slot(state.surfaces, h) {
-          retire_surface_batches(srv, tx, state, h, client_slot, false);
-        }
-
-        release_handle_slot(state.surfaces, state.free_surfaces, state.live_surfaces, h);
-      },
-      Region reg => release_handle_slot(
-        state.regions,
-        state.free_regions,
-        state.live_regions,
-        Handle { slot: reg.slot, gen: reg.gen },
-      ),
-      XdgWmBase wm => release_handle_slot(
+      Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
+      Region region => release_region(state, make_handle(region.slot, region.gen)),
+      XdgWmBase wm_base => release_handle_slot(
         state.wm_bases,
         state.free_wm_bases,
         state.live_wm_bases,
-        Handle { slot: wm.slot, gen: wm.gen },
+        Handle { slot: wm_base.slot, gen: wm_base.gen },
       ),
-      XdgPositioner pos => release_handle_slot(
+      XdgPositioner positioner => release_handle_slot(
         state.positioners,
         state.free_positioners,
         state.live_positioners,
-        Handle { slot: pos.slot, gen: pos.gen },
+        Handle { slot: positioner.slot, gen: positioner.gen },
       ),
-      XdgSurface xs => release_handle_slot(
+      XdgSurface xdg_surface => release_handle_slot(
         state.xdg_surfaces,
         state.free_xdg_surfaces,
         state.live_xdg_surfaces,
-        Handle { slot: xs.slot, gen: xs.gen },
+        Handle { slot: xdg_surface.slot, gen: xdg_surface.gen },
       ),
-      XdgToplevel top => release_handle_slot(
+      XdgToplevel toplevel => release_handle_slot(
         state.toplevels,
         state.free_toplevels,
         state.live_toplevels,
-        Handle { slot: top.slot, gen: top.gen },
+        Handle { slot: toplevel.slot, gen: toplevel.gen },
       ),
-      XdgPopup pop => release_handle_slot(
+      XdgPopup popup => release_handle_slot(
         state.popups,
         state.free_popups,
         state.live_popups,
-        Handle { slot: pop.slot, gen: pop.gen },
+        Handle { slot: popup.slot, gen: popup.gen },
       ),
       Display,
       Registry,

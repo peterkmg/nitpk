@@ -391,6 +391,18 @@ fn test_popup_configure_and_overflow_clamp(t: goosetest::Test&) {
   t.assert_eq(200, s.popup_configures[0].width);
   t.assert_eq(100, s.popup_configures[0].height);
 
+  let serial, found = harness::latest_configure_serial(s, p0.xdg_id);
+  t.assert_true(found);
+  xdg_req::req_surface_ack_configure(s.req, p0.xdg_id, serial);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  t.assert_eq(0, state.xdg_surfaces[1].current_configure.serial);
+
+  wl_req::req_surface_commit(s.req, p0.wl_id);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  t.assert_eq(serial, state.xdg_surfaces[1].current_configure.serial);
+  t.assert_eq(-60, state.xdg_surfaces[1].current_configure.rect.x);
+  t.assert_eq(100, state.xdg_surfaces[1].current_configure.rect.height);
+
   // anchor TOP_LEFT + gravity BOTTOM_RIGHT => (10+5, 20+6) = (15, 26)
   harness::clear_events(s);
   var p1 = harness::create_xdg_surface(s);

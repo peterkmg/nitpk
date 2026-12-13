@@ -1,6 +1,12 @@
 // Lifecycle, configure emission, constraints, and dispatch for xdg_toplevel.
 namespace core;
 
+// Double-buffered toplevel hints. A zero component leaves that dimension unconstrained.
+struct SizeLimits {
+  minimum: Size = Size {},
+  maximum: Size = Size {},
+}
+
 // Selects which toplevel size hint bound is updated.
 enum SizeBound {
   Min,
@@ -37,12 +43,12 @@ fn push_state_u32le(states: u8[..16]&, value: u32) {
 // - `call` — Request metadata targeting the parent `xdg_surface`.
 // - `new_id` — Newly allocated client object ID for `xdg_toplevel`.
 fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let surf_h, role_ok = check_xdg_role_slot(srv, tx, state, call, SurfaceRole.XdgToplevel);
+  let surface_handle, role_ok = check_xdg_role_slot(srv, tx, state, call, SurfaceRole.XdgToplevel);
 
   // if xdg_surface is stale, already has a role, or surface role conflicts, abort
   guard role_ok;
 
-  let h = peek_next_handle(state.toplevels, state.free_toplevels);
+  let handle = peek_next_handle(state.toplevels, state.free_toplevels);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -50,7 +56,7 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     tx,
     call.client_slot,
     new_id,
-    wire::Object.XdgToplevel { slot: h.slot, gen: h.gen },
+    wire::Object.XdgToplevel { slot: handle.slot, gen: handle.gen },
     call.version,
   );
 
@@ -60,7 +66,7 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     state.live_toplevels,
     XdgToplevel {
       active: true,
-      gen: h.gen,
+      gen: handle.gen,
       client_slot: call.client_slot,
       object_id: new_id,
       xdg_surface: call.handle,
@@ -68,9 +74,9 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     },
   );
 
-  state.xdg_surfaces[call.handle.slot].toplevel = h;
-  if has_slot(state.surfaces, surf_h) {
-    state.surfaces[surf_h.slot].role = SurfaceRole.XdgToplevel;
+  state.xdg_surfaces[call.handle.slot].toplevel = handle;
+  if has_slot(state.surfaces, surface_handle) {
+    state.surfaces[surface_handle.slot].role = SurfaceRole.XdgToplevel;
   }
 }
 
@@ -87,12 +93,14 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
   // if toplevel handle is stale, do nothing
   guard has_slot(state.toplevels, call.handle);
 
-  let xdg_h = state.toplevels[call.handle.slot].xdg_surface;
+  let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
   let grandparent = state.toplevels[call.handle.slot].parent;
 
-  if has_slot(state.xdg_surfaces, xdg_h) && same_handle(state.xdg_surfaces[xdg_h.slot].toplevel, call.handle) {
-    state.xdg_surfaces[xdg_h.slot].toplevel = Handle {};
-    reset_xdg_configure_state(state.xdg_surfaces[xdg_h.slot]);
+  if has_slot(state.xdg_surfaces, xdg_handle)
+    && same_handle(state.xdg_surfaces[xdg_handle.slot].toplevel, call.handle)
+  {
+    state.xdg_surfaces[xdg_handle.slot].toplevel = Handle {};
+    reset_xdg_role_state(state.xdg_surfaces[xdg_handle.slot]);
   }
 
   // reparent direct children to the destroyed toplevel's parent per xdg-shell spec
@@ -115,33 +123,38 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core state owning serial counter, `xdg_surface`, and `toplevel` pools.
 // - `client_slot` — Owning client slot index.
-// - `xdg_h` — Validated handle to the owning `xdg_surface`.
-// - `top_h` — Validated handle to the attached `xdg_toplevel`.
+// - `xdg_handle` — Validated handle to the owning `xdg_surface`.
+// - `toplevel_handle` — Validated handle to the attached `xdg_toplevel`.
 fn emit_toplevel_configure(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
   client_slot: i32,
-  xdg_h: Handle,
-  top_h: Handle,
+  xdg_handle: Handle,
+  toplevel_handle: Handle,
 ) {
-  let serial, ok = begin_configure(state, xdg_h);
+  let configure = XdgConfigure {
+    maximized: state.toplevels[toplevel_handle.slot].requested_maximized,
+    fullscreen: state.toplevels[toplevel_handle.slot].requested_fullscreen,
+    ..
+  };
+  let serial, ok = begin_configure(state, xdg_handle, configure);
 
   // if unacked serial queue is full, configure was marked deferred so return
   guard ok;
 
   var states: u8[..16] = [];
-  let top .= state.toplevels[top_h.slot];
-  if top.maximized {
+  if configure.maximized {
     push_state_u32le(states, xdg::TOPLEVEL_STATE_MAXIMIZED);
   }
 
-  if top.fullscreen {
+  if configure.fullscreen {
     push_state_u32le(states, xdg::TOPLEVEL_STATE_FULLSCREEN);
   }
 
-  xdg::send_toplevel_configure(srv.out_buf, top.object_id, 0, 0, states);
-  finish_configure(srv, tx, state, client_slot, xdg_h, serial);
+  let toplevel_id = state.toplevels[toplevel_handle.slot].object_id;
+  xdg::send_toplevel_configure(srv.out_buf, toplevel_id, configure.rect.width, configure.rect.height, states);
+  finish_configure(srv, tx, state, client_slot, xdg_handle, serial);
 }
 
 // Updates a toplevel's maximized or fullscreen flag and emits a configure once initial commit is done.
@@ -167,20 +180,20 @@ fn set_toplevel_flag(
 
   match flag {
     Maximized => {
-      state.toplevels[call.handle.slot].maximized = enabled;
+      state.toplevels[call.handle.slot].requested_maximized = enabled;
     },
     Fullscreen => {
-      state.toplevels[call.handle.slot].fullscreen = enabled;
+      state.toplevels[call.handle.slot].requested_fullscreen = enabled;
     },
   }
 
-  let xdg_h = state.toplevels[call.handle.slot].xdg_surface;
-  if has_slot(state.xdg_surfaces, xdg_h) && state.xdg_surfaces[xdg_h.slot].initial_commit_done {
-    emit_toplevel_configure(srv, tx, state, call.client_slot, xdg_h, call.handle);
+  let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
+  if has_slot(state.xdg_surfaces, xdg_handle) && state.xdg_surfaces[xdg_handle.slot].initial_commit_done {
+    emit_toplevel_configure(srv, tx, state, call.client_slot, xdg_handle, call.handle);
   }
 }
 
-// Stores a toplevel's minimum or maximum size hints (`0` means unconstrained), posting `invalid_size`
+// Stages a toplevel's minimum or maximum size hints (`0` means unconstrained), posting `invalid_size`
 // if either dimension is negative.
 //
 // **Parameters**
@@ -208,15 +221,13 @@ fn set_toplevel_size_bound(
     return;
   }
 
-  let top .= state.toplevels[call.handle.slot];
+  let toplevel .= state.toplevels[call.handle.slot];
   match bound {
     Min => {
-      top.min_w = size.width;
-      top.min_h = size.height;
+      toplevel.pending_limits.minimum = size;
     },
     Max => {
-      top.max_w = size.width;
-      top.max_h = size.height;
+      toplevel.pending_limits.maximum = size;
     },
   }
 }
@@ -263,7 +274,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
     return;
   }
 
-  let parent_h, parent_ok = resolve_object(srv, state, call.client_slot, parent_obj_id, ObjectKind.XdgToplevel);
+  let parent_handle, parent_ok = resolve_object(srv, state, call.client_slot, parent_obj_id, ObjectKind.XdgToplevel);
 
   // if parent object id is unknown, wrong type, or defunct, post invalid_parent error
   guard parent_ok else {
@@ -272,7 +283,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
   }
 
   // walk the ancestor chain to reject self-parenting or cycles before mutating parent
-  var cursor = parent_h;
+  var cursor = parent_handle;
   while has_slot(state.toplevels, cursor) {
     if same_handle(cursor, call.handle) {
       post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "parent cycle detected");
@@ -282,7 +293,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
     cursor = state.toplevels[cursor.slot].parent;
   }
 
-  state.toplevels[call.handle.slot].parent = parent_h;
+  state.toplevels[call.handle.slot].parent = parent_handle;
 }
 
 // Decodes and executes state-toggle and metadata requests on an `xdg_toplevel`.
@@ -293,7 +304,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_toplevel` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
@@ -303,44 +314,44 @@ fn dispatch_toplevel_state(
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   match call.opcode {
     xdg::TOPLEVEL_REQ_SET_MAXIMIZED => {
-      guard xdg::decode_toplevel_set_maximized(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_toplevel_set_maximized(reader) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Maximized, true);
     },
     xdg::TOPLEVEL_REQ_UNSET_MAXIMIZED => {
-      guard xdg::decode_toplevel_unset_maximized(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_toplevel_unset_maximized(reader) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Maximized, false);
     },
     xdg::TOPLEVEL_REQ_SET_FULLSCREEN => {
-      let _, ok = xdg::decode_toplevel_set_fullscreen(r);
+      let _, ok = xdg::decode_toplevel_set_fullscreen(reader);
       guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Fullscreen, true);
     },
     xdg::TOPLEVEL_REQ_UNSET_FULLSCREEN => {
-      guard xdg::decode_toplevel_unset_fullscreen(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_toplevel_unset_fullscreen(reader) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Fullscreen, false);
     },
     xdg::TOPLEVEL_REQ_SET_TITLE => {
-      let _, ok = xdg::decode_toplevel_set_title(r);
+      let _, ok = xdg::decode_toplevel_set_title(reader);
       guard ok else { return DispatchResult.BadArgs; }
     },
     xdg::TOPLEVEL_REQ_SET_APP_ID => {
-      let _, ok = xdg::decode_toplevel_set_app_id(r);
+      let _, ok = xdg::decode_toplevel_set_app_id(reader);
       guard ok else { return DispatchResult.BadArgs; }
     },
     xdg::TOPLEVEL_REQ_SHOW_WINDOW_MENU => {
-      let _, ok = xdg::decode_toplevel_show_window_menu(r);
+      let _, ok = xdg::decode_toplevel_show_window_menu(reader);
       guard ok else { return DispatchResult.BadArgs; }
     },
     xdg::TOPLEVEL_REQ_MOVE => {
-      let _, ok = xdg::decode_toplevel_move(r);
+      let _, ok = xdg::decode_toplevel_move(reader);
       guard ok else { return DispatchResult.BadArgs; }
     },
     xdg::TOPLEVEL_REQ_SET_MINIMIZED => {
-      guard xdg::decode_toplevel_set_minimized(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_toplevel_set_minimized(reader) else { return DispatchResult.BadArgs; }
     },
     _ => { return DispatchResult.BadOpcode; },
   }
@@ -356,7 +367,7 @@ fn dispatch_toplevel_state(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
 // - `call` — Request metadata targeting the `xdg_toplevel` object and entity handle.
-// - `r` — Payload reader positioned at the request arguments.
+// - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
@@ -366,15 +377,15 @@ fn dispatch_toplevel(
   tx: slice_pool<u8>&,
   state: State&,
   call: Call,
-  r: binary::Reader&,
+  reader: binary::Reader&,
 ) -> DispatchResult {
   match call.opcode {
     xdg::TOPLEVEL_REQ_DESTROY => {
-      guard xdg::decode_toplevel_destroy(r) else { return DispatchResult.BadArgs; }
+      guard xdg::decode_toplevel_destroy(reader) else { return DispatchResult.BadArgs; }
       destroy_toplevel(srv, tx, state, call);
     },
     xdg::TOPLEVEL_REQ_SET_MIN_SIZE => {
-      let req, ok = xdg::decode_toplevel_set_min_size(r);
+      let req, ok = xdg::decode_toplevel_set_min_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_size_bound(srv, tx, state, call, SizeBound.Min, Size {
         width: req.width,
@@ -382,7 +393,7 @@ fn dispatch_toplevel(
       });
     },
     xdg::TOPLEVEL_REQ_SET_MAX_SIZE => {
-      let req, ok = xdg::decode_toplevel_set_max_size(r);
+      let req, ok = xdg::decode_toplevel_set_max_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_size_bound(srv, tx, state, call, SizeBound.Max, Size {
         width: req.width,
@@ -390,16 +401,16 @@ fn dispatch_toplevel(
       });
     },
     xdg::TOPLEVEL_REQ_SET_PARENT => {
-      let req, ok = xdg::decode_toplevel_set_parent(r);
+      let req, ok = xdg::decode_toplevel_set_parent(reader);
       guard ok else { return DispatchResult.BadArgs; }
       set_toplevel_parent(srv, tx, state, call, req.parent);
     },
     xdg::TOPLEVEL_REQ_RESIZE => {
-      let req, ok = xdg::decode_toplevel_resize(r);
+      let req, ok = xdg::decode_toplevel_resize(reader);
       guard ok else { return DispatchResult.BadArgs; }
       validate_resize_edge(srv, tx, call, req.edges);
     },
-    _ => { return dispatch_toplevel_state(srv, tx, state, call, r); },
+    _ => { return dispatch_toplevel_state(srv, tx, state, call, reader); },
   }
 
   return DispatchResult.Ok;

@@ -199,6 +199,36 @@ fn test_surface_regions_valid_and_invalid(t: goosetest::Test&) {
   harness::close_session(t, srv, rx, tx, state, s);
 }
 
+fn test_malformed_region_requests_preserve_shape(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var state = core::State {};
+  var s = harness::Session {};
+
+  let opcodes = [wl::REGION_REQ_ADD, wl::REGION_REQ_SUBTRACT, wl::REGION_REQ_DESTROY];
+  for opcode in opcodes {
+    harness::open_session(t, srv, rx, tx, state, s);
+    defer core::teardown_client(srv, rx, tx, state, s.slot);
+
+    let region = harness::alloc_id(s);
+    wl_req::req_compositor_create_region(s.req, s.compositor, region);
+    wl_req::req_region_add(s.req, region, 0, 0, 8, 8);
+
+    // one argument is too few for either edit and too many for destroy
+    let start = wire::begin_msg(s.req, region, opcode);
+    binary::write_i32le(s.req, 1);
+    t.assert_true(wire::finish_msg(s.req, start));
+    t.assert_true(harness::flush(srv, rx, tx, state, s));
+    harness::assert_error(t, srv, s, region, wl::DISPLAY_ERROR_INVALID_METHOD);
+
+    t.assert_eq(1, state.live_regions);
+    t.assert_true(core::region_contains(state.regions[0].value, 7, 7));
+    t.assert_false(core::region_contains(state.regions[0].value, 8, 8));
+    harness::close_session(t, srv, rx, tx, state, s);
+  }
+}
+
 fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   var srv = wire::Server {};
   var rx = slice_pool<u8> {};
