@@ -207,12 +207,13 @@ fn decode_event(s: Session&, hdr: wire::Header, payload: const u8[:]) -> bool {
 
   match kind {
     Callback => {
-      let _, ok = binary::read_u32le(r);
+      let data, ok = binary::read_u32le(r);
 
       // if callback event is not a valid done frame, fail decode
       guard hdr.opcode == wl::CALLBACK_EVT_DONE && ok && wire::expect_empty(r) else { return false; }
 
       s.done_callbacks.push(hdr.object_id);
+      s.done_timestamps.push(data);
       return true;
     },
     XdgSurface => {

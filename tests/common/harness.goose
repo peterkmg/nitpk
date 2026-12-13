@@ -101,6 +101,7 @@ root struct Session {
   error_code: u32 = 0,
   deleted_ids: u32[>..] = [],
   done_callbacks: u32[>..] = [],
+  done_timestamps: u32[>..] = [],
   globals: GlobalEvent[>..] = [],
   xdg_configures: XdgConfigureEvent[>..] = [],
   toplevel_configures: ToplevelConfigureEvent[>..] = [],
@@ -177,6 +178,7 @@ fn clear_events(s: Session&) {
   s.error_code = 0;
   s.deleted_ids.clear();
   s.done_callbacks.clear();
+  s.done_timestamps.clear();
   s.globals.clear();
   s.xdg_configures.clear();
   s.toplevel_configures.clear();

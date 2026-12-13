@@ -38,7 +38,7 @@ fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 }
 
 // Destroys a `wl_surface` after verifying no `xdg_surface` still references it,
-// retires any uncommitted frame callbacks (`delete_id` without `done`), and frees the wire entry.
+// retires all outstanding frame callbacks (`delete_id` without `done`), and frees the wire entry.
 //
 // **Parameters**
 //
@@ -63,19 +63,12 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     return;
   }
 
-  let surf .= state.surfaces[call.handle.slot];
-
-  // retire uncommitted frame callbacks from the wire table (delete_id without done)
-  for i in surf.pending_frame_cbs.len {
-    wire::destroy_object(srv, tx, call.client_slot, surf.pending_frame_cbs[i], true);
-  }
-
-  surf.pending_frame_cbs.clear();
+  retire_surface_batches(srv, tx, state, call.handle, call.client_slot, true);
   release_handle_slot(state.surfaces, state.free_surfaces, state.live_surfaces, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
-// Registers a pending `wl_callback` for `wl_surface.frame` to fire on the next commit.
+// Registers a pending `wl_callback` for `wl_surface.frame` for the next commit.
 // Posts `no_memory` if `MAX_PENDING_FRAME_CBS` callbacks are already pending on the surface.
 //
 // **Parameters**
@@ -98,9 +91,7 @@ fn request_surface_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
   // if callback object id fails to bind, error was already posted so return
   guard wire::bind_object(srv, tx, call.client_slot, callback_id, wire::Object.Callback, 1);
 
-  let surf .= state.surfaces[call.handle.slot];
-  surf.pending_frame_cbs.push(callback_id);
-  surf.frame_generation = next_gen(surf.frame_generation);
+  state.surfaces[call.handle.slot].pending_frame_cbs.push(callback_id);
 }
 
 // Validates `wl_surface.attach` buffer references; accepts null buffer `0` and rejects nonzero IDs
@@ -148,66 +139,8 @@ fn validate_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State
   }
 }
 
-// Authority for one pending callback list. Wire IDs can repeat even on the same surface.
-struct FrameBatch {
-  client: Handle,
-  surface: Handle,
-  generation: u32,
-}
-
-// Snapshots the pending callback list of a validated surface.
-//
-// **Parameters**
-//
-// - `srv` — Server owning the current connection.
-// - `state` — Core surface pool.
-// - `surface` — Live surface handle from request dispatch.
-//
-// **Returns**
-//
-// A value identifying this connection, surface and callback list.
-fn frame_batch(srv: wire::Server&, state: State&, surface: Handle) -> FrameBatch {
-  let surf .= state.surfaces[surface.slot];
-  let slot = surf.client_slot;
-
-  return FrameBatch {
-    client: make_handle(slot, srv.clients[slot].gen),
-    surface: surface,
-    generation: surf.frame_generation,
-  };
-}
-
-// Sends done and delete_id once for a still-current callback list.
-//
-// **Parameters**
-//
-// - `srv` — Server owning client slots and wire objects.
-// - `tx` — Shared transmit byte pool.
-// - `state` — Core surface pool.
-// - `batch` — Authority captured before delivery.
-fn complete_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, batch: FrameBatch) {
-  let slot = batch.client.slot;
-
-  // a closing connection cannot receive normal events.
-  guard has_slot(srv.clients, batch.client) && !srv.clients[slot].closing;
-  guard has_slot(state.surfaces, batch.surface);
-
-  let surf .= state.surfaces[batch.surface.slot];
-
-  // a new frame request can reuse an already completed callback ID.
-  guard surf.client_slot == slot && surf.frame_generation == batch.generation && surf.pending_frame_cbs.len > 0;
-
-  let now_ms = (clock_ns() / 1_000_000) as! u32;
-  for cb_id in surf.pending_frame_cbs {
-    wl::send_callback_done(srv.out_buf, cb_id, now_ms);
-    wire::queue_events(srv, tx, slot);
-    wire::destroy_object(srv, tx, slot, cb_id, true);
-  }
-  surf.pending_frame_cbs.clear();
-}
-
-// Handles `wl_surface.commit`: completes pending frame callbacks with monotonic milliseconds
-// and emits the initial xdg configure sequence once a toplevel or popup role is constructed.
+// Handles `wl_surface.commit`: moves pending frame callbacks into an owned committed batch
+// for the next eligible repaint opportunity and emits the initial xdg configure sequence.
 //
 // **Parameters**
 //
@@ -220,8 +153,8 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   guard has_slot(state.surfaces, call.handle);
 
   if state.surfaces[call.handle.slot].pending_frame_cbs.len > 0 {
-    let batch = frame_batch(srv, state, call.handle);
-    complete_frame(srv, tx, state, batch);
+    let _, _ = commit_frame_callbacks(srv, tx, state, call);
+    if srv.clients[call.client_slot].closing { return; }
   }
 
   let xdg_h = state.surfaces[call.handle.slot].xdg_surface;

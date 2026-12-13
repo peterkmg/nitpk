@@ -198,10 +198,10 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_eq(65600, wire::send_pending(c));
 
   // arm_close_deadline sets a non-zero deadline once and preserves it on subsequent calls
-  wire::arm_close_deadline(c);
+  wire::arm_close_deadline(c, 1_000_000);
   let first_deadline = c.close_deadline_ns;
-  t.assert_true(first_deadline > 0);
-  wire::arm_close_deadline(c);
+  t.assert_eq(1_000_000 + wire::CLOSE_TIMEOUT_NS, first_deadline);
+  wire::arm_close_deadline(c, 9_000_000);
   t.assert_eq(first_deadline, c.close_deadline_ns);
 
   // server socket-name validation mirrors CLI rules

@@ -5,6 +5,7 @@ const RECV_BUF_CAP: i64 = 65536;
 const SEND_LIMIT: i64 = 65536;
 const ERROR_RESERVE: i64 = 512;
 const SEND_BUF_CAP: i64 = 66048; // SEND_LIMIT + ERROR_RESERVE
+const MAX_TIME_NS: i64 = 9_223_372_036_854_775_807;
 const CLOSE_TIMEOUT_NS: i64 = 2_000_000_000;
 const MAX_CLIENTS: i64 = 64;
 const MAX_CLIENT_OBJS: i32 = 1024;
@@ -28,6 +29,7 @@ struct Client {
   active: bool = false,
   closing: bool = false,
   read_eof: bool = false,
+  peer_hup: bool = false,
   want_in: bool = true,
   want_out: bool = false,
   gen: u32 = 0,
@@ -54,6 +56,7 @@ fn reset_client_slot(c: Client&, gen: u32, fd: i32) {
   c.active = true;
   c.closing = false;
   c.read_eof = false;
+  c.peer_hup = false;
   c.want_in = true;
   c.want_out = false;
   c.gen = gen;
@@ -81,6 +84,7 @@ fn deactivate_client_slot(c: Client&) {
   c.active = false;
   c.closing = false;
   c.read_eof = false;
+  c.peer_hup = false;
   c.want_in = true;
   c.want_out = false;
   c.close_deadline_ns = 0;
@@ -88,14 +92,29 @@ fn deactivate_client_slot(c: Client&) {
   c.fd = -1;
 }
 
+// Adds a non-negative duration to a monotonic timestamp without overflowing the clock.
+//
+// **Parameters**
+//
+// - `now` — Non-negative timestamp in nanoseconds.
+// - `duration` — Non-negative offset in nanoseconds.
+//
+// **Returns**
+//
+// The resulting timestamp, saturated at the largest representable nanosecond.
+fn deadline_after(now: i64, duration: i64) -> i64 {
+  if now > MAX_TIME_NS - duration { MAX_TIME_NS } else { now + duration }
+}
+
 // Arms the bounded shutdown drain deadline on `c` if not already armed so stalled peers cannot leak slots.
 //
 // **Parameters**
 //
 // - `c` — Client entering EOF or fatal-error close drain.
-fn arm_close_deadline(c: Client&) {
+// - `now` — Current monotonic timestamp in nanoseconds.
+fn arm_close_deadline(c: Client&, now: i64) {
   if c.close_deadline_ns == 0 {
-    c.close_deadline_ns = clock_ns() + CLOSE_TIMEOUT_NS;
+    c.close_deadline_ns = deadline_after(now, CLOSE_TIMEOUT_NS);
   }
 }
 
@@ -134,9 +153,10 @@ fn client_tag(slot: i32, gen: u32) -> u64 {
 //
 // **Returns**
 //
-// `true` if `tag` has a non-zero generation and a slot field `>= CLIENT_TAG_OFFSET`.
+// `true` if `tag` has a non-zero generation and an in-range client slot.
 fn is_client_tag(tag: u64) -> bool {
-  (tag >> 32) != 0 && (tag & 0xFFFFFFFF) >= CLIENT_TAG_OFFSET
+  let low = tag & 0xFFFFFFFF;
+  (tag >> 32) != 0 && low >= CLIENT_TAG_OFFSET && low < CLIENT_TAG_OFFSET + (MAX_CLIENTS as u64)
 }
 
 // Extracts the client slot index from a validated client epoll tag.
@@ -304,7 +324,7 @@ fn update_epoll_interest(epfd: i32, slot: i32, c: Client&) -> bool {
 //
 // **Returns**
 //
-// `true` if the epoll flags are up to date after flushing or hitting `EAGAIN`/`EINTR`.
+// `true` if the epoll flags are up to date after flushing or hitting `EAGAIN`.
 // `false` on a fatal socket or epoll error.
 fn flush_client_io(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> bool {
   while send_pending(c) > 0 {
@@ -312,7 +332,7 @@ fn flush_client_io(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> boo
     let fds = c.send_fds.fds[c.send_fds.head..c.send_fds.fds.len];
     let n = linux::send_msg(c.fd, out_bytes, fds);
 
-    // send_msg returns -1 for EAGAIN/EINTR (retry when EPOLLOUT fires) and -2 on fatal error
+    // send_msg returns -1 for EAGAIN (retry when EPOLLOUT fires) and -2 on fatal error
     if n == -1 {
       break;
     }
@@ -371,7 +391,7 @@ fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   let dst = rx.items[c.recv.off + c.recv.tail..c.recv.off + c.recv.tail + want];
   let n = linux::recv_msg(c.fd, dst, fds, nfds);
 
-  // recv_msg returns -1 on EAGAIN/EINTR, 0 on EOF, and -2 on fatal error or truncated SCM_RIGHTS
+  // recv_msg returns -1 on EAGAIN, 0 on EOF, and -2 on fatal error or truncated SCM_RIGHTS
   if n == -1 {
     return ReadStatus.WouldBlock;
   }

@@ -23,11 +23,15 @@ root struct Client {
   shell_version: u32 = 0,
   sync_id: u32 = 0,
   sync_done: bool = false,
+  tracked_callbacks: u32[>..] = [],
+  frame_done_ids: u32[>..] = [],
+  frame_done_times: u32[>..] = [],
   has_error: bool = false,
   error_id: u32 = 0,
   error_code: u32 = 0,
   surfaces: Surface[>..] = [],
   tx: u8[>..] = [],
+  payload: u8[>..] = [],
 }
 
 // Tracked xdg-toplevel surface state for live probe handshakes.
@@ -257,13 +261,12 @@ fn dispatch(c: Client&) -> bool {
   // if header length is undersized or not 4-byte aligned, fail dispatch
   guard size >= wire::HEADER_BYTES && (size & 3) == 0 else { return false; }
 
-  var payload: u8[>..] = [];
-  payload.resize(size - wire::HEADER_BYTES, 0);
+  c.payload.resize(size - wire::HEADER_BYTES, 0);
 
   // if socket closes before reading frame payload, fail dispatch
-  guard read_exact(c.fd, payload) else { return false; }
+  guard read_exact(c.fd, c.payload) else { return false; }
 
-  var r = binary::reader(payload);
+  var r = binary::reader(c.payload);
   if id == wire::DISPLAY_ID {
     return display_event(c, op, r);
   }
@@ -274,6 +277,19 @@ fn dispatch(c: Client&) -> bool {
     let _, ok = binary::read_u32le(r);
     c.sync_done = op == wl::CALLBACK_EVT_DONE && ok && wire::expect_empty(r);
     return c.sync_done;
+  }
+
+  for tracked in c.tracked_callbacks {
+    if id == tracked {
+      let time_ms, ok = binary::read_u32le(r);
+
+      // if tracked frame callback event is malformed, fail dispatch
+      guard op == wl::CALLBACK_EVT_DONE && ok && wire::expect_empty(r) else { return false; }
+
+      c.frame_done_ids.push(id);
+      c.frame_done_times.push(time_ms);
+      return true;
+    }
   }
 
   return shell_event(c, id, op, r);

@@ -1,6 +1,7 @@
 // Wire request router, wl_display/wl_registry dispatch, and O(client objects) client teardown.
 namespace core;
 
+import .wl.frame;
 import .wl.region;
 import .wl.surface;
 import .xdg.popup;
@@ -19,6 +20,7 @@ const MAX_FRAMES_PER_DRAIN: i64 = 64;
 // - `tx` — Shared transmit byte pool.
 // - `call` — Request metadata targeting `wl_display` (object ID 1).
 // - `r` — Payload reader positioned at the request arguments.
+//
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
@@ -36,7 +38,6 @@ fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, r: bina
       }
 
       wl::send_callback_done(srv.out_buf, req.callback, 0);
-      wire::queue_events(srv, tx, call.client_slot);
       wire::destroy_object(srv, tx, call.client_slot, req.callback, true);
     },
     wl::DISPLAY_REQ_GET_REGISTRY => {
@@ -104,6 +105,7 @@ fn validate_global_bind(
 // - `state` — Core protocol entity state (used when binding `xdg_wm_base`).
 // - `call` — Request metadata targeting the `wl_registry` object.
 // - `r` — Payload reader positioned at the request arguments.
+//
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
@@ -237,7 +239,7 @@ fn dispatch_message(
 //
 // **Returns**
 //
-// `true` if at least a header's worth of unread bytes remain after hitting the drain cap.
+// `true` if a complete or malformed frame remains after hitting the drain cap.
 fn drain_client_messages(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
@@ -279,7 +281,12 @@ fn drain_client_messages(
     }
   }
 
-  return wire::recv_pending(srv.clients[client_slot]) >= wire::HEADER_BYTES;
+  if srv.clients[client_slot].closing { return false; }
+
+  return match wire::peek_header(wire::recv_view(rx, srv.clients[client_slot])) {
+    Incomplete => false,
+    _ => true,
+  };
 }
 
 // Releases all core protocol entities owned by a disconnecting client in `O(client objects)`
@@ -317,7 +324,7 @@ fn teardown_client(
         };
 
         if has_slot(state.surfaces, h) {
-          state.surfaces[h.slot].pending_frame_cbs.clear();
+          retire_surface_batches(srv, tx, state, h, client_slot, false);
         }
 
         release_handle_slot(state.surfaces, state.free_surfaces, state.live_surfaces, h);

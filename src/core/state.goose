@@ -2,6 +2,8 @@
 namespace core;
 
 const MAX_PENDING_FRAME_CBS: i64 = 16;
+const MAX_SURFACE_FRAME_BATCHES: i64 = 16;
+const MAX_FRAME_BATCHES: i64 = 256;
 const MAX_PENDING_SERIALS: i64 = 64;
 
 // Generation-checked handle referencing an entity slot in a core::State pool.
@@ -47,7 +49,28 @@ enum SurfaceRole {
   XdgPopup,
 }
 
-// Core wl_surface entity storing role linkage and uncommitted frame callbacks.
+// Outcome of attempting to deliver or retire a committed frame callback batch.
+enum FrameDelivery {
+  Delivered,
+  Held,
+  Stale,
+  AlreadyRetired,
+}
+
+// Committed `wl_surface.frame` callback batch owned independently of pending surface requests.
+struct CommittedFrameBatch {
+  active: bool = false,
+  gen: u32 = 0,
+  client: Handle = Handle {},
+  surface: Handle = Handle {},
+  prev: Handle = Handle {},
+  next: Handle = Handle {},
+  detached: bool = false,
+  ready: bool = false,
+  callbacks: u32[..16] = [],
+}
+
+// Core wl_surface entity storing role linkage, visibility, pending callbacks, and committed batches.
 struct Surface {
   active: bool = false,
   gen: u32 = 0,
@@ -55,7 +78,10 @@ struct Surface {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   role: SurfaceRole = SurfaceRole.None,
-  frame_generation: u32 = 0,
+  visible: bool = true,
+  first_batch: Handle = Handle {},
+  last_batch: Handle = Handle {},
+  batch_count: i64 = 0,
   pending_frame_cbs: u32[..16] = [],
 }
 
@@ -165,6 +191,11 @@ root struct State {
   popups: XdgPopup[>..] = [],
   free_popups: i64[>..<] = [],
   live_popups: i64 = 0,
+  frame_batches: CommittedFrameBatch[>..] = [],
+  free_frame_batches: i64[>..<] = [],
+  live_frame_batches: i64 = 0,
+  max_frame_batches: i64 = 0,
+  frame_queue: Handle[>..] = [],
 }
 
 // Pure-value metadata identifying the client, wire object, opcode, version, and entity handle
@@ -263,6 +294,7 @@ fn live_core_object_count(s: State&) -> i64 {
     + s.live_xdg_surfaces
     + s.live_toplevels
     + s.live_popups
+    + s.live_frame_batches
 }
 
 // Peeks the exact `Handle` (`slot`, `gen`) that `commit_slot` will populate next without mutating the pool.

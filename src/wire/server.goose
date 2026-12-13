@@ -30,11 +30,16 @@ root struct Server {
   owns_lock: bool = false,
   owns_socket: bool = false,
   running: bool = false,
+  manual_clock: bool = false,
+  manual_now_ns: i64 = 0,
   socket_path: u8[..256] = [],
   lock_path: u8[..256] = [],
   clients: Client[>..] = [],
   free_clients: i64[>..<] = [],
   live_clients: i64 = 0,
+  buffered_mask: u64 = 0,
+  flush_mask: u64 = 0,
+  close_deadline_mask: u64 = 0,
   objects: dictionary<u64, ObjectEntry> = dictionary<u64, ObjectEntry> {},
   out_buf: u8[>..] = [],
   out_fds: io::FdQueue = io::FdQueue {},
@@ -142,6 +147,43 @@ fn open_server(
   return true;
 }
 
+// Returns the current monotonic timestamp in nanoseconds, or the deterministic manual clock when enabled.
+//
+// **Parameters**
+//
+// - `srv` — Server holding optional manual clock state.
+//
+// **Returns**
+//
+// Current timestamp in nanoseconds.
+fn now_ns(srv: Server&) -> i64 {
+  if srv.manual_clock { srv.manual_now_ns } else { clock_ns() }
+}
+
+// Switches `srv` to a deterministic manual clock initialized to `start_ns`.
+//
+// **Parameters**
+//
+// - `srv` — Server whose clock is switched to manual control.
+// - `start_ns` — Non-negative starting timestamp in nanoseconds.
+fn set_manual_clock(srv: Server&, start_ns: i64) {
+  srv.manual_clock = true;
+  srv.manual_now_ns = if start_ns < 0 { 0 } else { start_ns };
+}
+
+// Advances the manual clock on `srv` by `delta_ns` nanoseconds.
+//
+// **Parameters**
+//
+// - `srv` — Server running under manual clock control.
+// - `delta_ns` — Positive nanosecond increment to add.
+fn advance_clock(srv: Server&, delta_ns: i64) {
+  // ignore calls when using real monotonic clock or non-positive increments
+  guard srv.manual_clock && delta_ns > 0;
+
+  srv.manual_now_ns = deadline_after(srv.manual_now_ns, delta_ns);
+}
+
 // Advances a client slot generation counter, wrapping from `0xFFFFFFFF` to `1` so `0` stays reserved.
 //
 // **Parameters**
@@ -218,6 +260,58 @@ fn accept_pending(srv: Server&) -> AcceptStatus {
   }
 }
 
+// Returns the single-bit mask corresponding to a valid client slot (`0..MAX_CLIENTS`).
+//
+// **Parameters**
+//
+// - `slot` — Client slot index.
+//
+// **Returns**
+//
+// Single-bit `u64` mask for `slot`, or `0` if out of bitmask range.
+fn slot_bit(slot: i32) -> u64 {
+  const assert MAX_CLIENTS <= 64, "client slot bitmasks require MAX_CLIENTS <= 64";
+  if slot < 0 || slot >= MAX_CLIENTS { return 0; }
+  return (1 as u64) << (slot as u64);
+}
+
+// Marks `client_slot` as needing a deferred outbound flush on the event loop.
+//
+// **Parameters**
+//
+// - `srv` — Server owning the deferred-flush bitmask.
+// - `client_slot` — Client slot index to mark.
+fn mark_needs_flush(srv: Server&, client_slot: i32) {
+  guard client_slot >= 0 && client_slot < srv.clients.len;
+  if srv.epfd >= 0 && srv.clients[client_slot].fd >= 0 && !srv.clients[client_slot].peer_hup {
+    srv.flush_mask = srv.flush_mask | slot_bit(client_slot);
+  }
+}
+
+// Clears the deferred-flush mark for `client_slot`.
+//
+// **Parameters**
+//
+// - `srv` — Server owning the deferred-flush bitmask.
+// - `client_slot` — Client slot index to clear.
+fn clear_needs_flush(srv: Server&, client_slot: i32) {
+  srv.flush_mask = srv.flush_mask & ~slot_bit(client_slot);
+}
+
+// Arms the bounded close deadline for `client_slot` if not already set and records it in
+// `srv.close_deadline_mask`, skipping the clock read when a deadline is already active.
+//
+// **Parameters**
+//
+// - `srv` — Server owning client slots, clock control, and the close-deadline bitmask.
+// - `client_slot` — Client slot index entering close or EOF drain.
+fn arm_client_close_deadline(srv: Server&, client_slot: i32) {
+  if srv.clients[client_slot].close_deadline_ns == 0 {
+    arm_close_deadline(srv.clients[client_slot], now_ns(srv));
+  }
+  srv.close_deadline_mask = srv.close_deadline_mask | slot_bit(client_slot);
+}
+
 // Moves staged outbound event bytes and FDs from `srv.out_buf`/`out_fds` into a client's transmit queue.
 // Drops staged data for already-closing clients, arms close deadline on queue overflow, and always
 // clears `srv.out_buf` and `srv.out_fds` before returning.
@@ -231,12 +325,17 @@ fn queue_events(srv: Server&, tx: slice_pool<u8>&, client_slot: i32) {
   // if nothing is staged to send, return without touching client queues
   guard srv.out_buf.len > 0 || io::fd_count(srv.out_fds) > 0;
 
-  let c .= srv.clients[client_slot];
-  if !c.closing {
-    if !queue_bytes(tx, c, srv.out_buf) || !io::transfer_fds(c.send_fds, srv.out_fds) {
-      c.closing = true;
-      arm_close_deadline(c);
+  if !srv.clients[client_slot].closing && !srv.clients[client_slot].peer_hup {
+    // check descriptor capacity before appending bytes that depend on the descriptors
+    let fits = io::fd_count(srv.clients[client_slot].send_fds) + io::fd_count(srv.out_fds) <= io::FD_QUEUE_CAP;
+    if srv.out_buf.len == 0 || !fits || !queue_bytes(tx, srv.clients[client_slot], srv.out_buf) {
+      srv.clients[client_slot].closing = true;
+      arm_client_close_deadline(srv, client_slot);
+    } else if io::fd_count(srv.out_fds) > 0 {
+      io::transfer_fds(srv.clients[client_slot].send_fds, srv.out_fds);
     }
+
+    mark_needs_flush(srv, client_slot);
   }
 
   srv.out_buf.clear();
@@ -262,24 +361,22 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
   io::close_all_fds(srv.out_fds);
   wl::send_display_error(srv.out_buf, DISPLAY_ID, target_id, code, msg);
 
-  let c .= srv.clients[client_slot];
-  let queued = queue_error_bytes(tx, c, srv.out_buf);
+  let queued = queue_error_bytes(tx, srv.clients[client_slot], srv.out_buf);
   srv.out_buf.clear();
-  c.closing = true;
+  srv.clients[client_slot].closing = true;
 
   if !queued {
-    // cannot append without corrupting an in-flight frame; drop send queue and expire immediately
-    c.send.head = 0;
-    c.send.tail = 0;
-    io::close_all_fds(c.send_fds);
-    c.close_deadline_ns = 1;
-    return;
+    // abort the stream if the error cannot follow the last complete frame
+    let client .= srv.clients[client_slot];
+    client.send.head = 0;
+    client.send.tail = 0;
+    io::close_all_fds(client.send_fds);
+    client.close_deadline_ns = 1;
   }
 
-  c.close_deadline_ns = clock_ns() + CLOSE_TIMEOUT_NS;
-
-  // attempt immediate nonblocking flush; remaining bytes drain on EPOLLOUT until deadline
-  flush_client_io(srv.epfd, tx, client_slot, c);
+  // the runtime owns writes, epoll interest changes and teardown after the final flush
+  arm_client_close_deadline(srv, client_slot);
+  mark_needs_flush(srv, client_slot);
 }
 
 // Removes all remaining wire objects for a client in `O(client objects)`, closes its socket and
@@ -303,22 +400,25 @@ fn disconnect_wire_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&
     srv.objects.remove(obj_key(client_slot, id));
   }
 
-  let c .= srv.clients[client_slot];
+  let client .= srv.clients[client_slot];
 
-  let fd = c.fd;
+  let fd = client.fd;
   if fd >= 0 {
     linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_DEL, fd, 0, 0);
     linux::close_fd(fd);
   }
 
-  io::close_all_fds(c.recv_fds);
-  io::close_all_fds(c.send_fds);
+  io::close_all_fds(client.recv_fds);
+  io::close_all_fds(client.send_fds);
 
-  free_client_buffers(rx, tx, c);
-  deactivate_client_slot(c);
+  free_client_buffers(rx, tx, client);
+  deactivate_client_slot(client);
 
   srv.free_clients.push(client_slot);
   srv.live_clients -= 1;
+  clear_needs_flush(srv, client_slot);
+  srv.buffered_mask = srv.buffered_mask & ~slot_bit(client_slot);
+  srv.close_deadline_mask = srv.close_deadline_mask & ~slot_bit(client_slot);
 
   // return free physical I/O pages to the OS once all clients have disconnected
   if srv.live_clients == 0 {

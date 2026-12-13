@@ -140,6 +140,69 @@ fn test_raw_burst_and_hup() -> bool {
   return client::roundtrip(c);
 }
 
+fn test_live_frame_pacing_and_quiet_reader() -> bool {
+  var quiet = client::Client {};
+  var busy = client::Client {};
+
+  // if either client fails to connect, fail case
+  guard client::connect(quiet) else { return false; }
+  defer client::disconnect(quiet);
+  guard client::connect(busy) else { return false; }
+  defer client::disconnect(busy);
+
+  let surf = client::allocate_id(quiet);
+  let cb1 = client::allocate_id(quiet);
+  let cb2 = client::allocate_id(quiet);
+  quiet.tracked_callbacks.push(cb1);
+  quiet.tracked_callbacks.push(cb2);
+
+  wl_req::req_compositor_create_surface(quiet.tx, quiet.compositor, surf);
+  wl_req::req_surface_frame(quiet.tx, surf, cb1);
+  wl_req::req_surface_frame(quiet.tx, surf, cb2);
+  wl_req::req_surface_commit(quiet.tx, surf);
+
+  // sync must complete before paced frame callbacks fire
+  guard client::roundtrip(quiet) && quiet.frame_done_ids.len == 0 else { return false; }
+
+  // busy peer completes 25 independent roundtrips while quiet reader sends nothing else
+  for _ in 25 {
+    guard client::roundtrip(busy) else { return false; }
+  }
+
+  // quiet reader receives cb1 and cb2 in order without sending any further requests
+  while quiet.frame_done_ids.len < 2 {
+    guard client::dispatch(quiet) else { return false; }
+  }
+
+  guard quiet.frame_done_ids.len == 2
+    && quiet.frame_done_ids[0] == cb1
+    && quiet.frame_done_ids[1] == cb2
+    && quiet.frame_done_times[0] == quiet.frame_done_times[1] else {
+      return false;
+  }
+  let first_ms = quiet.frame_done_times[0];
+
+  // callback-only commit also waits for the next repaint opportunity
+  let cb3 = client::allocate_id(quiet);
+  quiet.tracked_callbacks.push(cb3);
+  wl_req::req_surface_frame(quiet.tx, surf, cb3);
+  wl_req::req_surface_commit(quiet.tx, surf);
+  guard client::roundtrip(quiet) && quiet.frame_done_ids.len == 2 else { return false; }
+
+  while quiet.frame_done_ids.len < 3 {
+    guard client::dispatch(quiet) else { return false; }
+  }
+
+  guard quiet.frame_done_ids.len == 3 && quiet.frame_done_ids[2] == cb3 else { return false; }
+
+  // callback timestamps wrap at 2^32 milliseconds
+  let elapsed = (quiet.frame_done_times[2] as i64 - first_ms) as! u32;
+  guard elapsed > 0 && elapsed < 0x80000000 else { return false; }
+
+  wl_req::req_surface_destroy(quiet.tx, surf);
+  return client::roundtrip(quiet) && quiet.frame_done_ids.len == 3;
+}
+
 fn run_transport() {
   check_case("abrupt disconnect before initial commit", test_abrupt_before_commit());
   check_case("abrupt disconnect after initial commit", test_abrupt_after_commit());
@@ -147,7 +210,11 @@ fn run_transport() {
   check_case("live protocol error delivered before close", test_live_protocol_error_and_disconnect());
   check_case("multi-batch 200-frame burst flushed before EOF disconnect", test_raw_burst_and_eof());
   check_case("burst write followed by immediate close (EPOLLHUP)", test_raw_burst_and_hup());
-  print("PASS: 6 nitpk live transport and disconnect checks");
+  check_case(
+    "paced frame callbacks flushed to quiet reader alongside busy peer",
+    test_live_frame_pacing_and_quiet_reader(),
+  );
+  print("PASS: 7 nitpk live transport and pacing checks");
 }
 
 fn main() {

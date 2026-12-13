@@ -225,26 +225,43 @@ fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   t.assert_false(fired);
 
   wl_req::req_surface_commit(s.req, surf);
-  t.assert_true(harness::flush(srv, rx, tx, state, s));
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+
+  // commit alone does not grant a frame; wl_display.sync completes independently first
   for id in s.done_callbacks {
     if id == cb {
       fired = true;
     }
   }
-  t.assert_true(fired);
+  t.assert_false(fired);
+  t.assert_eq(1, state.live_frame_batches);
+
+  harness::clear_events(s);
+  t.assert_eq(1, core::deliver_visible_frame_batches(srv, tx, state, 42));
+  t.assert_true(harness::drain_outbound(srv, tx, s));
+  t.assert_eq(1, s.done_callbacks.len);
+  t.assert_eq(cb, s.done_callbacks[0]);
+  t.assert_eq(42, s.done_timestamps[0]);
+  t.assert_eq(1, s.deleted_ids.len);
+  t.assert_eq(cb, s.deleted_ids[0]);
+  t.assert_eq(0, state.live_frame_batches);
   wl_req::req_surface_destroy(s.req, surf);
 
-  // destroying a surface must retire uncommitted callbacks (> MAX_CLIENT_OBJS cycles)
-  for _ in 1100 {
+  // destroying a surface must retire both uncommitted and committed callbacks (> MAX_CLIENT_OBJS cycles)
+  for i in 1100 {
     let tmp_surf = harness::alloc_id(s);
     let tmp_cb = harness::alloc_id(s);
     wl_req::req_compositor_create_surface(s.req, s.compositor, tmp_surf);
     wl_req::req_surface_frame(s.req, tmp_surf, tmp_cb);
+    if (i & 1) == 1 {
+      wl_req::req_surface_commit(s.req, tmp_surf);
+    }
     wl_req::req_surface_destroy(s.req, tmp_surf);
     t.assert_true(harness::flush(srv, rx, tx, state, s));
     t.assert_false(s.has_error);
     harness::clear_events(s);
   }
+  t.assert_eq(0, state.live_frame_batches);
   harness::close_session(t, srv, rx, tx, state, s);
 }
 

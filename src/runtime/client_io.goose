@@ -1,0 +1,291 @@
+// Per-client nonblocking socket I/O turns, buffered-frame draining, deferred flushing, and close expiry.
+namespace runtime;
+
+import std;
+
+const MAX_READ_ROUNDS: i64 = 4;
+
+// Pure-value client readiness event decoded from an epoll tag or buffered-drain revisit.
+struct ClientEvent {
+  slot: i32,
+  gen: u32,
+  flags: u32 = 0,
+}
+
+// Result of reading and dispatching incoming data for a single client turn.
+enum InputDrain {
+  Disconnected,
+  Buffered,
+  Drained,
+}
+
+// Reads up to `MAX_READ_ROUNDS` nonblocking chunks from a client socket and dispatches any
+// buffered complete Wayland frames, tearing the client down on fatal I/O or stalled full buffer.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding client slots and wire object state.
+// - `rx` — Shared receive byte pool for client sockets.
+// - `tx` — Shared transmit byte pool for generated reply events.
+// - `state` — Core Wayland protocol entity state.
+// - `ev` — Validated client event carrying the slot and epoll readiness flags.
+//
+// **Returns**
+//
+// `InputDrain.Disconnected` if the client was torn down.
+// `InputDrain.Buffered` if another turn is needed to dispatch buffered requests.
+// `InputDrain.Drained` if the next request needs more input.
+fn drain_client_input(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  ev: ClientEvent,
+) -> InputDrain {
+  let slot = ev.slot;
+
+  // service the previous read first so a burst cannot grow the receive pool on every revisit
+  if (srv.buffered_mask & wire::slot_bit(slot)) != 0 {
+    if core::drain_client_messages(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
+    if srv.clients[slot].closing { return InputDrain.Drained; }
+  }
+
+  let readable = (ev.flags & (linux::EPOLLIN | linux::EPOLLHUP)) != 0;
+  guard readable && !srv.clients[slot].read_eof else { return InputDrain.Drained; }
+
+  for _ in MAX_READ_ROUNDS {
+    match wire::read_client_chunk(rx, srv.clients[slot]) {
+      Err,
+      BufferFull => {
+        // a full span with no dispatchable frame cannot make further progress
+        core::teardown_client(srv, rx, tx, state, slot);
+        return InputDrain.Disconnected;
+      },
+      Eof => {
+        srv.clients[slot].read_eof = true;
+        wire::arm_client_close_deadline(srv, slot);
+        break;
+      },
+      WouldBlock => {
+        if srv.clients[slot].peer_hup { srv.clients[slot].read_eof = true; }
+        break;
+      },
+      Read => {
+        if core::drain_client_messages(srv, rx, tx, state, slot) {
+          return InputDrain.Buffered;
+        }
+        if srv.clients[slot].closing { break; }
+      },
+    }
+  }
+
+  return InputDrain.Drained;
+}
+
+// Flushes queued outbound bytes for a client after input draining or deferred work and tears it
+// down once closing or EOF drain completes.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding epoll FD and client slots.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core Wayland protocol entity state.
+// - `ev` — Validated client event, including write readiness.
+fn finish_client_turn(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  ev: ClientEvent,
+) {
+  let slot = ev.slot;
+  wire::clear_needs_flush(srv, slot);
+
+  let buffered = (srv.buffered_mask & wire::slot_bit(slot)) != 0;
+  let eof = srv.clients[slot].read_eof && !buffered;
+
+  // a full hangup still permits draining pre-HUP input, including on buffered revisits
+  if srv.clients[slot].peer_hup {
+    if srv.clients[slot].closing || eof { core::teardown_client(srv, rx, tx, state, slot); }
+    return;
+  }
+
+  // a half-closed peer can still read paced replies until its original close deadline
+  let closing = srv.clients[slot].closing
+    || (eof && !core::has_client_frame_work(state, core::make_handle(slot, ev.gen)));
+  let pending = wire::send_pending(srv.clients[slot]);
+
+  if closing && pending == 0 {
+    core::teardown_client(srv, rx, tx, state, slot);
+    return;
+  }
+
+  // after EAGAIN only a writable notification should retry sendmsg; skip sendmsg when queue is empty
+  let retry_send = !srv.clients[slot].want_out || (ev.flags & linux::EPOLLOUT) != 0;
+  let ok = if retry_send && pending > 0 {
+    wire::flush_client_io(srv.epfd, tx, slot, srv.clients[slot])
+  } else {
+    wire::update_epoll_interest(srv.epfd, slot, srv.clients[slot])
+  };
+
+  if !ok || (closing && wire::send_pending(srv.clients[slot]) == 0) {
+    core::teardown_client(srv, rx, tx, state, slot);
+  }
+}
+
+// Handles one epoll readiness event or buffered-frame revisit for a single client connection.
+// Coordinates error/HUP handling, input draining, nonblocking reply flushing, and deferred close.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding epoll FD and client slots.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core Wayland protocol entity state.
+// - `ev` — Client slot, expected generation counter, and epoll event flags.
+fn handle_client_event(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  ev: ClientEvent,
+) {
+  // discard stale kernel events before touching a recycled slot's work
+  guard ev.slot >= 0 && ev.slot < srv.clients.len;
+  guard srv.clients[ev.slot].active && srv.clients[ev.slot].gen == ev.gen;
+
+  let hup = (ev.flags & linux::EPOLLHUP) != 0;
+  if !hup && (ev.flags & linux::EPOLLERR) != 0 {
+    core::teardown_client(srv, rx, tx, state, ev.slot);
+    return;
+  }
+
+  let bit = wire::slot_bit(ev.slot);
+  if hup && !srv.clients[ev.slot].peer_hup {
+    srv.clients[ev.slot].peer_hup = true;
+    wire::arm_client_close_deadline(srv, ev.slot);
+  }
+
+  if !srv.clients[ev.slot].closing {
+    match drain_client_input(srv, rx, tx, state, ev) {
+      Disconnected => { return; },
+      Buffered => { srv.buffered_mask = srv.buffered_mask | bit; },
+      Drained => { srv.buffered_mask = srv.buffered_mask & ~bit; },
+    }
+  } else {
+    srv.buffered_mask = srv.buffered_mask & ~bit;
+  }
+
+  finish_client_turn(srv, rx, tx, state, ev);
+}
+
+// Revisits only clients in `pending_mask` that still hold buffered requests from a prior turn
+// and were not already serviced by epoll in the current step.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding the client table and buffered request mask.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core Wayland protocol entity state.
+// - `pending_mask` — Bitmask of buffered client slots eligible for a revisit in this step.
+fn drain_buffered_clients(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  pending_mask: u64,
+) {
+  var mask = pending_mask;
+
+  while mask != 0 {
+    let slot = ctz(mask);
+
+    mask = mask & (mask - 1);
+
+    handle_client_event(srv, rx, tx, state, ClientEvent {
+      slot: slot as i32,
+      gen: srv.clients[slot].gen,
+      ..
+    });
+  }
+}
+
+// Flushes only clients marked in `srv.flush_mask` outside their own socket-read turn,
+// returning in `O(1)` when no deferred flushes are pending.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding epoll FD, client slots, and `flush_mask`.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core protocol entity state.
+// - `rt` — Runtime scheduler whose deferred-flush counter is incremented.
+//
+// **Returns**
+//
+// `true` if at least one live socket client was flushed or torn down, `false` otherwise.
+fn flush_pending_clients(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  rt: Loop&,
+) -> bool {
+  var mask = srv.flush_mask;
+  let flushed = mask != 0;
+
+  while mask != 0 {
+    let slot = ctz(mask);
+
+    mask = mask & (mask - 1);
+    rt.stats.deferred_flushes += 1;
+
+    finish_client_turn(srv, rx, tx, state, ClientEvent {
+      slot: slot as i32,
+      gen: srv.clients[slot].gen,
+      ..
+    });
+  }
+
+  return flushed;
+}
+
+// Tears down any closing or EOF client marked in `srv.close_deadline_mask` whose bounded drain
+// deadline has elapsed, returning in `O(1)` when no close deadlines are armed.
+//
+// **Parameters**
+//
+// - `srv` — Wire server holding client slots and `close_deadline_mask`.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core Wayland protocol entity state.
+// - `now` — Current timestamp in nanoseconds.
+//
+// **Returns**
+//
+// `true` if at least one expired client was torn down, `false` otherwise.
+fn expire_closing_clients(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  now: i64,
+) -> bool {
+  var mask = srv.close_deadline_mask;
+  var expired = false;
+
+  while mask != 0 {
+    let slot = ctz(mask);
+
+    mask = mask & (mask - 1);
+
+    if now >= srv.clients[slot].close_deadline_ns {
+      core::teardown_client(srv, rx, tx, state, slot as i32);
+      expired = true;
+    }
+  }
+
+  return expired;
+}
