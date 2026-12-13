@@ -80,3 +80,18 @@ fn test_append_compacts_and_enforces_limit(t: goosetest::Test&) {
   t.assert_false(io::append_span_bytes(pool, s, too_much, 4096, 4096));
   t.assert_eq(3500, s.tail);
 }
+
+fn test_append_preserves_reserved_space(t: goosetest::Test&) {
+  var pool = slice_pool<u8> {};
+  var span = io::Span {};
+  defer io::free_span(pool, span);
+
+  // reserve four bytes for a fatal error even after a partial send
+  t.assert_true(io::append_span_bytes(pool, span, "abcdefgh", 8, 12));
+  io::consume_span(span, 3);
+  t.assert_false(io::append_span_bytes(pool, span, "ijkl", 8, 12));
+  t.assert_eq(3, span.head);
+  t.assert_true(io::append_span_bytes(pool, span, "ijk", 8, 12));
+  t.assert_true(io::append_span_bytes(pool, span, "ERR!", 12, 12));
+  t.assert_true(pool.items[span.off + span.head..span.off + span.tail] == "defghijkERR!");
+}

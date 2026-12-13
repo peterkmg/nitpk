@@ -138,7 +138,7 @@ fn compact_span(pool: slice_pool<u8>&, s: Span&) {
 // - `pool` — Shared byte pool backing `s`.
 // - `s` — Destination span descriptor.
 // - `bytes` — Bytes to copy onto the tail of `s`.
-// - `limit` — Maximum allowed tail offset.
+// - `limit` — Maximum pending byte count, excluding any reserved capacity.
 // - `max_cap` — Hard pool allocation ceiling for `s`.
 //
 // **Returns**
@@ -152,16 +152,16 @@ fn append_span_bytes(
   limit: i64,
   max_cap: i64,
 ) -> bool {
-  if s.cap - s.tail < bytes.len {
+  let ceiling = min(limit, max_cap);
+  let pending = span_pending(s);
+  guard pending <= ceiling && bytes.len <= ceiling - pending else { return false; }
+
+  // reclaim consumed bytes before growing or crossing into reserved capacity
+  if bytes.len > min(s.cap, ceiling) - s.tail {
     compact_span(pool, s);
   }
 
   let needed = s.tail + bytes.len;
-
-  // if appending would exceed the allowed byte limit, fail without mutating s
-  guard needed <= limit else { return false; }
-
-  // if backing span cannot grow to needed capacity, fail
   guard grow_span(pool, s, needed, max_cap) else { return false; }
 
   pool.items[s.off + s.tail..s.off + needed].move_from(bytes);
