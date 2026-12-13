@@ -1,6 +1,8 @@
 // Compositor startup and shutdown.
 namespace compositor;
 
+import os;
+
 import .cli.parse;
 import .core.dispatch;
 import .core.state;
@@ -24,7 +26,7 @@ fn notify_ready(fd: i32, socket_name: const u8[:]) -> bool {
   // if readiness fd is negative, readiness signaling is disabled so succeed immediately
   guard fd >= 0 else { return true; }
 
-  var line: u8[..129] = [];
+  var line: u8[..wire::MAX_SOCKET_NAME + 1] = [];
   line.append(socket_name);
   line.push('\n');
 
@@ -99,8 +101,10 @@ fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
 fn run() -> i32 {
   var opts = cli::Options {};
 
+  let argv = args();
+
   // if CLI arguments are invalid, print usage to stderr and exit with status 1
-  guard cli::parse(opts) else {
+  guard cli::parse(argv, opts) else {
     write_stderr(cli::USAGE);
     return 1;
   }
@@ -124,7 +128,7 @@ fn run() -> i32 {
     defer {
       for &client, i in srv.clients {
         if client.active {
-          core::teardown_client(srv, rx_pool, tx_pool, state, i as i32);
+          core::disconnect_client(srv, rx_pool, tx_pool, state, i as i32);
         }
       }
 
@@ -137,9 +141,9 @@ fn run() -> i32 {
   if opts.log_stats {
     print(
       "nitpk stats: live_core_objects=",
-      core::live_core_object_count(state),
+      core::object_count(state),
       " live_wire_objects=",
-      wire::live_wire_object_count(srv),
+      wire::object_count(srv),
       " live_clients=",
       srv.live_clients,
     );

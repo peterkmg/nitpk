@@ -14,7 +14,7 @@ struct Handle {
   gen: u32 = 0,
 }
 
-// Outcome of interface-level request decoding and dispatch, handled centrally by `dispatch_message`.
+// Outcome of interface-level request decoding and dispatch, handled centrally by `dispatch_request`.
 enum DispatchResult {
   Ok,
   BadArgs,
@@ -225,7 +225,7 @@ fn make_handle(slot: i32, gen: u32) -> Handle {
   }
 }
 
-// Reports whether a handle is non-null (has a non-negative slot and non-zero generation).
+// Checks for a non-null handle. Use `is_live` to validate it against its pool.
 //
 // **Parameters**
 //
@@ -234,7 +234,7 @@ fn make_handle(slot: i32, gen: u32) -> Handle {
 // **Returns**
 //
 // `true` if `handle` is non-null, `false` for a default or cleared `Handle`.
-fn is_valid(handle: Handle) -> bool { handle.slot >= 0 && handle.gen != 0 }
+fn is_set(handle: Handle) -> bool { handle.slot >= 0 && handle.gen != 0 }
 
 // Reports whether two handles identify the same non-null slot and generation.
 //
@@ -247,7 +247,7 @@ fn is_valid(handle: Handle) -> bool { handle.slot >= 0 && handle.gen != 0 }
 //
 // `true` if both handles are non-null and match in slot and generation.
 fn same_handle(left: Handle, right: Handle) -> bool {
-  left.slot == right.slot && left.gen == right.gen && left.slot >= 0
+  is_set(left) && left.slot == right.slot && left.gen == right.gen
 }
 
 // Advances a pool slot generation counter, wrapping from `0xFFFFFFFF` to `1` so `0` stays reserved.
@@ -288,7 +288,7 @@ fn allocate_serial(state: State&) -> u32 {
 // **Returns**
 //
 // Total live core object count.
-fn live_core_object_count(state: State&) -> i64 {
+fn object_count(state: State&) -> i64 {
   state.live_surfaces
     + state.live_regions
     + state.live_wm_bases
@@ -310,23 +310,17 @@ fn live_core_object_count(state: State&) -> i64 {
 // **Returns**
 //
 // `Handle` for the next slot (`gen = 1` if fresh, or `next_gen` of the top recycled slot).
-fn peek_next_handle<T>(items: T[>..]&, free: i64[>..<]&) -> Handle {
+fn next_handle<T>(items: T[>..]&, free: i64[>..<]&) -> Handle {
   if free.len == 0 {
-    return Handle {
-      slot: items.len as i32,
-      gen: 1
-    };
+    return make_handle(items.len as i32, 1);
   }
 
   let slot = free[free.len - 1] as i32;
 
-  return Handle {
-    slot: slot,
-    gen: next_gen(items[slot].gen)
-  };
+  return make_handle(slot, next_gen(items[slot].gen));
 }
 
-// Commits a new entity into the slot previously peeked by `peek_next_handle` and increments `live`.
+// Commits a new entity into the slot previously peeked by `next_handle` and increments `live`.
 //
 // **Parameters**
 //
@@ -354,9 +348,10 @@ fn commit_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, value: T) {
 //
 // **Returns**
 //
-// `true` if `handle.slot` is in bounds, active, and matches `handle.gen`.
-fn has_slot<T>(items: T[>..]&, handle: Handle) -> bool {
-  handle.slot >= 0 && handle.slot < items.len && items[handle.slot].active && items[handle.slot].gen == handle.gen
+// `true` for a non-null handle matching an active slot and its generation.
+// `false` for a missing, stale or out-of-range handle.
+fn is_live<T>(items: T[>..]&, handle: Handle) -> bool {
+  is_set(handle) && handle.slot < items.len && items[handle.slot].active && items[handle.slot].gen == handle.gen
 }
 
 // Deactivates a generation-checked entity slot, decrements its live counter, and recycles it.
@@ -368,9 +363,9 @@ fn has_slot<T>(items: T[>..]&, handle: Handle) -> bool {
 // - `free` — Pool free-list receiving the recycled slot index.
 // - `live` — Live entity count for this pool.
 // - `handle` — Generation-checked handle to release.
-fn release_handle_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, handle: Handle) {
+fn release_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, handle: Handle) {
   // if slot is invalid, inactive, or generation mismatched, ignore release
-  guard has_slot(items, handle);
+  guard is_live(items, handle);
 
   items[handle.slot].active = false;
   live -= 1;
@@ -407,35 +402,35 @@ fn resolve_object(
     Surface => match entry.obj {
       Surface surface => {
         let handle = make_handle(surface.slot, surface.gen);
-        return handle, has_slot(state.surfaces, handle);
+        return handle, is_live(state.surfaces, handle);
       },
       _ => { return Handle {}, false; },
     },
     Region => match entry.obj {
       Region region => {
         let handle = make_handle(region.slot, region.gen);
-        return handle, has_slot(state.regions, handle);
+        return handle, is_live(state.regions, handle);
       },
       _ => { return Handle {}, false; },
     },
     XdgPositioner => match entry.obj {
       XdgPositioner positioner => {
         let handle = make_handle(positioner.slot, positioner.gen);
-        return handle, has_slot(state.positioners, handle);
+        return handle, is_live(state.positioners, handle);
       },
       _ => { return Handle {}, false; },
     },
     XdgSurface => match entry.obj {
       XdgSurface xdg_surface => {
         let handle = make_handle(xdg_surface.slot, xdg_surface.gen);
-        return handle, has_slot(state.xdg_surfaces, handle);
+        return handle, is_live(state.xdg_surfaces, handle);
       },
       _ => { return Handle {}, false; },
     },
     XdgToplevel => match entry.obj {
       XdgToplevel toplevel => {
         let handle = make_handle(toplevel.slot, toplevel.gen);
-        return handle, has_slot(state.toplevels, handle);
+        return handle, is_live(state.toplevels, handle);
       },
       _ => { return Handle {}, false; },
     },
@@ -453,26 +448,4 @@ fn resolve_object(
 // - `msg` — Human-readable UTF-8 error description.
 fn post_error(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, code: u32, msg: const u8[:]) {
   wire::post_error(srv, tx, call.client_slot, call.obj_id, code, msg);
-}
-
-// Posts a fatal `wl_display.invalid_method` error for a malformed request argument payload.
-//
-// **Parameters**
-//
-// - `srv` — Wire server owning client slots and staging buffer.
-// - `tx` — Shared transmit byte pool.
-// - `call` — Incoming request metadata identifying the offending client and object ID.
-fn bad_args(srv: wire::Server&, tx: slice_pool<u8>&, call: Call) {
-  post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "malformed request payload");
-}
-
-// Posts a fatal `wl_display.invalid_method` error for an unsupported opcode on `call.obj_id`.
-//
-// **Parameters**
-//
-// - `srv` — Wire server owning client slots and staging buffer.
-// - `tx` — Shared transmit byte pool.
-// - `call` — Incoming request metadata identifying the offending client and object ID.
-fn bad_opcode(srv: wire::Server&, tx: slice_pool<u8>&, call: Call) {
-  post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface");
 }

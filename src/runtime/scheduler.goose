@@ -74,7 +74,7 @@ fn completion_before(left: const Completion&, right: const Completion&) -> bool 
 // **Returns**
 //
 // Root completion entry with minimum `(due_ns, id)`.
-fn pop_min_completion(heap: Completion[>..]&) -> Completion {
+fn pop_next_completion(heap: Completion[>..]&) -> Completion {
   let top = heap[0];
   let last = heap.pop();
   if heap.len == 0 { return top; }
@@ -199,7 +199,7 @@ fn schedule_frame_completion(rt: Loop&, state: core::State&, batch: core::Handle
 // - `rt` — Runtime scheduler whose repaint deadline is synchronized.
 // - `eligible` — Whether any surface can receive a repaint.
 // - `now` — Current timestamp in nanoseconds.
-fn sync_repaint_schedule(state: core::State&, rt: Loop&, eligible: bool, now: i64) {
+fn update_repaint_deadline(state: core::State&, rt: Loop&, eligible: bool, now: i64) {
   if state.max_frame_batches > rt.stats.max_queued_batches {
     rt.stats.max_queued_batches = state.max_frame_batches;
   }
@@ -232,7 +232,7 @@ fn sync_repaint_schedule(state: core::State&, rt: Loop&, eligible: bool, now: i6
 // - `rt` — Scheduler collecting delivery counters.
 // - `batch` — Batch owned by the due completion.
 // - `time_ms` — Current monotonic millisecond timestamp.
-fn finish_submission(
+fn complete_ready_batches(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: core::State&,
@@ -240,7 +240,7 @@ fn finish_submission(
   batch: core::Handle,
   time_ms: u32,
 ) {
-  guard core::has_slot(state.frame_batches, batch) && state.frame_batches[batch.slot].detached else {
+  guard core::is_live(state.frame_batches, batch) && state.frame_batches[batch.slot].detached else {
     rt.stats.completions_stale += 1;
     return;
   }
@@ -258,7 +258,7 @@ fn finish_submission(
       },
     }
 
-    guard core::has_slot(state.frame_batches, next) && state.frame_batches[next.slot].ready;
+    guard core::is_live(state.frame_batches, next) && state.frame_batches[next.slot].ready;
 
     current = next;
   }
@@ -291,7 +291,7 @@ fn run_due_work(
     rt.has_repaint_deadline = false;
     rt.next_repaint_ns = 0;
 
-    let delivered = core::deliver_visible_frame_batches(srv, tx, state, time_ms);
+    let delivered = core::deliver_visible_batches(srv, tx, state, time_ms);
     if delivered > 0 {
       rt.has_last_repaint = true;
       rt.last_repaint_ns = now;
@@ -302,11 +302,11 @@ fn run_due_work(
   }
 
   while rt.completions.len > 0 && rt.completions[0].due_ns <= now {
-    let item = pop_min_completion(rt.completions);
+    let item = pop_next_completion(rt.completions);
     rt.stats.completions_retired += 1;
 
     match item.kind {
-      FrameBatch frame => finish_submission(srv, tx, state, rt, frame.batch, time_ms),
+      FrameBatch frame => complete_ready_batches(srv, tx, state, rt, frame.batch, time_ms),
       RetireOnly => {},
     }
 
@@ -330,8 +330,8 @@ fn retire_all_completions(state: core::State&, rt: Loop&) {
   for &item in rt.completions {
     match item.kind {
       FrameBatch frame => {
-        if core::has_slot(state.frame_batches, frame.batch) && state.frame_batches[frame.batch.slot].detached {
-          core::release_frame_batch_slot(state, frame.batch);
+        if core::is_live(state.frame_batches, frame.batch) && state.frame_batches[frame.batch.slot].detached {
+          core::release_frame_batch(state, frame.batch);
         }
       },
       RetireOnly => {},
@@ -354,17 +354,17 @@ fn retire_all_completions(state: core::State&, rt: Loop&) {
 // **Returns**
 //
 // `0` when work is already due or buffered, `-1` when completely idle, or `1..=60000` ms.
-fn compute_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
+fn poll_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
   if srv.buffered_mask != 0 || srv.flush_mask != 0 { return 0; }
 
-  let has_frames = core::has_eligible_frame_work(srv, state);
+  let has_frames = core::has_repaint_batches(srv, state);
   if !has_frames && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
-    sync_repaint_schedule(state, rt, false, 0);
+    update_repaint_deadline(state, rt, false, 0);
     return -1;
   }
 
   let now = wire::now_ns(srv);
-  sync_repaint_schedule(state, rt, has_frames, now);
+  update_repaint_deadline(state, rt, has_frames, now);
 
   var earliest = wire::MAX_TIME_NS;
 

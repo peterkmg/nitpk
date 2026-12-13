@@ -32,9 +32,9 @@ fn test_commit_alone_and_sync_independent(t: goosetest::Test&) {
 
   wire::set_manual_clock(srv, 1_000_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 
   let surf = harness::alloc_id(s);
   let cb1 = harness::alloc_id(s);
@@ -59,13 +59,13 @@ fn test_commit_alone_and_sync_independent(t: goosetest::Test&) {
   t.assert_eq(2, state.live_frame_batches);
   harness::clear_events(s);
 
-  t.assert_eq(16, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(16, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 15_000_000);
-  t.assert_eq(1, runtime::compute_timeout_ms(srv, state, rt));
-  t.assert_false(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_eq(1, runtime::poll_timeout_ms(srv, state, rt));
+  t.assert_false(runtime::tick(srv, rx, tx, state, rt));
 
   wire::advance_clock(srv, 1_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(3, s.done_callbacks.len);
   t.assert_eq(cb1, s.done_callbacks[0]);
@@ -75,7 +75,7 @@ fn test_commit_alone_and_sync_independent(t: goosetest::Test&) {
   t.assert_eq(1016, s.done_timestamps[2]);
   t.assert_eq(3, s.deleted_ids.len);
   t.assert_eq(2, rt.stats.max_queued_batches);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   harness::close_session(t, srv, rx, tx, state, s);
 }
 
@@ -92,7 +92,7 @@ fn test_committed_batches_separate_from_pending(t: goosetest::Test&) {
 
   wire::set_manual_clock(srv, 500_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb1 = harness::alloc_id(s);
@@ -107,31 +107,31 @@ fn test_committed_batches_separate_from_pending(t: goosetest::Test&) {
   wl_req::req_surface_frame(s.req, surf, cb2);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
-  t.assert_eq(10, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(10, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 10_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
 
   // only cb1 delivered; uncommitted cb2 remains pending
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb1, s.done_callbacks[0]);
   t.assert_eq(510, s.done_timestamps[0]);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   harness::clear_events(s);
 
   // commit cb2 3ms later -> cadence aligns to last_repaint + 10ms (7ms remaining)
   wire::advance_clock(srv, 3_000_000);
   wl_req::req_surface_commit(s.req, surf);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(7, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(7, runtime::poll_timeout_ms(srv, state, rt));
 
   wire::advance_clock(srv, 7_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb2, s.done_callbacks[0]);
   t.assert_eq(520, s.done_timestamps[0]);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   harness::close_session(t, srv, rx, tx, state, s);
 }
 
@@ -148,7 +148,7 @@ fn test_invisible_surface_hold_and_resume(t: goosetest::Test&) {
 
   wire::set_manual_clock(srv, 2_000_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
@@ -170,16 +170,16 @@ fn test_invisible_surface_hold_and_resume(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
   // hidden surface stays idle (-1) and holds batches across elapsed intervals
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 64_000_000);
-  t.assert_false(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_false(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, state.live_frame_batches);
 
   // resume surface -> next repaint delivers held batches once in FIFO order
   t.assert_true(core::set_surface_visible(state, surf_h, true));
-  t.assert_eq(16, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(16, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 16_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(2, s.done_callbacks.len);
   t.assert_eq(cb1, s.done_callbacks[0]);
@@ -202,7 +202,7 @@ fn test_invisible_surface_destroy_and_reuse(t: goosetest::Test&) {
 
   wire::set_manual_clock(srv, 2_000_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb = harness::alloc_id(s);
@@ -238,14 +238,14 @@ fn test_invisible_surface_destroy_and_reuse(t: goosetest::Test&) {
   t.assert_eq(surf_h.slot, reused_h.slot);
   t.assert_ne(surf_h.gen, reused_h.gen);
 
-  t.assert_eq(16, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(16, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 16_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb, s.done_callbacks[0]);
   t.assert_eq(2016, s.done_timestamps[0]);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   harness::close_session(t, srv, rx, tx, state, s);
 }
 
@@ -257,7 +257,7 @@ fn test_committed_frame_batch_limit_enforced(t: goosetest::Test&) {
   var s = harness::Session {};
 
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
@@ -304,7 +304,7 @@ fn test_zero_clients_completions_and_shutdown(t: goosetest::Test&) {
 
   let surf_h, ok_surf = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
   t.assert_true(ok_surf);
-  let bh, ok_bh = core::latest_committed_batch(state, surf_h);
+  let bh, ok_bh = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_bh);
   let _, ok1 = runtime::schedule_frame_completion(rt, state, bh, 5_025_000_000);
   let _, ok2 = runtime::schedule_completion(rt, runtime::CompletionKind.RetireOnly, 5_040_000_000);
@@ -312,21 +312,21 @@ fn test_zero_clients_completions_and_shutdown(t: goosetest::Test&) {
   t.assert_true(ok2);
 
   // disconnect the only client while completions stay outstanding
-  core::teardown_client(srv, rx, tx, state, s.slot);
+  core::disconnect_client(srv, rx, tx, state, s.slot);
   t.assert_eq(0, srv.live_clients);
-  t.assert_eq(25, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(25, runtime::poll_timeout_ms(srv, state, rt));
 
   wire::advance_clock(srv, 25_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(1, rt.stats.completions_stale);
   t.assert_eq(0, state.live_frame_batches);
-  t.assert_eq(15, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(15, runtime::poll_timeout_ms(srv, state, rt));
 
   wire::advance_clock(srv, 15_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, rt.stats.completions_retired);
-  t.assert_eq(0, core::live_core_object_count(state));
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(0, core::object_count(state));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 
   // verify shutdown retires active detached batches and completions cleanly
   harness::open_session(t, srv, rx, tx, state, s);
@@ -338,7 +338,7 @@ fn test_zero_clients_completions_and_shutdown(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   let surf2_h, ok2s = core::resolve_object(srv, state, s.slot, surf2, core::ObjectKind.Surface);
   t.assert_true(ok2s);
-  let bh2, ok2b = core::latest_committed_batch(state, surf2_h);
+  let bh2, ok2b = core::latest_frame_batch(state, surf2_h);
   t.assert_true(ok2b);
   let _, ok3 = runtime::schedule_frame_completion(rt, state, bh2, 6_000_000_000);
   t.assert_true(ok3);
@@ -359,7 +359,7 @@ fn test_completions_preserve_commit_order(t: goosetest::Test&) {
 
   wire::set_manual_clock(srv, 10_000_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb_late = harness::alloc_id(s);
@@ -375,19 +375,19 @@ fn test_completions_preserve_commit_order(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   let surf_h, ok_s = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
   t.assert_true(ok_s);
-  let bh_late, ok_l = core::latest_committed_batch(state, surf_h);
+  let bh_late, ok_l = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_l);
 
   wl_req::req_surface_frame(s.req, surf, cb_first);
   wl_req::req_surface_commit(s.req, surf);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  let bh_first, ok_f = core::latest_committed_batch(state, surf_h);
+  let bh_first, ok_f = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_f);
 
   wl_req::req_surface_frame(s.req, surf, cb_second);
   wl_req::req_surface_commit(s.req, surf);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  let bh_second, ok_2 = core::latest_committed_batch(state, surf_h);
+  let bh_second, ok_2 = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_2);
 
   let _, s1 = runtime::schedule_frame_completion(rt, state, bh_late, 10_020_000_000);
@@ -398,12 +398,12 @@ fn test_completions_preserve_commit_order(t: goosetest::Test&) {
   t.assert_true(s3);
 
   wire::advance_clock(srv, 10_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, rt.stats.completions_retired);
   t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
-  t.assert_eq(10, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(10, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 10_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(3, s.done_callbacks.len);
   t.assert_eq(cb_late, s.done_callbacks[0]);
@@ -422,7 +422,7 @@ fn test_completion_queue_bound(t: goosetest::Test&) {
   var s = harness::Session {};
 
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb_extra = harness::alloc_id(s);
@@ -433,7 +433,7 @@ fn test_completion_queue_bound(t: goosetest::Test&) {
 
   let surf_h, ok_s = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
   t.assert_true(ok_s);
-  let bh_extra, ok_e = core::latest_committed_batch(state, surf_h);
+  let bh_extra, ok_e = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_e);
 
   for i in runtime::MAX_COMPLETIONS {
@@ -461,7 +461,7 @@ fn test_deliver_compacts_trailing_stale_entries(t: goosetest::Test&) {
   var s = harness::Session {};
 
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb_live = harness::alloc_id(s);
@@ -479,12 +479,12 @@ fn test_deliver_compacts_trailing_stale_entries(t: goosetest::Test&) {
   // detach and release the trailing batch so a stale entry sits after the last live batch
   let surf_h, ok_s = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
   t.assert_true(ok_s);
-  let tail_bh, ok_t = core::latest_committed_batch(state, surf_h);
+  let tail_bh, ok_t = core::latest_frame_batch(state, surf_h);
   t.assert_true(ok_t);
   t.assert_true(core::detach_frame_batch(state, tail_bh));
-  core::release_frame_batch_slot(state, tail_bh);
+  core::release_frame_batch(state, tail_bh);
 
-  t.assert_eq(1, core::deliver_visible_frame_batches(srv, tx, state, 1032));
+  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 1032));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb_live, s.done_callbacks[0]);

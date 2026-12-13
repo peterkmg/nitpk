@@ -14,7 +14,7 @@ struct XdgConfigure {
 // **Parameters**
 //
 // - `xdg_surface` — `xdg_surface` whose configure tracking fields are reset.
-fn reset_xdg_role_state(xdg_surface: XdgSurface&) {
+fn reset_role_state(xdg_surface: XdgSurface&) {
   xdg_surface.initial_commit_done = false;
   xdg_surface.configure_deferred = false;
   xdg_surface.pending_configures.clear();
@@ -103,7 +103,7 @@ fn finish_configure(
 // `true` if a previously deferred configure should now be emitted, `false` otherwise.
 fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, serial: u32) -> bool {
   // if xdg_surface handle is stale, return false
-  guard has_slot(state.xdg_surfaces, call.handle) else { return false; }
+  guard is_live(state.xdg_surfaces, call.handle) else { return false; }
 
   let xdg_surface .= state.xdg_surfaces[call.handle.slot];
   let pending .= xdg_surface.pending_configures;
@@ -154,7 +154,8 @@ fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 //
 // **Returns**
 //
-// `true` if an active toplevel or popup role was found and configured, `false` if roleless or stale.
+// `true` if a live role emitted or deferred its configure.
+// `false` for a roleless or stale surface.
 fn emit_role_configure(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
@@ -163,16 +164,16 @@ fn emit_role_configure(
   xdg_handle: Handle,
 ) -> bool {
   // if xdg_surface handle is stale, return false
-  guard has_slot(state.xdg_surfaces, xdg_handle) else { return false; }
+  guard is_live(state.xdg_surfaces, xdg_handle) else { return false; }
 
   let toplevel_handle = state.xdg_surfaces[xdg_handle.slot].toplevel;
-  if has_slot(state.toplevels, toplevel_handle) {
+  if is_live(state.toplevels, toplevel_handle) {
     emit_toplevel_configure(srv, tx, state, client_slot, xdg_handle, toplevel_handle);
     return true;
   }
 
   let popup_handle = state.xdg_surfaces[xdg_handle.slot].popup;
-  if has_slot(state.popups, popup_handle) {
+  if is_live(state.popups, popup_handle) {
     emit_popup_configure(srv, tx, state, client_slot, xdg_handle, popup_handle);
     return true;
   }

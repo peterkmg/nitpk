@@ -20,7 +20,7 @@ fn test_toplevel_configure_ack_destroy_lifecycle(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let top, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
   xdg_req::req_wm_base_pong(s.req, s.wm_base, 1);
@@ -44,7 +44,7 @@ fn test_roleless_commit_and_geometry_before_role(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   // roleless commit must not suppress initial configure once a toplevel role is attached
   var surf = harness::create_xdg_surface(s);
@@ -258,7 +258,7 @@ fn test_toplevel_states_and_deferred_configure(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let top, initial_serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
   xdg_req::req_surface_ack_configure(s.req, top.xdg_id, initial_serial);
@@ -368,7 +368,7 @@ fn test_popup_configure_and_overflow_clamp(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let parent = harness::create_toplevel(s);
 
@@ -433,7 +433,7 @@ fn test_popup_overflow_clamp(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   // extreme coordinates widen to i64 and clamp to i32 min/max without overflow
   let parent = harness::create_toplevel(s);

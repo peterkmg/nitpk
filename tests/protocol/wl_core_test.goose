@@ -22,7 +22,7 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::attach_client(srv, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   s.registry = harness::alloc_id(s);
   wl_req::req_display_get_registry(s.req, wire::DISPLAY_ID, s.registry);
@@ -54,7 +54,7 @@ fn test_registry_bind_rejects_unknown_global(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let bad_id = harness::alloc_id(s);
   wl_req::req_registry_bind(s.req, s.registry, 999, wl::COMPOSITOR_INTERFACE, 1, bad_id);
@@ -70,7 +70,7 @@ fn test_registry_bind_rejects_interface_mismatch(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let bad_id = harness::alloc_id(s);
   wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_COMPOSITOR, xdg::WM_BASE_INTERFACE, 1, bad_id);
@@ -156,7 +156,7 @@ fn test_surface_attach_validation(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
@@ -179,7 +179,7 @@ fn test_surface_regions_valid_and_invalid(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let reg = harness::alloc_id(s);
@@ -209,7 +209,7 @@ fn test_malformed_region_requests_preserve_shape(t: goosetest::Test&) {
   let opcodes = [wl::REGION_REQ_ADD, wl::REGION_REQ_SUBTRACT, wl::REGION_REQ_DESTROY];
   for opcode in opcodes {
     harness::open_session(t, srv, rx, tx, state, s);
-    defer core::teardown_client(srv, rx, tx, state, s.slot);
+    defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
     let region = harness::alloc_id(s);
     wl_req::req_compositor_create_region(s.req, s.compositor, region);
@@ -236,7 +236,7 @@ fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let cb = harness::alloc_id(s);
@@ -267,7 +267,7 @@ fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   t.assert_eq(1, state.live_frame_batches);
 
   harness::clear_events(s);
-  t.assert_eq(1, core::deliver_visible_frame_batches(srv, tx, state, 42));
+  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 42));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb, s.done_callbacks[0]);
@@ -302,7 +302,7 @@ fn test_frame_callback_overflow_rejected(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   wl_req::req_compositor_create_surface(s.req, s.compositor, surf);

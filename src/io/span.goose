@@ -13,18 +13,6 @@ struct Span {
   tail: i64 = 0,
 }
 
-// Resets a span descriptor's offsets and cursors to zero without freeing backing storage.
-//
-// **Parameters**
-//
-// - `s` — Span descriptor to clear.
-fn reset_span(s: Span&) {
-  s.off = 0;
-  s.cap = 0;
-  s.head = 0;
-  s.tail = 0;
-}
-
 // Returns a span's allocated slice (if any) back to `pool` and zeroes the span descriptor.
 //
 // **Parameters**
@@ -36,7 +24,7 @@ fn free_span(pool: slice_pool<u8>&, s: Span&) {
     pool.free_slice(pool.items[s.off..s.off + s.cap]);
   }
 
-  reset_span(s);
+  s = Span {};
 }
 
 // Computes the number of unread or unsent bytes currently buffered in a span.
@@ -48,7 +36,7 @@ fn free_span(pool: slice_pool<u8>&, s: Span&) {
 // **Returns**
 //
 // Byte count between `s.head` and `s.tail`.
-fn span_pending(s: Span&) -> i64 { s.tail - s.head }
+fn pending_bytes(s: Span&) -> i64 { s.tail - s.head }
 
 // Advances a span's head cursor by `n` bytes and resets `head`/`tail` to 0 once fully drained.
 //
@@ -78,7 +66,7 @@ fn consume_span(s: Span&, n: i64) {
 //
 // `true` if `s` now has `>= min_cap` bytes.
 // `false` if `min_cap` exceeds `max_cap`.
-fn grow_span(pool: slice_pool<u8>&, s: Span&, min_cap: i64, max_cap: i64) -> bool {
+fn reserve_span(pool: slice_pool<u8>&, s: Span&, min_cap: i64, max_cap: i64) -> bool {
   // if requested capacity exceeds the configured ceiling, fail without allocating
   guard min_cap <= max_cap else { return false; }
 
@@ -145,7 +133,7 @@ fn compact_span(pool: slice_pool<u8>&, s: Span&) {
 //
 // `true` if `bytes` were copied into `s`.
 // `false` if `limit` or `max_cap` would be exceeded.
-fn append_span_bytes(
+fn append_bytes(
   pool: slice_pool<u8>&,
   s: Span&,
   bytes: const u8[:],
@@ -153,7 +141,7 @@ fn append_span_bytes(
   max_cap: i64,
 ) -> bool {
   let ceiling = min(limit, max_cap);
-  let pending = span_pending(s);
+  let pending = pending_bytes(s);
   guard pending <= ceiling && bytes.len <= ceiling - pending else { return false; }
 
   // reclaim consumed bytes before growing or crossing into reserved capacity
@@ -162,7 +150,7 @@ fn append_span_bytes(
   }
 
   let needed = s.tail + bytes.len;
-  guard grow_span(pool, s, needed, max_cap) else { return false; }
+  guard reserve_span(pool, s, needed, max_cap) else { return false; }
 
   pool.items[s.off + s.tail..s.off + needed].move_from(bytes);
   s.tail = needed;

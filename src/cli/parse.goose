@@ -1,16 +1,15 @@
 // Command-line argument parsing for nitpk.
 namespace cli;
 
-import os;
-
 import src.log.log;
+import src.wire.socket_name;
 
 const USAGE = "usage: nitpk [--socket NAME] [--ready-fd FD] [--log-level LEVEL] [--log-stats]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
 
 // Parsed command-line configuration for compositor startup.
 struct Options {
-  socket_name: u8[..128] = [],
+  socket_name: u8[..wire::MAX_SOCKET_NAME] = [],
   ready_fd: i32 = -1,
   log_level: log::Level = log::Level.Info,
   has_log_level: bool = false,
@@ -38,44 +37,19 @@ fn parse_fd(text: const u8[:]) -> i32, bool {
   return val as i32, true;
 }
 
-// Validates that a relative Wayland socket name is non-empty, bounded, and path-safe.
+// Parses compositor command-line flags, defaulting the socket name to "wayland-nitpk".
 //
 // **Parameters**
 //
-// - `name` — Candidate Wayland socket filename to place inside XDG_RUNTIME_DIR.
-//
-// **Returns**
-//
-// `true` if length is 1..=128 and contains no '/' or NUL bytes.
-// `false` otherwise.
-fn is_valid_socket_name(name: const u8[:]) -> bool {
-  // if empty or exceeds 128-byte buffer limit, reject socket name
-  guard name.len > 0 && name.len <= 128 else { return false; }
-
-  for ch in name {
-    if ch == '/' || ch == 0 {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-// Parses process command-line flags into out, defaulting socket_name to "wayland-nitpk".
-// Recognizes --socket NAME, --ready-fd FD, and --log-stats; rejects unknown flags.
-//
-// **Parameters**
-//
-// - `out` — Options struct reset and populated with parsed CLI flags and defaults.
+// - `argv` — Byte strings including the program name. Accepts both process arguments and string literals.
+// - `out` — Options reset to defaults before parsing.
 //
 // **Returns**
 //
 // `true` if all arguments parsed cleanly.
 // `false` if usage should be printed.
-fn parse(out: Options&) -> bool {
-  let argv = args();
-
-  out.socket_name.clear();
+fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
+  out = Options {};
   out.socket_name.append("wayland-nitpk");
 
   var i: i64 = 1;
@@ -88,7 +62,7 @@ fn parse(out: Options&) -> bool {
       i += 1;
 
       // if socket name is empty, too long, or contains '/' or NUL, fail parsing
-      guard is_valid_socket_name(argv[i]) else { return false; }
+      guard wire::is_valid_socket_name(argv[i]) else { return false; }
 
       out.socket_name.clear();
       out.socket_name.append(argv[i]);

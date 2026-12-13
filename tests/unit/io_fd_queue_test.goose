@@ -20,7 +20,7 @@ fn is_pipe_eof(read_fd: i32) -> bool {
 
 fn test_fifo_order_and_empty_reset(t: goosetest::Test&) {
   var q = io::FdQueue {};
-  defer io::close_all_fds(q);
+  defer io::close_fd_queue(q);
 
   let _, ok_empty = io::pop_fd(q);
   t.assert_false(ok_empty);
@@ -51,7 +51,7 @@ fn test_fifo_order_and_empty_reset(t: goosetest::Test&) {
 
 fn test_lazy_compaction_and_overflow_closes_fd(t: goosetest::Test&) {
   var q = io::FdQueue {};
-  defer io::close_all_fds(q);
+  defer io::close_fd_queue(q);
 
   // push 20 then pop 10 so q.head == 10 and q.fds.len == 20 (non-empty, non-zero head)
   for _ in 20 {
@@ -86,8 +86,8 @@ fn test_lazy_compaction_and_overflow_closes_fd(t: goosetest::Test&) {
 fn test_transfer_fds_atomic_and_overflow_rollback(t: goosetest::Test&) {
   var dst = io::FdQueue {};
   var src = io::FdQueue {};
-  defer io::close_all_fds(dst);
-  defer io::close_all_fds(src);
+  defer io::close_fd_queue(dst);
+  defer io::close_fd_queue(src);
 
   // transferring an empty queue is a no-op success
   t.assert_true(io::transfer_fds(dst, src));

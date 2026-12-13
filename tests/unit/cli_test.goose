@@ -3,6 +3,7 @@ namespace cli_test;
 
 import goosetest;
 import src.cli.parse;
+import src.wire.socket_name;
 
 fn test_parse_fd_valid(t: goosetest::Test&) {
   let fd0, ok0 = cli::parse_fd("0");
@@ -35,18 +36,34 @@ fn test_parse_fd_rejects_invalid(t: goosetest::Test&) {
   t.assert_false(ok_alpha);
 }
 
+fn test_parse_socket_and_defaults(t: goosetest::Test&) {
+  var opts = cli::Options {};
+  t.assert_true(cli::parse(["nitpk", "--socket", "wayland-7", "--ready-fd", "3", "--log-stats"], opts));
+  t.assert_true(opts.socket_name == "wayland-7");
+  t.assert_eq(3, opts.ready_fd);
+  t.assert_true(opts.log_stats);
+
+  t.assert_true(cli::parse(["nitpk"], opts));
+  t.assert_true(opts.socket_name == "wayland-nitpk");
+  t.assert_eq(-1, opts.ready_fd);
+  t.assert_false(opts.log_stats);
+
+  t.assert_false(cli::parse(["nitpk", "--socket", "dir/wayland-0"], opts));
+  t.assert_false(cli::parse(["nitpk", "--socket"], opts));
+}
+
 fn test_socket_name_validation(t: goosetest::Test&) {
-  t.assert_true(cli::is_valid_socket_name("wayland-0"));
-  t.assert_true(cli::is_valid_socket_name("wayland-nitpk"));
+  t.assert_true(wire::is_valid_socket_name("wayland-0"));
+  t.assert_true(wire::is_valid_socket_name("wayland-nitpk"));
 
   var max_name: u8[128] = ['a'; 128];
-  t.assert_true(cli::is_valid_socket_name(max_name));
+  t.assert_true(wire::is_valid_socket_name(max_name));
 
   var too_long: u8[129] = ['a'; 129];
-  t.assert_false(cli::is_valid_socket_name(too_long));
-  t.assert_false(cli::is_valid_socket_name(""));
-  t.assert_false(cli::is_valid_socket_name("dir/wayland-0"));
+  t.assert_false(wire::is_valid_socket_name(too_long));
+  t.assert_false(wire::is_valid_socket_name(""));
+  t.assert_false(wire::is_valid_socket_name("dir/wayland-0"));
 
   var with_nul: u8[4] = ['w', 'l', 0, '0'];
-  t.assert_false(cli::is_valid_socket_name(with_nul));
+  t.assert_false(wire::is_valid_socket_name(with_nul));
 }

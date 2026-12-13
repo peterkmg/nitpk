@@ -71,14 +71,14 @@ fn test_format_line_and_kv_fields(t: goosetest::Test&) {
   var line = log::Line {};
   log::format_prefix(line.buf, 42, log::Level.Debug, "core");
   log::text(line, "commit");
-  log::kv_str(line, "sock", "wayland-0");
+  log::kv_str(line, "sock", "wl");
   log::kv_i64(line, "neg", -42);
   log::kv_i64(line, "min", -9223372036854775807 - 1);
   log::kv_u64(line, "id", 0);
-  log::kv_u64(line, "max", 12345);
+  log::kv_u64(line, "max", 0xFFFFFFFFFFFFFFFF);
   line.buf.push('\n');
   t.assert_true(
-    line.buf == "[0.042] DEBUG [core] commit sock=wayland-0 neg=-42 min=-9223372036854775808 id=0 max=12345\n",
+    line.buf == "[0.042] DEBUG [core] commit sock=wl neg=-42 min=-9223372036854775808 id=0 max=18446744073709551615\n",
   );
 }
 

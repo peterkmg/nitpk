@@ -93,8 +93,8 @@ fn test_quiet_reader_busy_peer_and_idle_sleep(t: goosetest::Test&) {
   defer {
     socket_peer::close_fd(quiet);
     socket_peer::close_fd(busy);
-    core::teardown_client(srv, rx, tx, state, quiet.slot);
-    core::teardown_client(srv, rx, tx, state, busy.slot);
+    core::disconnect_client(srv, rx, tx, state, quiet.slot);
+    core::disconnect_client(srv, rx, tx, state, busy.slot);
     runtime::retire_all_completions(state, rt);
     linux::close_fd(srv.epfd);
   }
@@ -113,7 +113,7 @@ fn test_quiet_reader_busy_peer_and_idle_sleep(t: goosetest::Test&) {
   let _ = socket_peer::drain(quiet);
   t.assert_eq(1, quiet.done_ids.len);
   t.assert_eq(sync1, quiet.done_ids[0]);
-  t.assert_eq(16, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(16, runtime::poll_timeout_ms(srv, state, rt));
   socket_peer::clear_events(quiet);
 
   // busy peer completes 20 syncs while quiet peer sends nothing else
@@ -136,7 +136,7 @@ fn test_quiet_reader_busy_peer_and_idle_sleep(t: goosetest::Test&) {
   t.assert_eq(cb1, quiet.done_ids[0]);
   t.assert_eq(cb2, quiet.done_ids[1]);
   t.assert_eq(10016, quiet.done_times[0]);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 }
 
 fn test_delayed_completion_after_source_closes(t: goosetest::Test&) {
@@ -158,8 +158,8 @@ fn test_delayed_completion_after_source_closes(t: goosetest::Test&) {
   defer {
     socket_peer::close_fd(src_peer);
     socket_peer::close_fd(dst_peer);
-    core::teardown_client(srv, rx, tx, state, src_peer.slot);
-    core::teardown_client(srv, rx, tx, state, dst_peer.slot);
+    core::disconnect_client(srv, rx, tx, state, src_peer.slot);
+    core::disconnect_client(srv, rx, tx, state, dst_peer.slot);
     runtime::retire_all_completions(state, rt);
     linux::close_fd(srv.epfd);
   }
@@ -184,8 +184,8 @@ fn test_delayed_completion_after_source_closes(t: goosetest::Test&) {
   let hb, ok_hb = core::resolve_object(srv, state, dst_peer.slot, surf_b, core::ObjectKind.Surface);
   t.assert_true(ok_ha);
   t.assert_true(ok_hb);
-  let bha, ok_bha = core::latest_committed_batch(state, ha);
-  let bhb, ok_bhb = core::latest_committed_batch(state, hb);
+  let bha, ok_bha = core::latest_frame_batch(state, ha);
+  let bhb, ok_bhb = core::latest_frame_batch(state, hb);
   t.assert_true(ok_bha);
   t.assert_true(ok_bhb);
   let _, s_a = runtime::schedule_frame_completion(rt, state, bha, 20_010_000_000);
@@ -194,7 +194,7 @@ fn test_delayed_completion_after_source_closes(t: goosetest::Test&) {
   t.assert_true(s_b);
 
   socket_peer::close_fd(src_peer);
-  core::teardown_client(srv, rx, tx, state, src_peer.slot);
+  core::disconnect_client(srv, rx, tx, state, src_peer.slot);
 
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(step_loop(srv, rx, tx, state, rt));
@@ -207,7 +207,7 @@ fn test_delayed_completion_after_source_closes(t: goosetest::Test&) {
   t.assert_true(socket_peer::drain(dst_peer) > 0);
   t.assert_eq(cb_b, dst_peer.done_ids[0]);
   t.assert_eq(20020, dst_peer.done_times[0]);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 }
 
 fn test_live_eagain_recovery(t: goosetest::Test&) {
@@ -231,8 +231,8 @@ fn test_live_eagain_recovery(t: goosetest::Test&) {
   defer {
     socket_peer::close_fd(slow);
     socket_peer::close_fd(healthy);
-    core::teardown_client(srv, rx, tx, state, slow.slot);
-    core::teardown_client(srv, rx, tx, state, healthy.slot);
+    core::disconnect_client(srv, rx, tx, state, slow.slot);
+    core::disconnect_client(srv, rx, tx, state, healthy.slot);
     runtime::retire_all_completions(state, rt);
     linux::close_fd(srv.epfd);
   }
@@ -299,8 +299,8 @@ fn test_live_stalled_reader_eviction(t: goosetest::Test&) {
   defer {
     socket_peer::close_fd(stalled);
     socket_peer::close_fd(healthy);
-    core::teardown_client(srv, rx, tx, state, stalled.slot);
-    core::teardown_client(srv, rx, tx, state, healthy.slot);
+    core::disconnect_client(srv, rx, tx, state, stalled.slot);
+    core::disconnect_client(srv, rx, tx, state, healthy.slot);
     runtime::retire_all_completions(state, rt);
     linux::close_fd(srv.epfd);
   }
@@ -324,11 +324,11 @@ fn test_live_stalled_reader_eviction(t: goosetest::Test&) {
   t.assert_eq(h_cb, healthy.done_ids[0]);
 
   wire::advance_clock(srv, wire::CLOSE_TIMEOUT_NS);
-  t.assert_eq(0, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(0, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_true(step_loop(srv, rx, tx, state, rt));
   t.assert_false(srv.clients[stalled.slot].active);
   t.assert_eq(1, srv.live_clients);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 }
 
 fn test_half_close_waits_for_paced_reply(t: goosetest::Test&) {
@@ -348,7 +348,7 @@ fn test_half_close_waits_for_paced_reply(t: goosetest::Test&) {
   var peer = socket_peer::Peer {};
   defer {
     socket_peer::close_fd(peer);
-    core::teardown_client(srv, rx, tx, state, peer.slot);
+    core::disconnect_client(srv, rx, tx, state, peer.slot);
     linux::close_fd(srv.epfd);
   }
   wire::set_manual_clock(srv, 4_294_967_295_000_000);
@@ -361,7 +361,7 @@ fn test_half_close_waits_for_paced_reply(t: goosetest::Test&) {
   t.assert_true(step_loop(srv, rx, tx, state, rt));
   t.assert_true(srv.clients[peer.slot].read_eof);
   t.assert_false(srv.clients[peer.slot].want_in);
-  t.assert_eq(2, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(2, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 2_000_000);
   t.assert_true(step_loop(srv, rx, tx, state, rt));
   t.assert_true(socket_peer::drain(peer) > 0);
@@ -370,7 +370,7 @@ fn test_half_close_waits_for_paced_reply(t: goosetest::Test&) {
   t.assert_eq(frame_id, peer.done_ids[1]);
   t.assert_eq(1, peer.done_times[1]);
   t.assert_eq(0, srv.live_clients);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 }
 
 fn test_full_hup_drains_multiple_turns(t: goosetest::Test&) {
@@ -387,7 +387,7 @@ fn test_full_hup_drains_multiple_turns(t: goosetest::Test&) {
   var peer = socket_peer::Peer {};
   defer {
     socket_peer::close_fd(peer);
-    core::teardown_client(srv, rx, tx, state, peer.slot);
+    core::disconnect_client(srv, rx, tx, state, peer.slot);
     linux::close_fd(srv.epfd);
   }
   t.assert_true(socket_peer::attach(srv, peer));
@@ -398,7 +398,7 @@ fn test_full_hup_drains_multiple_turns(t: goosetest::Test&) {
   t.assert_true(srv.clients[peer.slot].active);
   t.assert_true(srv.clients[peer.slot].peer_hup);
   t.assert_true(srv.buffered_mask != 0);
-  t.assert_eq(2 + (core::MAX_FRAMES_PER_DRAIN as u32), srv.clients[peer.slot].next_client_id);
+  t.assert_eq(2 + (core::MAX_REQUESTS_PER_DRAIN as u32), srv.clients[peer.slot].next_client_id);
   t.assert_eq(0, srv.flush_mask);
   t.assert_eq(0, wire::send_pending(srv.clients[peer.slot]));
   for _ in 8 {
@@ -425,7 +425,7 @@ fn test_deferred_flush_high_slot_and_reuse(t: goosetest::Test&) {
   var peer = socket_peer::Peer {};
   defer {
     socket_peer::close_fd(peer);
-    core::teardown_client(srv, rx, tx, state, peer.slot);
+    core::disconnect_client(srv, rx, tx, state, peer.slot);
     linux::close_fd(srv.epfd);
   }
   for _ in wire::MAX_CLIENTS - 1 { srv.clients.push(wire::Client {}); }
@@ -437,18 +437,18 @@ fn test_deferred_flush_high_slot_and_reuse(t: goosetest::Test&) {
   t.assert_true(wl::send_callback_done(srv.out_buf, 12, 42));
   wire::queue_events(srv, tx, peer.slot);
   t.assert_eq(0x8000000000000000, srv.flush_mask);
-  t.assert_eq(0, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(0, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_true(step_loop(srv, rx, tx, state, rt));
   t.assert_eq(12, socket_peer::drain(peer));
   t.assert_eq(42, peer.done_times[0]);
 
   wire::set_manual_clock(srv, 1_000_000);
-  wire::arm_client_close_deadline(srv, peer.slot);
-  t.assert_eq(2000, runtime::compute_timeout_ms(srv, state, rt));
+  wire::track_close_deadline(srv, peer.slot);
+  t.assert_eq(2000, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 1_000_000);
   wire::post_error(srv, tx, peer.slot, 1, 0, "test");
   t.assert_eq(2_001_000_000, srv.clients[peer.slot].close_deadline_ns);
-  t.assert_eq(0, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(0, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_true(step_loop(srv, rx, tx, state, rt));
   t.assert_true(socket_peer::drain(peer) > 0);
   t.assert_true(peer.has_error);
@@ -457,7 +457,7 @@ fn test_deferred_flush_high_slot_and_reuse(t: goosetest::Test&) {
   t.assert_true(socket_peer::attach(srv, peer));
   t.assert_eq(63, peer.slot);
   t.assert_eq(2, srv.clients[peer.slot].gen);
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_eq(0, srv.close_deadline_mask);
   t.assert_eq(0, srv.flush_mask);
 }

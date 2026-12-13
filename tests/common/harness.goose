@@ -178,7 +178,7 @@ fn attach_client(srv: wire::Server&, s: Session&) {
   if srv.free_clients.len > 0 {
     slot = srv.free_clients.pop() as i32;
     gen = wire::next_client_gen(srv.clients[slot].gen);
-    wire::reset_client_slot(srv.clients[slot], gen, -1);
+    wire::activate_client(srv.clients[slot], gen, -1);
   } else {
     slot = srv.clients.len as i32;
     srv.clients.push(wire::Client {
@@ -193,7 +193,7 @@ fn attach_client(srv: wire::Server&, s: Session&) {
   srv.clients[slot].owned_ids.push(wire::DISPLAY_ID);
   srv.clients[slot].live_objects = 1;
   srv.objects.insert(
-    wire::obj_key(slot, wire::DISPLAY_ID),
+    wire::object_key(slot, wire::DISPLAY_ID),
     wire::ObjectEntry {
       obj: wire::Object.Display,
       version: 1,
@@ -211,7 +211,7 @@ fn attach_client(srv: wire::Server&, s: Session&) {
   clear_events(s);
 }
 
-// Appends staged requests in `s.req` into `rx`, drains all complete frames through `core::drain_client_messages`,
+// Appends staged requests in `s.req` into `rx`, drains all complete frames through `core::drain_requests`,
 // and decodes every emitted event from `tx` into `s`.
 //
 // **Parameters**
@@ -233,7 +233,7 @@ fn flush(
   s: Session&,
 ) -> bool {
   if s.req.len > 0 {
-    let ok = io::append_span_bytes(rx, srv.clients[s.slot].recv, s.req, wire::RECV_BUF_CAP, wire::RECV_BUF_CAP);
+    let ok = io::append_bytes(rx, srv.clients[s.slot].recv, s.req, wire::RECV_BUF_CAP, wire::RECV_BUF_CAP);
     s.req.clear();
 
     // if receive buffer rejected staged request bytes, fail flush
@@ -241,7 +241,7 @@ fn flush(
   }
 
   loop {
-    let more = core::drain_client_messages(srv, rx, tx, state, s.slot);
+    let more = core::drain_requests(srv, rx, tx, state, s.slot);
     if !more {
       break;
     }
@@ -303,9 +303,9 @@ fn close_session<C>(
   state: core::State&,
   s: Session&,
 ) {
-  core::teardown_client(srv, rx, tx, state, s.slot);
-  t.assert_eq(0, core::live_core_object_count(state));
-  t.assert_eq(0, wire::live_wire_object_count(srv));
+  core::disconnect_client(srv, rx, tx, state, s.slot);
+  t.assert_eq(0, core::object_count(state));
+  t.assert_eq(0, wire::object_count(srv));
   t.assert_eq(0, srv.live_clients);
 }
 

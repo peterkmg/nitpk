@@ -11,7 +11,7 @@ namespace core;
 // - `call` — Request metadata for the owning `wl_compositor` (supplies `client_slot` and `version`).
 // - `new_id` — Newly allocated client object ID for `wl_surface`.
 fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let handle = peek_next_handle(state.surfaces, state.free_surfaces);
+  let handle = next_handle(state.surfaces, state.free_surfaces);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -48,10 +48,10 @@ fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 // - `call` — Request metadata targeting the `wl_surface` to destroy.
 fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if surface handle is stale, do nothing
-  guard has_slot(state.surfaces, call.handle);
+  guard is_live(state.surfaces, call.handle);
 
   // if an xdg_surface still references this surface, post defunct_role_object error
-  guard !is_valid(state.surfaces[call.handle.slot].xdg_surface) else {
+  guard !is_set(state.surfaces[call.handle.slot].xdg_surface) else {
     post_error(
       srv,
       tx,
@@ -77,9 +77,9 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // - `state` — Core state owning the surface pool.
 // - `call` — Request metadata targeting the `wl_surface`.
 // - `callback_id` — Newly allocated `wl_callback` object ID from the client.
-fn request_surface_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
+fn request_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
   // if surface handle is stale, do nothing
-  guard has_slot(state.surfaces, call.handle);
+  guard is_live(state.surfaces, call.handle);
 
   // if pending frame callback queue is full, post no_memory error
   guard state.surfaces[call.handle.slot].pending_frame_cbs.len < MAX_PENDING_FRAME_CBS else {
@@ -103,9 +103,9 @@ fn request_surface_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
 // - `state` — Core state owning the surface pool.
 // - `call` — Request metadata targeting the `wl_surface`.
 // - `buffer_id` — Client-supplied `wl_buffer` object ID (`0` detaches any buffer).
-fn attach_surface_buffer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, buffer_id: u32) {
+fn validate_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, buffer_id: u32) {
   // if surface handle is stale, do nothing
-  guard has_slot(state.surfaces, call.handle);
+  guard is_live(state.surfaces, call.handle);
 
   if buffer_id == 0 { return; }
 
@@ -122,8 +122,8 @@ fn attach_surface_buffer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&,
 // - `state` — Surface and region pools.
 // - `call` — Surface request identifying input or opacity by opcode.
 // - `region_id` — Region to snapshot, or zero to restore the default.
-fn set_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, region_id: u32) {
-  guard has_slot(state.surfaces, call.handle);
+fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, region_id: u32) {
+  guard is_live(state.surfaces, call.handle);
 
   var snapshot = RegionValue {};
   if region_id != 0 {
@@ -232,14 +232,14 @@ fn dispatch_surface(
       // if attach payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      attach_surface_buffer(srv, tx, state, call, req.buffer);
+      validate_attach(srv, tx, state, call, req.buffer);
     },
     wl::SURFACE_REQ_DAMAGE => {
       let req, ok = wl::decode_surface_damage(reader);
 
       // if damage payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
-      guard has_slot(state.surfaces, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.surfaces, call.handle) else { return DispatchResult.Ok; }
 
       let damage .= state.surfaces[call.handle.slot].pending.damage;
       let rect = make_rect(req.x, req.y, req.width, req.height);
@@ -254,7 +254,7 @@ fn dispatch_surface(
       // if frame payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      request_surface_frame(srv, tx, state, call, req.callback);
+      request_frame(srv, tx, state, call, req.callback);
     },
     wl::SURFACE_REQ_SET_OPAQUE_REGION => {
       let req, ok = wl::decode_surface_set_opaque_region(reader);
@@ -262,7 +262,7 @@ fn dispatch_surface(
       // if set_opaque_region payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      set_surface_region(srv, tx, state, call, req.region);
+      stage_surface_region(srv, tx, state, call, req.region);
     },
     wl::SURFACE_REQ_SET_INPUT_REGION => {
       let req, ok = wl::decode_surface_set_input_region(reader);
@@ -270,7 +270,7 @@ fn dispatch_surface(
       // if set_input_region payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      set_surface_region(srv, tx, state, call, req.region);
+      stage_surface_region(srv, tx, state, call, req.region);
     },
     _ => { return DispatchResult.BadOpcode; },
   }

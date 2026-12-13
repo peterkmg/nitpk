@@ -46,7 +46,7 @@ fn drain_client_input(
 
   // service the previous read first so a burst cannot grow the receive pool on every revisit
   if (srv.buffered_mask & wire::slot_bit(slot)) != 0 {
-    if core::drain_client_messages(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
+    if core::drain_requests(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
     if srv.clients[slot].closing { return InputDrain.Drained; }
   }
 
@@ -54,16 +54,16 @@ fn drain_client_input(
   guard readable && !srv.clients[slot].read_eof else { return InputDrain.Drained; }
 
   for _ in MAX_READ_ROUNDS {
-    match wire::read_client_chunk(rx, srv.clients[slot]) {
+    match wire::read_chunk(rx, srv.clients[slot]) {
       Err,
       BufferFull => {
         // a full span with no dispatchable frame cannot make further progress
-        core::teardown_client(srv, rx, tx, state, slot);
+        core::disconnect_client(srv, rx, tx, state, slot);
         return InputDrain.Disconnected;
       },
       Eof => {
         srv.clients[slot].read_eof = true;
-        wire::arm_client_close_deadline(srv, slot);
+        wire::track_close_deadline(srv, slot);
         break;
       },
       WouldBlock => {
@@ -71,7 +71,7 @@ fn drain_client_input(
         break;
       },
       Read => {
-        if core::drain_client_messages(srv, rx, tx, state, slot) {
+        if core::drain_requests(srv, rx, tx, state, slot) {
           return InputDrain.Buffered;
         }
         if srv.clients[slot].closing { break; }
@@ -100,37 +100,37 @@ fn finish_client_turn(
   ev: ClientEvent,
 ) {
   let slot = ev.slot;
-  wire::clear_needs_flush(srv, slot);
+  wire::clear_flush_request(srv, slot);
 
   let buffered = (srv.buffered_mask & wire::slot_bit(slot)) != 0;
   let eof = srv.clients[slot].read_eof && !buffered;
 
   // a full hangup still permits draining pre-HUP input, including on buffered revisits
   if srv.clients[slot].peer_hup {
-    if srv.clients[slot].closing || eof { core::teardown_client(srv, rx, tx, state, slot); }
+    if srv.clients[slot].closing || eof { core::disconnect_client(srv, rx, tx, state, slot); }
     return;
   }
 
   // a half-closed peer can still read paced replies until its original close deadline
   let closing = srv.clients[slot].closing
-    || (eof && !core::has_client_frame_work(state, core::make_handle(slot, ev.gen)));
+    || (eof && !core::has_client_batches(state, core::make_handle(slot, ev.gen)));
   let pending = wire::send_pending(srv.clients[slot]);
 
   if closing && pending == 0 {
-    core::teardown_client(srv, rx, tx, state, slot);
+    core::disconnect_client(srv, rx, tx, state, slot);
     return;
   }
 
   // after EAGAIN only a writable notification should retry sendmsg; skip sendmsg when queue is empty
   let retry_send = !srv.clients[slot].want_out || (ev.flags & linux::EPOLLOUT) != 0;
   let ok = if retry_send && pending > 0 {
-    wire::flush_client_io(srv.epfd, tx, slot, srv.clients[slot])
+    wire::flush_client(srv.epfd, tx, slot, srv.clients[slot])
   } else {
     wire::update_epoll_interest(srv.epfd, slot, srv.clients[slot])
   };
 
   if !ok || (closing && wire::send_pending(srv.clients[slot]) == 0) {
-    core::teardown_client(srv, rx, tx, state, slot);
+    core::disconnect_client(srv, rx, tx, state, slot);
   }
 }
 
@@ -157,14 +157,14 @@ fn handle_client_event(
 
   let hup = (ev.flags & linux::EPOLLHUP) != 0;
   if !hup && (ev.flags & linux::EPOLLERR) != 0 {
-    core::teardown_client(srv, rx, tx, state, ev.slot);
+    core::disconnect_client(srv, rx, tx, state, ev.slot);
     return;
   }
 
   let bit = wire::slot_bit(ev.slot);
   if hup && !srv.clients[ev.slot].peer_hup {
     srv.clients[ev.slot].peer_hup = true;
-    wire::arm_client_close_deadline(srv, ev.slot);
+    wire::track_close_deadline(srv, ev.slot);
   }
 
   if !srv.clients[ev.slot].closing {
@@ -282,7 +282,7 @@ fn expire_closing_clients(
     mask = mask & (mask - 1);
 
     if now >= srv.clients[slot].close_deadline_ns {
-      core::teardown_client(srv, rx, tx, state, slot as i32);
+      core::disconnect_client(srv, rx, tx, state, slot as i32);
       expired = true;
     }
   }

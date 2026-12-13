@@ -11,7 +11,7 @@ namespace core;
 // - `call` — Request metadata for the owning `xdg_wm_base` (supplies `client_slot` and `version`).
 // - `new_id` — Newly allocated client object ID for `xdg_positioner`.
 fn create_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let handle = peek_next_handle(state.positioners, state.free_positioners);
+  let handle = next_handle(state.positioners, state.free_positioners);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -47,9 +47,9 @@ fn create_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cal
 // - `call` — Request metadata targeting the `xdg_positioner` to destroy.
 fn destroy_positioner(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if positioner handle is stale, do nothing
-  guard has_slot(state.positioners, call.handle);
+  guard is_live(state.positioners, call.handle);
 
-  release_handle_slot(state.positioners, state.free_positioners, state.live_positioners, call.handle);
+  release_slot(state.positioners, state.free_positioners, state.live_positioners, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
@@ -76,7 +76,7 @@ fn is_positioner_complete(positioner: XdgPositioner&) -> bool {
 // **Returns**
 //
 // Clamped `(x, y)` popup top-left coordinates relative to the parent window geometry.
-fn compute_popup_position(positioner: XdgPositioner&) -> i32, i32 {
+fn popup_position(positioner: XdgPositioner&) -> i32, i32 {
   let left: i64 = positioner.anchor_rect.x;
   let top: i64 = positioner.anchor_rect.y;
   let anchor_width: i64 = positioner.anchor_rect.width;
@@ -145,7 +145,7 @@ fn compute_popup_position(positioner: XdgPositioner&) -> i32, i32 {
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
-fn apply_positioner_geometry(
+fn dispatch_positioner_geometry(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
@@ -160,7 +160,7 @@ fn apply_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
@@ -180,7 +180,7 @@ fn apply_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if anchor rect width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
@@ -199,7 +199,7 @@ fn apply_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       let positioner .= state.positioners[call.handle.slot];
       positioner.offset_x = req.x;
@@ -245,7 +245,7 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if anchor enum is out of range, post invalid_input error
       guard req.anchor <= xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT else {
@@ -262,7 +262,7 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       // if gravity enum is out of range, post invalid_input error
       guard req.gravity <= xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT else {
@@ -279,11 +279,11 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard has_slot(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
 
       state.positioners[call.handle.slot].constraint_adjustment = req.constraint_adjustment;
     },
-    _ => { return apply_positioner_geometry(srv, tx, state, call, reader); },
+    _ => { return dispatch_positioner_geometry(srv, tx, state, call, reader); },
   }
 
   return DispatchResult.Ok;

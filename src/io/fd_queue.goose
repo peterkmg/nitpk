@@ -114,7 +114,7 @@ fn transfer_fds(dst: FdQueue&, src: FdQueue&) -> bool {
 
   // if combined fd count exceeds dst capacity, close all src fds and return false
   guard fd_count(dst) + needed <= FD_QUEUE_CAP else {
-    close_all_fds(src);
+    close_fd_queue(src);
     return false;
   }
 
@@ -139,12 +139,8 @@ fn transfer_fds(dst: FdQueue&, src: FdQueue&) -> bool {
 // **Parameters**
 //
 // - `q` — File descriptor queue to drain and close.
-fn close_all_fds(q: FdQueue&) {
-  var i = q.head;
-  while i < q.fds.len {
-    linux::close_fd(q.fds[i]);
-    i += 1;
-  }
+fn close_fd_queue(q: FdQueue&) {
+  close_fds(q.fds[q.head..]);
 
   q.fds.clear();
   q.head = 0;
@@ -155,6 +151,6 @@ fn close_all_fds(q: FdQueue&) {
 // **Parameters**
 //
 // - `fds` — Slice of open file descriptors to close.
-fn close_fd_slice(fds: const i32[:]) {
+fn close_fds(fds: const i32[:]) {
   for fd in fds { linux::close_fd(fd); }
 }

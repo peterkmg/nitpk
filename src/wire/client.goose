@@ -13,7 +13,7 @@ const ALLOW_CLIENT_FDS: bool = false;
 const CLIENT_TAG_OFFSET: u64 = 1024;
 const READ_CHUNK_CAP: i64 = 4096;
 
-// Outcome of one nonblocking `read_client_chunk` call.
+// Outcome of one nonblocking `read_chunk` call.
 enum ReadStatus {
   Read,
   WouldBlock,
@@ -51,7 +51,7 @@ struct Client {
 // - `c` — Recycled client slot to reinitialize.
 // - `gen` — Non-zero generation counter assigned to this new connection lifecycle.
 // - `fd` — Accepted nonblocking client socket descriptor.
-fn reset_client_slot(c: Client&, gen: u32, fd: i32) {
+fn activate_client(c: Client&, gen: u32, fd: i32) {
   // mutating fields in place avoids compiling a full-struct zero-init and memcpy of owned_ids
   c.active = true;
   c.closing = false;
@@ -64,8 +64,8 @@ fn reset_client_slot(c: Client&, gen: u32, fd: i32) {
   c.close_deadline_ns = 0;
   c.next_client_id = 2;
   c.live_objects = 0;
-  io::reset_span(c.recv);
-  io::reset_span(c.send);
+  c.recv = io::Span {};
+  c.send = io::Span {};
   c.recv_fds.fds.clear();
   c.recv_fds.head = 0;
   c.send_fds.fds.clear();
@@ -79,7 +79,7 @@ fn reset_client_slot(c: Client&, gen: u32, fd: i32) {
 // **Parameters**
 //
 // - `c` — Client slot being retired back to the server free-list.
-fn deactivate_client_slot(c: Client&) {
+fn deactivate_client(c: Client&) {
   c.owned_ids.clear();
   c.active = false;
   c.closing = false;
@@ -140,7 +140,7 @@ fn free_client_buffers(rx: slice_pool<u8>&, tx: slice_pool<u8>&, c: Client&) {
 // **Returns**
 //
 // 64-bit epoll tag disjoint from reserved server tags (`TAG_SIGNAL`, `TAG_LISTEN`).
-fn client_tag(slot: i32, gen: u32) -> u64 {
+fn make_client_tag(slot: i32, gen: u32) -> u64 {
   // upper 32 bits hold generation (!= 0); lower 32 bits offset slot past reserved server tags
   ((gen as u64) << 32) | ((slot as u64) + CLIENT_TAG_OFFSET)
 }
@@ -168,7 +168,7 @@ fn is_client_tag(tag: u64) -> bool {
 // **Returns**
 //
 // Zero-based client slot index.
-fn slot_of_tag(tag: u64) -> i32 {
+fn tag_slot(tag: u64) -> i32 {
   ((tag & 0xFFFFFFFF) - CLIENT_TAG_OFFSET) as i32
 }
 
@@ -181,7 +181,7 @@ fn slot_of_tag(tag: u64) -> i32 {
 // **Returns**
 //
 // Non-zero generation counter from the upper 32 bits of `tag`.
-fn gen_of_tag(tag: u64) -> u32 {
+fn tag_gen(tag: u64) -> u32 {
   (tag >> 32) as u32
 }
 
@@ -212,7 +212,7 @@ fn recv_view(rx: slice_pool<u8>&, c: Client&) -> const u8[:] {
 // **Returns**
 //
 // Buffered unread byte count.
-fn recv_pending(c: Client&) -> i64 { io::span_pending(c.recv) }
+fn recv_pending(c: Client&) -> i64 { io::pending_bytes(c.recv) }
 
 // Returns the number of unsent bytes currently queued in a client's transmit span.
 //
@@ -223,7 +223,7 @@ fn recv_pending(c: Client&) -> i64 { io::span_pending(c.recv) }
 // **Returns**
 //
 // Queued unsent byte count.
-fn send_pending(c: Client&) -> i64 { io::span_pending(c.send) }
+fn send_pending(c: Client&) -> i64 { io::pending_bytes(c.send) }
 
 // Advances a client's receive cursor past `n` consumed bytes after dispatching a frame.
 //
@@ -251,7 +251,7 @@ fn queue_bytes(tx: slice_pool<u8>&, c: Client&, bytes: const u8[:]) -> bool {
   const assert SEND_BUF_CAP >= SEND_LIMIT + ERROR_RESERVE, "send buffer must include fatal error reserve";
 
   // if slow client overflows SEND_LIMIT, mark closing and fail
-  guard io::append_span_bytes(tx, c.send, bytes, SEND_LIMIT, SEND_BUF_CAP) else {
+  guard io::append_bytes(tx, c.send, bytes, SEND_LIMIT, SEND_BUF_CAP) else {
     c.closing = true;
     return false;
   }
@@ -272,7 +272,7 @@ fn queue_bytes(tx: slice_pool<u8>&, c: Client&, bytes: const u8[:]) -> bool {
 // `true` if appended cleanly on a frame boundary.
 // `false` if `SEND_BUF_CAP` was exceeded.
 fn queue_error_bytes(tx: slice_pool<u8>&, c: Client&, bytes: const u8[:]) -> bool {
-  io::append_span_bytes(tx, c.send, bytes, SEND_BUF_CAP, SEND_BUF_CAP)
+  io::append_bytes(tx, c.send, bytes, SEND_BUF_CAP, SEND_BUF_CAP)
 }
 
 // Updates epoll `EPOLLIN`/`EPOLLOUT` interest for `c` only when its desired readiness mask changes.
@@ -304,7 +304,7 @@ fn update_epoll_interest(epfd: i32, slot: i32, c: Client&) -> bool {
   }
 
   // if epoll_ctl fails to update client interest mask, report fatal error
-  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_MOD, c.fd, ev, client_tag(slot, c.gen)) else {
+  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_MOD, c.fd, ev, make_client_tag(slot, c.gen)) else {
     return false;
   }
 
@@ -326,7 +326,7 @@ fn update_epoll_interest(epfd: i32, slot: i32, c: Client&) -> bool {
 //
 // `true` if the epoll flags are up to date after flushing or hitting `EAGAIN`.
 // `false` on a fatal socket or epoll error.
-fn flush_client_io(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> bool {
+fn flush_client(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> bool {
   while send_pending(c) > 0 {
     let out_bytes = tx.items[c.send.off + c.send.head..c.send.off + c.send.tail];
     let fds = c.send_fds.fds[c.send_fds.head..c.send_fds.fds.len];
@@ -341,7 +341,7 @@ fn flush_client_io(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> boo
     guard n > 0 else { return false; }
 
     if fds.len > 0 {
-      io::close_all_fds(c.send_fds);
+      io::close_fd_queue(c.send_fds);
     }
 
     io::consume_span(c.send, n);
@@ -362,7 +362,7 @@ fn flush_client_io(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> boo
 //
 // `ReadStatus` indicating whether bytes arrived, the socket would block, the buffer is full,
 // the peer reached EOF, or a fatal or policy error occurred.
-fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
+fn read_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   const assert RECV_BUF_CAP >= MAX_MSG_BYTES, "client receive buffer must fit a maximum Wayland frame";
 
   if c.recv.cap - c.recv.tail < READ_CHUNK_CAP {
@@ -370,14 +370,10 @@ fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   }
 
   if c.recv.cap - c.recv.tail < READ_CHUNK_CAP && c.recv.cap < RECV_BUF_CAP {
-    let target = if c.recv.tail + READ_CHUNK_CAP > RECV_BUF_CAP {
-      RECV_BUF_CAP
-    } else {
-      c.recv.tail + READ_CHUNK_CAP
-    };
+    let target = min(c.recv.tail + READ_CHUNK_CAP, RECV_BUF_CAP);
 
     // if receive span cannot grow to target capacity, return Err
-    guard io::grow_span(rx, c.recv, target, RECV_BUF_CAP) else { return ReadStatus.Err; }
+    guard io::reserve_span(rx, c.recv, target, RECV_BUF_CAP) else { return ReadStatus.Err; }
   }
 
   let space = c.recv.cap - c.recv.tail;
@@ -385,7 +381,7 @@ fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   // if receive span has no remaining room, return BufferFull
   guard space > 0 else { return ReadStatus.BufferFull; }
 
-  let want = if space < READ_CHUNK_CAP { space } else { READ_CHUNK_CAP };
+  let want = min(space, READ_CHUNK_CAP);
   var fds: i32[32] = [-1; 32];
   var nfds: i32 = 0;
   let dst = rx.items[c.recv.off + c.recv.tail..c.recv.off + c.recv.tail + want];
@@ -397,19 +393,19 @@ fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   }
 
   if n == 0 {
-    io::close_fd_slice(fds[..nfds]);
+    io::close_fds(fds[..nfds]);
     return ReadStatus.Eof;
   }
 
   // if recv_msg failed fatally or truncated SCM_RIGHTS, close received fds and return Err
   guard n > 0 else {
-    io::close_fd_slice(fds[..nfds]);
+    io::close_fds(fds[..nfds]);
     return ReadStatus.Err;
   }
 
   // if unexpected SCM_RIGHTS fds arrive while disabled, close them and return Err
   guard ALLOW_CLIENT_FDS || nfds <= 0 else {
-    io::close_fd_slice(fds[..nfds]);
+    io::close_fds(fds[..nfds]);
     return ReadStatus.Err;
   }
 
@@ -417,7 +413,7 @@ fn read_client_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   for i in nfds as i64 {
     // if client fd queue overflows, close remaining received fds and return Err
     guard io::push_fd(c.recv_fds, fds[i]) else {
-      io::close_fd_slice(fds[i + 1..nfds]);
+      io::close_fds(fds[i + 1..nfds]);
       return ReadStatus.Err;
     }
   }

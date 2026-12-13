@@ -132,7 +132,7 @@ fn is_valid_utf8_no_nul(s: const u8[:]) -> bool {
 // `PeekResult.Incomplete` if more bytes are needed.
 // `PeekResult.Malformed` if header invariants fail.
 // `PeekResult.Complete` with the decoded header if the full frame is buffered.
-fn peek_header(data: const u8[:]) -> PeekResult {
+fn peek_msg(data: const u8[:]) -> PeekResult {
   // if fewer than 8 header bytes are buffered, wait for more data
   guard data.len >= HEADER_BYTES else { return PeekResult.Incomplete; }
 

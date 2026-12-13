@@ -32,7 +32,7 @@ root struct Device {
 //
 // `true` on VK_SUCCESS.
 // `false` after reporting the failing operation and VkResult.
-fn succeeded(operation: const u8[:], result: i32) -> bool {
+fn check_result(operation: const u8[:], result: i32) -> bool {
   if result == vk::SUCCESS { return true; }
 
   if log::enabled(log::Level.Error) {
@@ -61,7 +61,7 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
     var count: u32 = 0;
 
     // if the driver reports no devices, avoid passing an empty array to the ABI
-    guard succeeded("vkEnumeratePhysicalDevices", vk::physical_device_count(instance, count)) else { return false; }
+    guard check_result("vkEnumeratePhysicalDevices", vk::physical_device_count(instance, count)) else { return false; }
     guard count > 0 else {
       log::error("render", "no Vulkan devices available");
       return false;
@@ -71,7 +71,7 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
     let result = vk::physical_devices(instance, count, devices[0]);
     if result == vk::INCOMPLETE { continue; }
 
-    guard succeeded("vkEnumeratePhysicalDevices", result) else { return false; }
+    guard check_result("vkEnumeratePhysicalDevices", result) else { return false; }
 
     devices.resize(count as i64, 0);
     return true;
@@ -90,7 +90,7 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
 // **Returns**
 //
 // Index of the first graphics family, or -1 if unavailable.
-fn graphics_family(physical: vk::PhysicalDevice) -> i64 {
+fn find_graphics_family(physical: vk::PhysicalDevice) -> i64 {
   var count: u32 = 0;
   vk::queue_family_count(physical, count);
 
@@ -101,7 +101,7 @@ fn graphics_family(physical: vk::PhysicalDevice) -> i64 {
   flags.resize(count as i64, 0);
 
   let result = vk::queue_family_flags(physical, count, flags[0]);
-  guard succeeded("vkGetPhysicalDeviceQueueFamilyProperties", result) else { return -1; }
+  guard check_result("vkGetPhysicalDeviceQueueFamilyProperties", result) else { return -1; }
 
   for i in count as i64 {
     if (flags[i] & vk::QUEUE_GRAPHICS) != 0 { return i; }
@@ -121,7 +121,7 @@ fn graphics_family(physical: vk::PhysicalDevice) -> i64 {
 // **Returns**
 //
 // First compatible memory type index, or -1 if none qualifies.
-fn memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
+fn find_memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
   for i in device.memory_count as i64 {
     if ((bits >> i) & 1) != 0 && (device.memory_flags[i] & required) == required {
       return i;
@@ -147,13 +147,13 @@ fn open_device(device: Device&) -> bool {
   guard device.instance == 0 else { return false; }
 
   var version: u32 = 0;
-  guard succeeded("vkEnumerateInstanceVersion", vk::instance_version(version)) else { return false; }
+  guard check_result("vkEnumerateInstanceVersion", vk::instance_version(version)) else { return false; }
   guard vk::supports_1_3(version) else {
     log::error("render", "Vulkan 1.3 loader required");
     return false;
   }
 
-  guard succeeded("vkCreateInstance", vk::create_instance(vk::API_1_3, device.instance)) else { return false; }
+  guard check_result("vkCreateInstance", vk::create_instance(vk::API_1_3, device.instance)) else { return false; }
 
   defer if device.handle == 0 {
     close_device(device);
@@ -180,11 +180,11 @@ fn open_device(device: Device&) -> bool {
     let limits = vk::image_limits(physical, TARGET_FORMAT, TARGET_USAGE, width, height);
     guard limits == vk::SUCCESS else { continue; }
 
-    let family = graphics_family(physical);
+    let family = find_graphics_family(physical);
     guard family >= 0 else { continue; }
 
     let result = vk::create_device(physical, family as u32, rendering, sync, device.handle);
-    guard succeeded("vkCreateDevice", result) else { return false; }
+    guard check_result("vkCreateDevice", result) else { return false; }
 
     device.max_width = min(width, props.framebuffer_width);
     device.max_height = min(height, props.framebuffer_height);

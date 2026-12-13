@@ -248,7 +248,7 @@ fn drain_outbound(srv: wire::Server&, tx: slice_pool<u8>&, s: Session&) -> bool 
   let c .= srv.clients[s.slot];
   while wire::send_pending(c) > 0 {
     let view = tx.items[c.send.off + c.send.head..c.send.off + c.send.tail];
-    match wire::peek_header(view) {
+    match wire::peek_msg(view) {
       Complete frame => {
         let msg_len = frame.header.size as i64;
         let ok = decode_event(s, frame.header, view[wire::HEADER_BYTES..msg_len]);

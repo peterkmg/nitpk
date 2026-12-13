@@ -12,7 +12,7 @@ import .xdg.surface;
 import .xdg.toplevel;
 import .xdg.wm;
 
-const MAX_FRAMES_PER_DRAIN: i64 = 64;
+const MAX_REQUESTS_PER_DRAIN: i64 = 64;
 
 // Decodes and executes `wl_display` requests (`sync` and `get_registry`).
 //
@@ -160,7 +160,7 @@ fn dispatch_registry(
 // - `client_slot` — Requesting client slot index.
 // - `hdr` — Decoded 8-byte Wayland message header.
 // - `payload` — Zero-copy request argument bytes following `hdr`.
-fn dispatch_message(
+fn dispatch_request(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
@@ -223,12 +223,12 @@ fn dispatch_message(
 
   match result {
     Ok => {},
-    BadArgs => bad_args(srv, tx, call),
-    BadOpcode => bad_opcode(srv, tx, call),
+    BadArgs => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "malformed request payload"),
+    BadOpcode => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface"),
   }
 }
 
-// Processes up to `MAX_FRAMES_PER_DRAIN` buffered complete frames for a client for multi-client fairness.
+// Dispatches up to `MAX_REQUESTS_PER_DRAIN` complete requests per client turn.
 // Borrows request payloads zero-copy directly from `rx` while handlers stage replies into `tx`.
 //
 // **Parameters**
@@ -242,7 +242,7 @@ fn dispatch_message(
 // **Returns**
 //
 // `true` if a complete or malformed frame remains after hitting the drain cap.
-fn drain_client_messages(
+fn drain_requests(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -250,13 +250,13 @@ fn drain_client_messages(
   client_slot: i32,
 ) -> bool {
   var processed: i64 = 0;
-  while processed < MAX_FRAMES_PER_DRAIN {
+  while processed < MAX_REQUESTS_PER_DRAIN {
     if srv.clients[client_slot].closing {
       return false;
     }
 
     let view = wire::recv_view(rx, srv.clients[client_slot]);
-    match wire::peek_header(view) {
+    match wire::peek_msg(view) {
       Incomplete => {
         return false;
       },
@@ -276,7 +276,7 @@ fn drain_client_messages(
         let msg_len = message.header.size as i64;
 
         // borrow payload zero-copy from rx while dispatch mutates tx, state, and srv
-        dispatch_message(srv, tx, state, client_slot, message.header, view[wire::HEADER_BYTES..msg_len]);
+        dispatch_request(srv, tx, state, client_slot, message.header, view[wire::HEADER_BYTES..msg_len]);
         wire::consume_recv(srv.clients[client_slot], msg_len);
         processed += 1;
       },
@@ -285,7 +285,7 @@ fn drain_client_messages(
 
   if srv.clients[client_slot].closing { return false; }
 
-  return match wire::peek_header(wire::recv_view(rx, srv.clients[client_slot])) {
+  return match wire::peek_msg(wire::recv_view(rx, srv.clients[client_slot])) {
     Incomplete => false,
     _ => true,
   };
@@ -301,7 +301,7 @@ fn drain_client_messages(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity pools.
 // - `client_slot` — Disconnecting client slot index.
-fn teardown_client(
+fn disconnect_client(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -321,35 +321,35 @@ fn teardown_client(
     match entry.obj {
       Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
       Region region => release_region(state, make_handle(region.slot, region.gen)),
-      XdgWmBase wm_base => release_handle_slot(
+      XdgWmBase wm_base => release_slot(
         state.wm_bases,
         state.free_wm_bases,
         state.live_wm_bases,
-        Handle { slot: wm_base.slot, gen: wm_base.gen },
+        make_handle(wm_base.slot, wm_base.gen),
       ),
-      XdgPositioner positioner => release_handle_slot(
+      XdgPositioner positioner => release_slot(
         state.positioners,
         state.free_positioners,
         state.live_positioners,
-        Handle { slot: positioner.slot, gen: positioner.gen },
+        make_handle(positioner.slot, positioner.gen),
       ),
-      XdgSurface xdg_surface => release_handle_slot(
+      XdgSurface xdg_surface => release_slot(
         state.xdg_surfaces,
         state.free_xdg_surfaces,
         state.live_xdg_surfaces,
-        Handle { slot: xdg_surface.slot, gen: xdg_surface.gen },
+        make_handle(xdg_surface.slot, xdg_surface.gen),
       ),
-      XdgToplevel toplevel => release_handle_slot(
+      XdgToplevel toplevel => release_slot(
         state.toplevels,
         state.free_toplevels,
         state.live_toplevels,
-        Handle { slot: toplevel.slot, gen: toplevel.gen },
+        make_handle(toplevel.slot, toplevel.gen),
       ),
-      XdgPopup popup => release_handle_slot(
+      XdgPopup popup => release_slot(
         state.popups,
         state.free_popups,
         state.live_popups,
-        Handle { slot: popup.slot, gen: popup.gen },
+        make_handle(popup.slot, popup.gen),
       ),
       Display,
       Registry,
@@ -358,5 +358,5 @@ fn teardown_client(
     }
   }
 
-  wire::disconnect_wire_client(srv, rx, tx, client_slot);
+  wire::close_client(srv, rx, tx, client_slot);
 }

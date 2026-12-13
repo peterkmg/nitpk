@@ -11,7 +11,7 @@ namespace core;
 // - `call` — Request metadata for the owning `wl_compositor` (supplies `client_slot` and `version`).
 // - `new_id` — Newly allocated client object ID for `wl_region`.
 fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let handle = peek_next_handle(state.regions, state.free_regions);
+  let handle = next_handle(state.regions, state.free_regions);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -49,10 +49,10 @@ fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 // `true` if the resource was released.
 // `false` for a stale handle.
 fn release_region(state: State&, handle: Handle) -> bool {
-  guard has_slot(state.regions, handle) else { return false; }
+  guard is_live(state.regions, handle) else { return false; }
 
   clear_region(state.regions[handle.slot].value);
-  release_handle_slot(state.regions, state.free_regions, state.live_regions, handle);
+  release_slot(state.regions, state.free_regions, state.live_regions, handle);
 
   return true;
 }
@@ -107,7 +107,7 @@ fn dispatch_region(
     _ => { return DispatchResult.BadOpcode; },
   };
 
-  guard has_slot(state.regions, call.handle) else { return DispatchResult.Ok; }
+  guard is_live(state.regions, call.handle) else { return DispatchResult.Ok; }
 
   let value .= state.regions[call.handle.slot].value;
   if !apply_region_rect(value, op, rect) {

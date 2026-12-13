@@ -57,7 +57,7 @@ struct ObjectEntry {
 // **Returns**
 //
 // 64-bit lookup key with `client_slot` in the upper 32 bits and `obj_id` in the lower 32 bits.
-fn obj_key(client_slot: i32, obj_id: u32) -> u64 {
+fn object_key(client_slot: i32, obj_id: u32) -> u64 {
   ((client_slot as u64) << 32) | obj_id
 }
 
@@ -96,7 +96,7 @@ fn bind_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32,
     return false;
   }
 
-  let key = obj_key(client_slot, obj_id);
+  let key = object_key(client_slot, obj_id);
 
   // if object id is already live for this client, post invalid_object error and fail
   guard !srv.objects.contains(key) else {
@@ -134,7 +134,7 @@ fn bind_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32,
 //
 // Matching `ObjectEntry` if live for this client, or none.
 fn lookup_object(srv: Server&, client_slot: i32, obj_id: u32) -> ObjectEntry? {
-  srv.objects.get(obj_key(client_slot, obj_id))
+  srv.objects.get(object_key(client_slot, obj_id))
 }
 
 // Removes a client's wire object entry in `O(1)` via `owned_ids` swap-remove and optionally
@@ -148,7 +148,7 @@ fn lookup_object(srv: Server&, client_slot: i32, obj_id: u32) -> ObjectEntry? {
 // - `obj_id` — Wayland object ID to destroy.
 // - `notify_client` — When `true`, emits `wl_display.delete_id` for client-allocated IDs.
 fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32, notify_client: bool) {
-  let key = obj_key(client_slot, obj_id);
+  let key = object_key(client_slot, obj_id);
 
   let owned_idx: i32 = {
     let entry = srv.objects.get(key);
@@ -167,7 +167,7 @@ fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u
       if owned_idx < c.owned_ids.len {
         c.owned_ids[owned_idx] = last_id;
 
-        let swapped = srv.objects.get(obj_key(client_slot, last_id));
+        let swapped = srv.objects.get(object_key(client_slot, last_id));
         if swapped {
           swapped.owned_idx = owned_idx;
         }
@@ -218,4 +218,4 @@ fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, regist
 // **Returns**
 //
 // Live wire object count in `srv.objects`.
-fn live_wire_object_count(srv: Server&) -> i64 { srv.objects.count }
+fn object_count(srv: Server&) -> i64 { srv.objects.count }

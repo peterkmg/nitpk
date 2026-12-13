@@ -7,6 +7,7 @@ import slice_pool;
 import .client;
 import .codec;
 import .objects;
+import .socket_name;
 import src.io.fd_queue;
 import src.io.span;
 import src.proto.wayland;
@@ -43,27 +44,6 @@ root struct Server {
   objects: dictionary<u64, ObjectEntry> = dictionary<u64, ObjectEntry> {},
   out_buf: u8[>..] = [],
   out_fds: io::FdQueue = io::FdQueue {},
-}
-
-// Validates that a relative Wayland socket name is bounded and free of path separators or NUL bytes.
-//
-// **Parameters**
-//
-// - `name` — Candidate Wayland socket filename under `XDG_RUNTIME_DIR`.
-//
-// **Returns**
-//
-// `true` if length is `1..=128` and contains no `'/'` or NUL bytes.
-// `false` otherwise.
-fn is_valid_socket_name(name: const u8[:]) -> bool {
-  // if socket name is empty or exceeds 128 bytes, reject
-  guard name.len > 0 && name.len <= 128 else { return false; }
-
-  for ch in name {
-    if ch == '/' || ch == 0 { return false; }
-  }
-
-  return true;
 }
 
 // Opens the Wayland listening socket, lock file, signalfd, and epoll instance.
@@ -208,7 +188,7 @@ fn next_client_gen(g: u32) -> u32 {
 //
 // `AcceptStatus.Drained` when `accept4` reports `EAGAIN` or `EINTR`.
 // `AcceptStatus.Err` on a fatal `accept4` failure.
-fn accept_pending(srv: Server&) -> AcceptStatus {
+fn accept_clients(srv: Server&) -> AcceptStatus {
   loop {
     let fd = linux::unix_accept(srv.listen_fd);
 
@@ -229,7 +209,7 @@ fn accept_pending(srv: Server&) -> AcceptStatus {
     if srv.free_clients.len > 0 {
       slot = srv.free_clients.pop() as i32;
       gen = next_client_gen(srv.clients[slot].gen);
-      reset_client_slot(srv.clients[slot], gen, fd);
+      activate_client(srv.clients[slot], gen, fd);
     } else {
       slot = srv.clients.len as i32;
       srv.clients.push(Client {
@@ -241,9 +221,9 @@ fn accept_pending(srv: Server&) -> AcceptStatus {
     }
 
     // if epoll_ctl rejects the accepted fd, close socket, recycle slot, and keep draining
-    guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, client_tag(slot, gen)) else {
+    guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, make_client_tag(slot, gen)) else {
       linux::close_fd(fd);
-      deactivate_client_slot(srv.clients[slot]);
+      deactivate_client(srv.clients[slot]);
       srv.free_clients.push(slot);
       continue;
     }
@@ -252,7 +232,7 @@ fn accept_pending(srv: Server&) -> AcceptStatus {
     srv.live_clients += 1;
     srv.clients[slot].owned_ids.push(DISPLAY_ID);
     srv.clients[slot].live_objects = 1;
-    srv.objects.insert(obj_key(slot, DISPLAY_ID), ObjectEntry {
+    srv.objects.insert(object_key(slot, DISPLAY_ID), ObjectEntry {
       obj: Object.Display,
       version: 1,
       owned_idx: 0
@@ -281,7 +261,7 @@ fn slot_bit(slot: i32) -> u64 {
 //
 // - `srv` — Server owning the deferred-flush bitmask.
 // - `client_slot` — Client slot index to mark.
-fn mark_needs_flush(srv: Server&, client_slot: i32) {
+fn request_flush(srv: Server&, client_slot: i32) {
   guard client_slot >= 0 && client_slot < srv.clients.len;
   if srv.epfd >= 0 && srv.clients[client_slot].fd >= 0 && !srv.clients[client_slot].peer_hup {
     srv.flush_mask = srv.flush_mask | slot_bit(client_slot);
@@ -294,7 +274,7 @@ fn mark_needs_flush(srv: Server&, client_slot: i32) {
 //
 // - `srv` — Server owning the deferred-flush bitmask.
 // - `client_slot` — Client slot index to clear.
-fn clear_needs_flush(srv: Server&, client_slot: i32) {
+fn clear_flush_request(srv: Server&, client_slot: i32) {
   srv.flush_mask = srv.flush_mask & ~slot_bit(client_slot);
 }
 
@@ -305,7 +285,7 @@ fn clear_needs_flush(srv: Server&, client_slot: i32) {
 //
 // - `srv` — Server owning client slots, clock control, and the close-deadline bitmask.
 // - `client_slot` — Client slot index entering close or EOF drain.
-fn arm_client_close_deadline(srv: Server&, client_slot: i32) {
+fn track_close_deadline(srv: Server&, client_slot: i32) {
   if srv.clients[client_slot].close_deadline_ns == 0 {
     arm_close_deadline(srv.clients[client_slot], now_ns(srv));
   }
@@ -330,16 +310,16 @@ fn queue_events(srv: Server&, tx: slice_pool<u8>&, client_slot: i32) {
     let fits = io::fd_count(srv.clients[client_slot].send_fds) + io::fd_count(srv.out_fds) <= io::FD_QUEUE_CAP;
     if srv.out_buf.len == 0 || !fits || !queue_bytes(tx, srv.clients[client_slot], srv.out_buf) {
       srv.clients[client_slot].closing = true;
-      arm_client_close_deadline(srv, client_slot);
+      track_close_deadline(srv, client_slot);
     } else if io::fd_count(srv.out_fds) > 0 {
       io::transfer_fds(srv.clients[client_slot].send_fds, srv.out_fds);
     }
 
-    mark_needs_flush(srv, client_slot);
+    request_flush(srv, client_slot);
   }
 
   srv.out_buf.clear();
-  io::close_all_fds(srv.out_fds);
+  io::close_fd_queue(srv.out_fds);
 }
 
 // Emits a fatal `wl_display.error` event, marks the client closing, and starts a bounded flush drain.
@@ -358,7 +338,7 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
   guard !srv.clients[client_slot].closing;
 
   srv.out_buf.clear();
-  io::close_all_fds(srv.out_fds);
+  io::close_fd_queue(srv.out_fds);
   wl::send_display_error(srv.out_buf, DISPLAY_ID, target_id, code, msg);
 
   let queued = queue_error_bytes(tx, srv.clients[client_slot], srv.out_buf);
@@ -370,13 +350,13 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
     let client .= srv.clients[client_slot];
     client.send.head = 0;
     client.send.tail = 0;
-    io::close_all_fds(client.send_fds);
+    io::close_fd_queue(client.send_fds);
     client.close_deadline_ns = 1;
   }
 
   // the runtime owns writes, epoll interest changes and teardown after the final flush
-  arm_client_close_deadline(srv, client_slot);
-  mark_needs_flush(srv, client_slot);
+  track_close_deadline(srv, client_slot);
+  request_flush(srv, client_slot);
 }
 
 // Removes all remaining wire objects for a client in `O(client objects)`, closes its socket and
@@ -388,7 +368,7 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
 // - `rx` — Shared receive byte pool (trimmed when the last client disconnects).
 // - `tx` — Shared transmit byte pool (trimmed when the last client disconnects).
 // - `client_slot` — Client slot index to disconnect.
-fn disconnect_wire_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, client_slot: i32) {
+fn close_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, client_slot: i32) {
   // if client_slot is out of range, ignore disconnect
   guard client_slot >= 0 && client_slot < srv.clients.len;
 
@@ -397,7 +377,7 @@ fn disconnect_wire_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&
 
   for i in srv.clients[client_slot].owned_ids.len {
     let id = srv.clients[client_slot].owned_ids[i];
-    srv.objects.remove(obj_key(client_slot, id));
+    srv.objects.remove(object_key(client_slot, id));
   }
 
   let client .= srv.clients[client_slot];
@@ -408,15 +388,15 @@ fn disconnect_wire_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&
     linux::close_fd(fd);
   }
 
-  io::close_all_fds(client.recv_fds);
-  io::close_all_fds(client.send_fds);
+  io::close_fd_queue(client.recv_fds);
+  io::close_fd_queue(client.send_fds);
 
   free_client_buffers(rx, tx, client);
-  deactivate_client_slot(client);
+  deactivate_client(client);
 
   srv.free_clients.push(client_slot);
   srv.live_clients -= 1;
-  clear_needs_flush(srv, client_slot);
+  clear_flush_request(srv, client_slot);
   srv.buffered_mask = srv.buffered_mask & ~slot_bit(client_slot);
   srv.close_deadline_mask = srv.close_deadline_mask & ~slot_bit(client_slot);
 
@@ -437,7 +417,7 @@ fn close_server(srv: Server&) {
   linux::close_fd(srv.epfd);
   linux::close_fd(srv.sig_fd);
   linux::unix_cleanup(srv.listen_fd, srv.lock_fd, srv.socket_path, srv.lock_path, srv.owns_socket, srv.owns_lock);
-  io::close_all_fds(srv.out_fds);
+  io::close_fd_queue(srv.out_fds);
   srv.out_buf.clear();
   srv.epfd = -1;
   srv.listen_fd = -1;

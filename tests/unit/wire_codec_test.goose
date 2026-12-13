@@ -9,10 +9,10 @@ import src.wire.client;
 import src.wire.codec;
 import src.wire.server;
 
-fn test_peek_header_states(t: goosetest::Test&) {
+fn test_peek_msg_states(t: goosetest::Test&) {
   // fewer than 8 bytes -> Incomplete
   var short_buf: u8[4] = [0; 4];
-  t.assert_true(match wire::peek_header(short_buf) {
+  t.assert_true(match wire::peek_msg(short_buf) {
     Incomplete => true,
     _ => false
   });
@@ -21,7 +21,7 @@ fn test_peek_header_states(t: goosetest::Test&) {
   var small: u8[>..] = [];
   binary::write_u32le(small, 1);
   binary::write_u32le(small, (4 << 16) | 0);
-  t.assert_true(match wire::peek_header(small) {
+  t.assert_true(match wire::peek_msg(small) {
     Malformed => true,
     _ => false
   });
@@ -30,7 +30,7 @@ fn test_peek_header_states(t: goosetest::Test&) {
   var unaligned: u8[>..] = [];
   binary::write_u32le(unaligned, 1);
   binary::write_u32le(unaligned, (10 << 16) | 1);
-  t.assert_true(match wire::peek_header(unaligned) {
+  t.assert_true(match wire::peek_msg(unaligned) {
     Malformed => true,
     _ => false
   });
@@ -39,14 +39,14 @@ fn test_peek_header_states(t: goosetest::Test&) {
   var partial: u8[>..] = [];
   binary::write_u32le(partial, 7);
   binary::write_u32le(partial, (12 << 16) | 2);
-  t.assert_true(match wire::peek_header(partial) {
+  t.assert_true(match wire::peek_msg(partial) {
     Incomplete => true,
     _ => false
   });
 
   // complete 12-byte frame -> Complete with decoded fields
   binary::write_u32le(partial, 0x12345678);
-  match wire::peek_header(partial) {
+  match wire::peek_msg(partial) {
     Complete c => {
       t.assert_eq(7, c.header.object_id);
       t.assert_eq(12, c.header.size);
@@ -170,10 +170,10 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_false(wire::is_client_tag(wire::TAG_SIGNAL));
   t.assert_false(wire::is_client_tag(wire::TAG_LISTEN));
 
-  let tag = wire::client_tag(17, 5);
+  let tag = wire::make_client_tag(17, 5);
   t.assert_true(wire::is_client_tag(tag));
-  t.assert_eq(17, wire::slot_of_tag(tag));
-  t.assert_eq(5, wire::gen_of_tag(tag));
+  t.assert_eq(17, wire::tag_slot(tag));
+  t.assert_eq(5, wire::tag_gen(tag));
 
   // queue_bytes stops at SEND_LIMIT while leaving ERROR_RESERVE intact for queue_error_bytes
   var tx = slice_pool<u8> {};
@@ -204,8 +204,4 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   wire::arm_close_deadline(c, 9_000_000);
   t.assert_eq(first_deadline, c.close_deadline_ns);
 
-  // server socket-name validation mirrors CLI rules
-  t.assert_true(wire::is_valid_socket_name("wayland-nitpk"));
-  t.assert_false(wire::is_valid_socket_name(""));
-  t.assert_false(wire::is_valid_socket_name("bad/name"));
 }

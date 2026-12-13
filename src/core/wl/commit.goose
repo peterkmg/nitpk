@@ -30,14 +30,14 @@ fn release_surface(
   client_slot: i32,
   notify_client: bool,
 ) {
-  guard has_slot(state.surfaces, handle);
-  retire_surface_batches(srv, tx, state, handle, client_slot, notify_client);
+  guard is_live(state.surfaces, handle);
+  retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
 
   let surface .= state.surfaces[handle.slot];
   clear_surface_regions(surface.pending);
   clear_surface_regions(surface.current);
 
-  release_handle_slot(state.surfaces, state.free_surfaces, state.live_surfaces, handle);
+  release_slot(state.surfaces, state.free_surfaces, state.live_surfaces, handle);
 }
 
 // Transfers changed regions and the current commit's damage without allocating.
@@ -70,11 +70,11 @@ fn apply_surface_regions(surface: Surface&) {
 // - `state` — Owner of surfaces and role objects.
 // - `call` — Commit request targeting the surface.
 fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  guard has_slot(state.surfaces, call.handle);
+  guard is_live(state.surfaces, call.handle);
 
   let slot = call.handle.slot;
   let xdg_handle = state.surfaces[slot].xdg_surface;
-  let has_xdg_surface = has_slot(state.xdg_surfaces, xdg_handle);
+  let has_xdg_surface = is_live(state.xdg_surfaces, xdg_handle);
 
   var toplevel_handle = Handle {};
 
@@ -83,7 +83,7 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   }
 
   // check the final pair together so clients can change both bounds in either order
-  let has_toplevel = has_slot(state.toplevels, toplevel_handle);
+  let has_toplevel = is_live(state.toplevels, toplevel_handle);
   if has_toplevel {
     let toplevel .= state.toplevels[toplevel_handle.slot];
     let limits = toplevel.pending_limits;
@@ -103,10 +103,7 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     }
   }
 
-  if state.surfaces[slot].pending_frame_cbs.len > 0 {
-    let _, ok = commit_frame_callbacks(srv, tx, state, call);
-    guard ok;
-  }
+  guard commit_frame_callbacks(srv, tx, state, call);
 
   // nothing below can fail before the complete revision is published
   if has_toplevel {

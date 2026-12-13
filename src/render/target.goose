@@ -38,7 +38,7 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
   guard width <= device.max_width && height <= device.max_height else { return false; }
 
   let created = vk::create_color_image(device.handle, TARGET_FORMAT, TARGET_USAGE, width, height, target.image);
-  guard succeeded("vkCreateImage", created) else { return false; }
+  guard check_result("vkCreateImage", created) else { return false; }
 
   // the view is created last, so a missing view means initialization failed
   defer if target.view == 0 {
@@ -49,20 +49,20 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
   var bits: u32 = 0;
   vk::image_requirements(device.handle, target.image, size, bits);
 
-  let index = memory_type(device, bits, vk::MEMORY_DEVICE_LOCAL);
+  let index = find_memory_type(device, bits, vk::MEMORY_DEVICE_LOCAL);
   guard index >= 0 else {
     log::error("render", "no compatible device-local memory for color attachment");
     return false;
   }
 
   let allocated = vk::allocate_memory(device.handle, size, index as u32, target.memory);
-  guard succeeded("vkAllocateMemory", allocated) else { return false; }
+  guard check_result("vkAllocateMemory", allocated) else { return false; }
 
   let bound = vk::bind_image_memory(device.handle, target.image, target.memory);
-  guard succeeded("vkBindImageMemory", bound) else { return false; }
+  guard check_result("vkBindImageMemory", bound) else { return false; }
 
   let viewed = vk::create_color_view(device.handle, target.image, TARGET_FORMAT, target.view);
-  guard succeeded("vkCreateImageView", viewed) else { return false; }
+  guard check_result("vkCreateImageView", viewed) else { return false; }
 
   target.width = width;
   target.height = height;

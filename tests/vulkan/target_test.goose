@@ -90,7 +90,7 @@ fn draw_and_read(
   var size: u64 = 0;
   var bits: u32 = 0;
   vk::buffer_requirements(handle, buffer, size, bits);
-  let index = render::memory_type(device, bits, vk::MEMORY_HOST_VISIBLE);
+  let index = render::find_memory_type(device, bits, vk::MEMORY_HOST_VISIBLE);
   t.assert_true(index >= 0);
   t.assert_eq(vk::SUCCESS, vk::allocate_memory(handle, size, index as u32, memory));
   t.assert_eq(vk::SUCCESS, vk::bind_buffer_memory(handle, buffer, memory));

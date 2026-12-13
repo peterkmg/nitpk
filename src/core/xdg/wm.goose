@@ -12,7 +12,7 @@ namespace core;
 // - `new_id` — Newly allocated client object ID for `xdg_wm_base`.
 // - `version` — Negotiated `xdg_wm_base` interface version.
 fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client_slot: i32, new_id: u32, version: u32) {
-  let handle = peek_next_handle(state.wm_bases, state.free_wm_bases);
+  let handle = next_handle(state.wm_bases, state.free_wm_bases);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -48,7 +48,7 @@ fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client
 // - `call` — Request metadata targeting the `xdg_wm_base` to destroy.
 fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if wm_base handle is stale, do nothing
-  guard has_slot(state.wm_bases, call.handle);
+  guard is_live(state.wm_bases, call.handle);
 
   // if any xdg_surface created from this wm_base is still alive, post defunct_surfaces error
   guard state.wm_bases[call.handle.slot].live_surfaces == 0 else {
@@ -62,7 +62,7 @@ fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     return;
   }
 
-  release_handle_slot(state.wm_bases, state.free_wm_bases, state.live_wm_bases, call.handle);
+  release_slot(state.wm_bases, state.free_wm_bases, state.live_wm_bases, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
@@ -78,13 +78,13 @@ fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 //
 // Owning `xdg_wm_base` object ID if active, otherwise `fallback_id`.
 fn wm_error_target(state: State&, xdg_handle: Handle, fallback_id: u32) -> u32 {
-  if !has_slot(state.xdg_surfaces, xdg_handle) {
+  if !is_live(state.xdg_surfaces, xdg_handle) {
     return fallback_id;
   }
 
   let wm_handle = state.xdg_surfaces[xdg_handle.slot].wm_base;
 
-  return if has_slot(state.wm_bases, wm_handle) {
+  return if is_live(state.wm_bases, wm_handle) {
     state.wm_bases[wm_handle.slot].object_id
   } else {
     fallback_id

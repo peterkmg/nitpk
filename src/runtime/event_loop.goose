@@ -5,9 +5,8 @@ import .client_io;
 import .scheduler;
 import src.log.log;
 
-// Runs one deterministic time-based turn without calling `epoll_wait`: runs due repaints and
-// completions, flushes newly queued sockets, expires elapsed close deadlines, and updates the
-// next repaint deadline once.
+// Runs due repaints and completions, flushes sockets and expires close deadlines without polling.
+// Uses the server clock in both the event loop and manual-clock tests.
 //
 // **Parameters**
 //
@@ -20,7 +19,7 @@ import src.log.log;
 // **Returns**
 //
 // `true` if any repaint, completion, deferred flush, or close expiration ran.
-fn tick_manual(
+fn tick(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -28,7 +27,7 @@ fn tick_manual(
   rt: Loop&,
 ) -> bool {
   if state.live_frame_batches == 0 && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
-    sync_repaint_schedule(state, rt, false, 0);
+    update_repaint_deadline(state, rt, false, 0);
     return flush_pending_clients(srv, rx, tx, state, rt);
   }
 
@@ -37,7 +36,7 @@ fn tick_manual(
   let flushed = flush_pending_clients(srv, rx, tx, state, rt);
   let expired = expire_closing_clients(srv, rx, tx, state, now);
 
-  sync_repaint_schedule(state, rt, core::has_eligible_frame_work(srv, state), now);
+  update_repaint_deadline(state, rt, core::has_repaint_batches(srv, state), now);
 
   return ran_work || flushed || expired;
 }
@@ -66,7 +65,7 @@ fn step(
   rt: Loop&,
   events: linux::PollEvent[:],
 ) -> bool {
-  let timeout = compute_timeout_ms(srv, state, rt);
+  let timeout = poll_timeout_ms(srv, state, rt);
   let n = linux::epoll_wait(srv.epfd, events, timeout);
 
   rt.stats.epoll_waits += 1;
@@ -87,18 +86,18 @@ fn step(
         if linux::signalfd_drain(srv.sig_fd) { srv.running = false; }
       },
       wire::TAG_LISTEN => {
-        match wire::accept_pending(srv) {
+        match wire::accept_clients(srv) {
           Drained => {},
           Err => log::error("runtime", "accept4 failed"),
         }
       },
       _ => {
         if wire::is_client_tag(ev.tag) {
-          let slot = wire::slot_of_tag(ev.tag);
+          let slot = wire::tag_slot(ev.tag);
           serviced = serviced | wire::slot_bit(slot);
           handle_client_event(srv, rx, tx, state, ClientEvent {
             slot: slot,
-            gen: wire::gen_of_tag(ev.tag),
+            gen: wire::tag_gen(ev.tag),
             flags: ev.events,
           });
         }
@@ -112,7 +111,7 @@ fn step(
   }
 
   if srv.running {
-    let did_work = tick_manual(srv, rx, tx, state, rt);
+    let did_work = tick(srv, rx, tx, state, rt);
     if n == 0 && !had_buffered && !did_work {
       rt.stats.idle_wakeups += 1;
     }

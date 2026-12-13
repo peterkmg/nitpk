@@ -64,7 +64,7 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   let epfd = linux::epoll_create();
   t.assert_true(epfd >= 0);
   defer linux::close_fd(epfd);
-  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, socks[0], linux::EPOLLIN, wire::client_tag(0, 1)));
+  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, socks[0], linux::EPOLLIN, wire::make_client_tag(0, 1)));
 
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
@@ -77,14 +77,14 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   defer wire::free_client_buffers(rx, tx, c);
 
   // empty nonblocking socket returns WouldBlock
-  t.assert_true(match wire::read_client_chunk(rx, c) {
+  t.assert_true(match wire::read_chunk(rx, c) {
     WouldBlock => true,
     _ => false
   });
 
-  // peer write arrives via read_client_chunk directly into rx span
+  // peer write arrives via read_chunk directly into rx span
   t.assert_true(linux::socket_write(socks[1], "hello-wire"));
-  t.assert_true(match wire::read_client_chunk(rx, c) {
+  t.assert_true(match wire::read_chunk(rx, c) {
     Read => true,
     _ => false
   });
@@ -92,9 +92,9 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   wire::consume_recv(c, 10);
   t.assert_eq(0, wire::recv_pending(c));
 
-  // queue_bytes + flush_client_io delivers bytes to peer
+  // queue_bytes + flush_client delivers bytes to peer
   t.assert_true(wire::queue_bytes(tx, c, "reply-wire"));
-  t.assert_true(wire::flush_client_io(epfd, tx, 0, c));
+  t.assert_true(wire::flush_client(epfd, tx, 0, c));
   t.assert_eq(0, wire::send_pending(c));
   var got: u8[10] = [0; 10];
   t.assert_eq(10, linux::socket_read(socks[1], got));
@@ -106,7 +106,7 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   defer linux::close_fd(pipe[0]);
   t.assert_eq(1, linux::send_msg(socks[1], "x", [pipe[1]]));
   linux::close_fd(pipe[1]);
-  t.assert_true(match wire::read_client_chunk(rx, c) {
+  t.assert_true(match wire::read_chunk(rx, c) {
     Err => true,
     _ => false
   });
@@ -115,7 +115,7 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
 
   // peer closing write side reports Eof
   t.assert_true(linux::shut_write(socks[1]));
-  t.assert_true(match wire::read_client_chunk(rx, c) {
+  t.assert_true(match wire::read_chunk(rx, c) {
     Eof => true,
     _ => false
   });

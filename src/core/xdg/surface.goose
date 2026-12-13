@@ -1,7 +1,7 @@
 // Lifecycle, configure tracking, role validation, and dispatch for xdg_surface.
 namespace core;
 
-// Reports whether `xdg_surface` currently has a live toplevel or popup role attached.
+// Reports whether `xdg_surface` has a toplevel or popup handle set.
 //
 // **Parameters**
 //
@@ -9,9 +9,10 @@ namespace core;
 //
 // **Returns**
 //
-// `true` if `xdg_surface.toplevel` or `xdg_surface.popup` is a valid handle, `false` if roleless.
+// `true` if `xdg_surface.toplevel` or `xdg_surface.popup` is set.
+// `false` if roleless.
 fn has_xdg_role(xdg_surface: XdgSurface&) -> bool {
-  is_valid(xdg_surface.toplevel) || is_valid(xdg_surface.popup)
+  is_set(xdg_surface.toplevel) || is_set(xdg_surface.popup)
 }
 
 // Validates that `call.handle` is a live roleless `xdg_surface` whose `wl_surface` permits `desired`.
@@ -28,7 +29,7 @@ fn has_xdg_role(xdg_surface: XdgSurface&) -> bool {
 // **Returns**
 //
 // Underlying `wl_surface` handle and `true` if role construction may proceed, or `(Handle {}, false)` on error.
-fn check_xdg_role_slot(
+fn validate_new_role(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
@@ -36,7 +37,7 @@ fn check_xdg_role_slot(
   desired: SurfaceRole,
 ) -> Handle, bool {
   // if xdg_surface handle is stale, abort without posting an error
-  guard has_slot(state.xdg_surfaces, call.handle) else { return Handle {}, false; }
+  guard is_live(state.xdg_surfaces, call.handle) else { return Handle {}, false; }
 
   let xdg_surface .= state.xdg_surfaces[call.handle.slot];
 
@@ -47,7 +48,7 @@ fn check_xdg_role_slot(
   }
 
   let surface_handle = xdg_surface.surface;
-  if has_slot(state.surfaces, surface_handle) {
+  if is_live(state.surfaces, surface_handle) {
     let existing = state.surfaces[surface_handle.slot].role;
 
     // if wl_surface was previously assigned a different permanent role, post wm_base.role error
@@ -86,7 +87,7 @@ fn create_xdg_surface(
   req: xdg::WmBaseGetXdgSurface,
 ) {
   // if wm_base handle is stale, do nothing
-  guard has_slot(state.wm_bases, call.handle);
+  guard is_live(state.wm_bases, call.handle);
 
   let surface_handle, surf_ok = resolve_object(srv, state, call.client_slot, req.surface, ObjectKind.Surface);
 
@@ -97,12 +98,12 @@ fn create_xdg_surface(
   }
 
   // if wl_surface already owns an xdg_surface, post wm_base.role error
-  guard !is_valid(state.surfaces[surface_handle.slot].xdg_surface) else {
+  guard !is_set(state.surfaces[surface_handle.slot].xdg_surface) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "wl_surface already has an xdg_surface");
     return;
   }
 
-  let handle = peek_next_handle(state.xdg_surfaces, state.free_xdg_surfaces);
+  let handle = next_handle(state.xdg_surfaces, state.free_xdg_surfaces);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -130,7 +131,7 @@ fn create_xdg_surface(
   xdg_surface.surface = surface_handle;
   xdg_surface.toplevel = Handle {};
   xdg_surface.popup = Handle {};
-  reset_xdg_role_state(xdg_surface);
+  reset_role_state(xdg_surface);
   state.live_xdg_surfaces += 1;
 
   state.surfaces[surface_handle.slot].xdg_surface = handle;
@@ -148,7 +149,7 @@ fn create_xdg_surface(
 // - `call` — Request metadata targeting the `xdg_surface` to destroy.
 fn destroy_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if xdg_surface handle is stale, do nothing
-  guard has_slot(state.xdg_surfaces, call.handle);
+  guard is_live(state.xdg_surfaces, call.handle);
 
   let surface_handle = state.xdg_surfaces[call.handle.slot].surface;
   let wm_handle = state.xdg_surfaces[call.handle.slot].wm_base;
@@ -159,17 +160,17 @@ fn destroy_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
     return;
   }
 
-  if has_slot(state.surfaces, surface_handle)
+  if is_live(state.surfaces, surface_handle)
     && same_handle(state.surfaces[surface_handle.slot].xdg_surface, call.handle)
   {
     state.surfaces[surface_handle.slot].xdg_surface = Handle {};
   }
 
-  if has_slot(state.wm_bases, wm_handle) && state.wm_bases[wm_handle.slot].live_surfaces > 0 {
+  if is_live(state.wm_bases, wm_handle) && state.wm_bases[wm_handle.slot].live_surfaces > 0 {
     state.wm_bases[wm_handle.slot].live_surfaces -= 1;
   }
 
-  release_handle_slot(state.xdg_surfaces, state.free_xdg_surfaces, state.live_xdg_surfaces, call.handle);
+  release_slot(state.xdg_surfaces, state.free_xdg_surfaces, state.live_xdg_surfaces, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
@@ -183,7 +184,7 @@ fn destroy_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
 // - `state` — Core state owning the `xdg_surface` pool.
 // - `call` — Request metadata targeting the `xdg_surface`.
 // - `req` — Decoded `xdg_surface.set_window_geometry` request carrying `x`, `y`, `width`, `height`.
-fn set_window_geometry(
+fn stage_window_geometry(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
@@ -191,7 +192,7 @@ fn set_window_geometry(
   req: xdg::SurfaceSetWindowGeometry,
 ) {
   // if xdg_surface handle is stale, do nothing
-  guard has_slot(state.xdg_surfaces, call.handle);
+  guard is_live(state.xdg_surfaces, call.handle);
 
   let xdg_surface .= state.xdg_surfaces[call.handle.slot];
 
@@ -259,7 +260,7 @@ fn dispatch_xdg_surface(
       // if set_window_geometry payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      set_window_geometry(srv, tx, state, call, req);
+      stage_window_geometry(srv, tx, state, call, req);
     },
     xdg::SURFACE_REQ_ACK_CONFIGURE => {
       let req, ok = xdg::decode_surface_ack_configure(reader);

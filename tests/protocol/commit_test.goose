@@ -20,7 +20,7 @@ fn test_region_snapshots_and_damage_delta(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let reg = harness::alloc_id(s);
@@ -89,7 +89,7 @@ fn test_delayed_response_across_serial_wrap(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   state.next_serial = 0xFFFFFFFE;
   let top, first = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
@@ -156,7 +156,7 @@ fn test_invalid_limits_abort_entire_commit(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let top, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
   xdg_req::req_surface_ack_configure(s.req, top.xdg_id, serial);
@@ -188,7 +188,7 @@ fn test_surface_and_region_slot_reuse(t: goosetest::Test&) {
 
   for i in 32 {
     harness::open_session(t, srv, rx, tx, state, s);
-    defer core::teardown_client(srv, rx, tx, state, s.slot);
+    defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
     let top, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
     let reg = harness::alloc_id(s);
@@ -247,7 +247,7 @@ fn test_region_limit_rejects_later_commit(t: goosetest::Test&) {
   var state = core::State {};
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let surf = harness::alloc_id(s);
   let reg = harness::alloc_id(s);

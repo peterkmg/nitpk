@@ -110,7 +110,7 @@ fn resolve_popup_parent(
 // - `call` — Request metadata targeting the popup's `xdg_surface`.
 // - `req` — Decoded `xdg_surface.get_popup` request carrying `id`, `parent`, and `positioner`.
 fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: xdg::SurfaceGetPopup) {
-  let surface_handle, role_ok = check_xdg_role_slot(srv, tx, state, call, SurfaceRole.XdgPopup);
+  let surface_handle, role_ok = validate_new_role(srv, tx, state, call, SurfaceRole.XdgPopup);
 
   // if xdg_surface is stale, already has a role, or surface role conflicts, abort
   guard role_ok;
@@ -127,10 +127,10 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
   guard parent_ok;
 
   let positioner .= state.positioners[positioner_handle.slot];
-  let popup_x, popup_y = compute_popup_position(positioner);
+  let popup_x, popup_y = popup_position(positioner);
   let popup_rect = make_rect(popup_x, popup_y, positioner.width, positioner.height);
 
-  let handle = peek_next_handle(state.popups, state.free_popups);
+  let handle = next_handle(state.popups, state.free_popups);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -158,7 +158,7 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
   );
 
   state.xdg_surfaces[call.handle.slot].popup = handle;
-  if has_slot(state.surfaces, surface_handle) {
+  if is_live(state.surfaces, surface_handle) {
     state.surfaces[surface_handle.slot].role = SurfaceRole.XdgPopup;
   }
 }
@@ -207,7 +207,7 @@ fn emit_popup_configure(
 // - `call` — Request metadata targeting the `xdg_popup` to destroy.
 fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if popup handle is stale, do nothing
-  guard has_slot(state.popups, call.handle);
+  guard is_live(state.popups, call.handle);
 
   let xdg_handle = state.popups[call.handle.slot].xdg_surface;
 
@@ -227,14 +227,14 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     }
   }
 
-  if has_slot(state.xdg_surfaces, xdg_handle)
+  if is_live(state.xdg_surfaces, xdg_handle)
     && same_handle(state.xdg_surfaces[xdg_handle.slot].popup, call.handle)
   {
     state.xdg_surfaces[xdg_handle.slot].popup = Handle {};
-    reset_xdg_role_state(state.xdg_surfaces[xdg_handle.slot]);
+    reset_role_state(state.xdg_surfaces[xdg_handle.slot]);
   }
 
-  release_handle_slot(state.popups, state.free_popups, state.live_popups, call.handle);
+  release_slot(state.popups, state.free_popups, state.live_popups, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 

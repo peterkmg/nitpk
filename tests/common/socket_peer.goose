@@ -63,7 +63,7 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
   if srv.free_clients.len > 0 {
     slot = srv.free_clients.pop() as i32;
     gen = wire::next_client_gen(srv.clients[slot].gen);
-    wire::reset_client_slot(srv.clients[slot], gen, server_fd);
+    wire::activate_client(srv.clients[slot], gen, server_fd);
   } else {
     slot = srv.clients.len as i32;
     srv.clients.push(wire::Client {
@@ -74,11 +74,11 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
     });
   }
 
-  let tag = wire::client_tag(slot, gen);
+  let tag = wire::make_client_tag(slot, gen);
   guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, server_fd, linux::EPOLLIN, tag) else {
     linux::close_fd(server_fd);
     linux::close_fd(peer_fd);
-    wire::deactivate_client_slot(srv.clients[slot]);
+    wire::deactivate_client(srv.clients[slot]);
     srv.free_clients.push(slot);
     return false;
   }
@@ -87,7 +87,7 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
   srv.clients[slot].owned_ids.push(wire::DISPLAY_ID);
   srv.clients[slot].live_objects = 1;
   srv.objects.insert(
-    wire::obj_key(slot, wire::DISPLAY_ID),
+    wire::object_key(slot, wire::DISPLAY_ID),
     wire::ObjectEntry {
       obj: wire::Object.Display,
       version: 1,

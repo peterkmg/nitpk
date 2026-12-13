@@ -77,7 +77,7 @@ fn end_lifetime(
 ) -> bool {
   match meta.kind {
     Connection => {
-      core::teardown_client(srv, rx, tx, state, s.slot);
+      core::disconnect_client(srv, rx, tx, state, s.slot);
       return srv.live_clients == 0 && state.live_frame_batches == 1;
     },
     Surface => {
@@ -90,7 +90,7 @@ fn end_lifetime(
         && state.live_frame_batches == 1;
     },
     Callback => {
-      if core::deliver_visible_frame_batches(srv, tx, state, 100) != 1 { return false; }
+      if core::deliver_visible_batches(srv, tx, state, 100) != 1 { return false; }
       if !harness::drain_outbound(srv, tx, s) { return false; }
       return s.done_callbacks.len == 1
         && s.done_callbacks[0] == meta.cb_id
@@ -126,7 +126,7 @@ fn verify_stale_and_current(
   s: harness::Session&,
   pair: HeldPair&,
 ) {
-  let objects = wire::live_wire_object_count(srv);
+  let objects = wire::object_count(srv);
   let other = pair.cb + 1;
   harness::track(s, other, harness::TrackKind.Callback);
 
@@ -152,7 +152,7 @@ fn verify_stale_and_current(
 
   t.assert_eq(0, srv.out_buf.len);
   t.assert_false(srv.clients[s.slot].closing);
-  t.assert_eq(objects, wire::live_wire_object_count(srv));
+  t.assert_eq(objects, wire::object_count(srv));
   t.assert_eq(1, state.live_frame_batches);
 
   deliver(srv, tx, state, pair.current, 134);
@@ -162,7 +162,7 @@ fn verify_stale_and_current(
 
   t.assert_eq(1, pair.current.releases);
   t.assert_eq(0, state.live_frame_batches);
-  t.assert_eq(objects - 1, wire::live_wire_object_count(srv));
+  t.assert_eq(objects - 1, wire::object_count(srv));
 
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_false(s.has_error);
@@ -209,7 +209,7 @@ fn rebind_and_commit(
   let replacement, live = core::resolve_object(srv, state, s.slot, meta.surf_id, core::ObjectKind.Surface);
   guard live else { return core::Handle {}, core::Handle {}, false; }
 
-  let next_batch, has_next = core::latest_committed_batch(state, replacement);
+  let next_batch, has_next = core::latest_frame_batch(state, replacement);
   return replacement, next_batch, has_next;
 }
 
@@ -227,7 +227,7 @@ fn exercise_reuse(t: goosetest::Test&, reuse: Reuse) {
   var s = harness::Session {};
   wire::set_manual_clock(srv, 100_000_000);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let id = harness::alloc_id(s);
   let cb = harness::alloc_id(s);
@@ -240,7 +240,7 @@ fn exercise_reuse(t: goosetest::Test&, reuse: Reuse) {
 
   let original, found = core::resolve_object(srv, state, s.slot, id, core::ObjectKind.Surface);
   t.assert_true(found);
-  let first_batch, has_first = core::latest_committed_batch(state, original);
+  let first_batch, has_first = core::latest_frame_batch(state, original);
   t.assert_true(has_first);
   let first_client_gen = srv.clients[s.slot].gen;
   if reuse != Reuse.Callback {
@@ -302,7 +302,7 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
   var s = harness::Session {};
   wire::set_manual_clock(srv, 0);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
   defer runtime::retire_all_completions(state, rt);
 
   let surf = harness::alloc_id(s);
@@ -316,7 +316,7 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   let h, found = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
   t.assert_true(found);
-  let batch, valid = core::latest_committed_batch(state, h);
+  let batch, valid = core::latest_frame_batch(state, h);
   t.assert_true(valid);
   let _, scheduled = runtime::schedule_frame_completion(rt, state, batch, 10_000_000);
   t.assert_true(scheduled);
@@ -327,20 +327,20 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
   // a repaint on another surface cannot let the second callback overtake the first
-  t.assert_eq(10, runtime::compute_timeout_ms(srv, state, rt));
-  t.assert_eq(0, core::deliver_visible_frame_batches(srv, tx, state, 5));
+  t.assert_eq(10, runtime::poll_timeout_ms(srv, state, rt));
+  t.assert_eq(0, core::deliver_visible_batches(srv, tx, state, 5));
   t.assert_true(core::set_surface_visible(state, h, false));
   wire::advance_clock(srv, 10_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
   t.assert_eq(1, rt.stats.completions_retired);
   t.assert_false(core::detach_frame_batch(state, batch));
-  t.assert_eq(-1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
 
   t.assert_true(core::set_surface_visible(state, h, true));
-  t.assert_eq(5, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(5, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 5_000_000);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(2, s.done_callbacks.len);
   t.assert_eq(first, s.done_callbacks[0]);
@@ -360,9 +360,9 @@ fn test_heap_ties_rollover_and_clock_limits(t: goosetest::Test&) {
     let _, ok = runtime::schedule_completion(rt, runtime::CompletionKind.RetireOnly, due);
     t.assert_true(ok);
   }
-  var prev = runtime::pop_min_completion(rt.completions);
+  var prev = runtime::pop_next_completion(rt.completions);
   while rt.completions.len > 0 {
-    let current = runtime::pop_min_completion(rt.completions);
+    let current = runtime::pop_next_completion(rt.completions);
     t.assert_true(prev.due_ns < current.due_ns || (prev.due_ns == current.due_ns && prev.id < current.id));
     prev = current;
   }
@@ -374,15 +374,15 @@ fn test_heap_ties_rollover_and_clock_limits(t: goosetest::Test&) {
   t.assert_eq(0xFFFFFFFFFFFFFFFF, last);
   let _, wrapped = runtime::schedule_completion(rt, runtime::CompletionKind.RetireOnly, limit);
   t.assert_false(wrapped);
-  t.assert_eq(runtime::MAX_EPOLL_TIMEOUT_MS, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(runtime::MAX_EPOLL_TIMEOUT_MS, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, limit - 1);
-  t.assert_eq(1, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(1, runtime::poll_timeout_ms(srv, state, rt));
   var client = wire::Client {};
   wire::arm_close_deadline(client, wire::now_ns(srv));
   t.assert_eq(limit, client.close_deadline_ns);
   wire::advance_clock(srv, 2);
   t.assert_eq(limit, wire::now_ns(srv));
-  t.assert_eq(0, runtime::compute_timeout_ms(srv, state, rt));
+  t.assert_eq(0, runtime::poll_timeout_ms(srv, state, rt));
   runtime::retire_all_completions(state, rt);
   let restarted, ok = runtime::schedule_completion(rt, runtime::CompletionKind.RetireOnly, limit);
   t.assert_true(ok);
@@ -399,7 +399,7 @@ fn test_destroy_retires_mixed_batches_once(t: goosetest::Test&) {
   var s = harness::Session {};
   wire::set_manual_clock(srv, 0);
   harness::open_session(t, srv, rx, tx, state, s);
-  defer core::teardown_client(srv, rx, tx, state, s.slot);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
   defer runtime::retire_all_completions(state, rt);
 
   let surf = harness::alloc_id(s);
@@ -422,7 +422,7 @@ fn test_destroy_retires_mixed_batches_once(t: goosetest::Test&) {
   t.assert_eq(2, state.live_frame_batches);
 
   wire::advance_clock(srv, 20);
-  t.assert_true(runtime::tick_manual(srv, rx, tx, state, rt));
+  t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, rt.stats.completions_stale);
   t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
   harness::close_session(t, srv, rx, tx, state, s);

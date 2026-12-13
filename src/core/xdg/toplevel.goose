@@ -25,7 +25,7 @@ enum ToplevelFlag {
 //
 // - `states` — Fixed-capacity byte array passed to `xdg::send_toplevel_configure`.
 // - `value` — `xdg_toplevel.state` enum constant to serialize.
-fn push_state_u32le(states: u8[..16]&, value: u32) {
+fn append_toplevel_state(states: u8[..16]&, value: u32) {
   states.push(value as! u8);
   states.push((value >> 8) as! u8);
   states.push((value >> 16) as! u8);
@@ -43,12 +43,12 @@ fn push_state_u32le(states: u8[..16]&, value: u32) {
 // - `call` — Request metadata targeting the parent `xdg_surface`.
 // - `new_id` — Newly allocated client object ID for `xdg_toplevel`.
 fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
-  let surface_handle, role_ok = check_xdg_role_slot(srv, tx, state, call, SurfaceRole.XdgToplevel);
+  let surface_handle, role_ok = validate_new_role(srv, tx, state, call, SurfaceRole.XdgToplevel);
 
   // if xdg_surface is stale, already has a role, or surface role conflicts, abort
   guard role_ok;
 
-  let handle = peek_next_handle(state.toplevels, state.free_toplevels);
+  let handle = next_handle(state.toplevels, state.free_toplevels);
 
   // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
@@ -75,7 +75,7 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   );
 
   state.xdg_surfaces[call.handle.slot].toplevel = handle;
-  if has_slot(state.surfaces, surface_handle) {
+  if is_live(state.surfaces, surface_handle) {
     state.surfaces[surface_handle.slot].role = SurfaceRole.XdgToplevel;
   }
 }
@@ -91,16 +91,16 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // - `call` — Request metadata targeting the `xdg_toplevel` to destroy.
 fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if toplevel handle is stale, do nothing
-  guard has_slot(state.toplevels, call.handle);
+  guard is_live(state.toplevels, call.handle);
 
   let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
   let grandparent = state.toplevels[call.handle.slot].parent;
 
-  if has_slot(state.xdg_surfaces, xdg_handle)
+  if is_live(state.xdg_surfaces, xdg_handle)
     && same_handle(state.xdg_surfaces[xdg_handle.slot].toplevel, call.handle)
   {
     state.xdg_surfaces[xdg_handle.slot].toplevel = Handle {};
-    reset_xdg_role_state(state.xdg_surfaces[xdg_handle.slot]);
+    reset_role_state(state.xdg_surfaces[xdg_handle.slot]);
   }
 
   // reparent direct children to the destroyed toplevel's parent per xdg-shell spec
@@ -110,7 +110,7 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
     }
   }
 
-  release_handle_slot(state.toplevels, state.free_toplevels, state.live_toplevels, call.handle);
+  release_slot(state.toplevels, state.free_toplevels, state.live_toplevels, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
@@ -145,11 +145,11 @@ fn emit_toplevel_configure(
 
   var states: u8[..16] = [];
   if configure.maximized {
-    push_state_u32le(states, xdg::TOPLEVEL_STATE_MAXIMIZED);
+    append_toplevel_state(states, xdg::TOPLEVEL_STATE_MAXIMIZED);
   }
 
   if configure.fullscreen {
-    push_state_u32le(states, xdg::TOPLEVEL_STATE_FULLSCREEN);
+    append_toplevel_state(states, xdg::TOPLEVEL_STATE_FULLSCREEN);
   }
 
   let toplevel_id = state.toplevels[toplevel_handle.slot].object_id;
@@ -176,7 +176,7 @@ fn set_toplevel_flag(
   enabled: bool,
 ) {
   // if toplevel handle is stale, do nothing
-  guard has_slot(state.toplevels, call.handle);
+  guard is_live(state.toplevels, call.handle);
 
   match flag {
     Maximized => {
@@ -188,7 +188,7 @@ fn set_toplevel_flag(
   }
 
   let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
-  if has_slot(state.xdg_surfaces, xdg_handle) && state.xdg_surfaces[xdg_handle.slot].initial_commit_done {
+  if is_live(state.xdg_surfaces, xdg_handle) && state.xdg_surfaces[xdg_handle.slot].initial_commit_done {
     emit_toplevel_configure(srv, tx, state, call.client_slot, xdg_handle, call.handle);
   }
 }
@@ -204,7 +204,7 @@ fn set_toplevel_flag(
 // - `call` — Request metadata targeting the `xdg_toplevel`.
 // - `bound` — Whether to update minimum or maximum size hints.
 // - `size` — Requested width/height bound.
-fn set_toplevel_size_bound(
+fn stage_size_limit(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
@@ -213,7 +213,7 @@ fn set_toplevel_size_bound(
   size: Size,
 ) {
   // if toplevel handle is stale, do nothing
-  guard has_slot(state.toplevels, call.handle);
+  guard is_live(state.toplevels, call.handle);
 
   // if size hint width or height is negative, post invalid_size error
   guard size.width >= 0 && size.height >= 0 else {
@@ -267,7 +267,7 @@ fn validate_resize_edge(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, edg
 // - `parent_obj_id` — Wayland object ID of the parent `xdg_toplevel` (`0` clears parent).
 fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, parent_obj_id: u32) {
   // if toplevel handle is stale, do nothing
-  guard has_slot(state.toplevels, call.handle);
+  guard is_live(state.toplevels, call.handle);
 
   if parent_obj_id == 0 {
     state.toplevels[call.handle.slot].parent = Handle {};
@@ -284,7 +284,7 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
 
   // walk the ancestor chain to reject self-parenting or cycles before mutating parent
   var cursor = parent_handle;
-  while has_slot(state.toplevels, cursor) {
+  while is_live(state.toplevels, cursor) {
     if same_handle(cursor, call.handle) {
       post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "parent cycle detected");
       return;
@@ -387,7 +387,7 @@ fn dispatch_toplevel(
     xdg::TOPLEVEL_REQ_SET_MIN_SIZE => {
       let req, ok = xdg::decode_toplevel_set_min_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
-      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Min, Size {
+      stage_size_limit(srv, tx, state, call, SizeBound.Min, Size {
         width: req.width,
         height: req.height
       });
@@ -395,7 +395,7 @@ fn dispatch_toplevel(
     xdg::TOPLEVEL_REQ_SET_MAX_SIZE => {
       let req, ok = xdg::decode_toplevel_set_max_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
-      set_toplevel_size_bound(srv, tx, state, call, SizeBound.Max, Size {
+      stage_size_limit(srv, tx, state, call, SizeBound.Max, Size {
         width: req.width,
         height: req.height
       });
