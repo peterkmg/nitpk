@@ -26,6 +26,8 @@ enum DispatchResult {
 enum ObjectKind {
   Surface,
   Region,
+  ShmPool,
+  Buffer,
   XdgPositioner,
   XdgSurface,
   XdgToplevel,
@@ -197,6 +199,19 @@ root struct State {
   live_frame_batches: i64 = 0,
   max_frame_batches: i64 = 0,
   frame_queue: Handle[>..] = [],
+  shm: ShmAccounting = ShmAccounting {},
+  shm_backings: ShmBacking[>..] = [],
+  free_shm_backings: i64[>..<] = [],
+  live_shm_backings: i64 = 0,
+  shm_pools: ShmPool[>..] = [],
+  free_shm_pools: i64[>..<] = [],
+  live_shm_pools: i64 = 0,
+  shm_buffers: ShmBuffer[>..] = [],
+  free_shm_buffers: i64[>..<] = [],
+  live_shm_buffers: i64 = 0,
+  shm_images: ShmImage[>..] = [],
+  free_shm_images: i64[>..<] = [],
+  live_shm_images: i64 = 0,
 }
 
 // Pure-value metadata identifying the client, wire object, opcode, version, and entity handle
@@ -298,6 +313,10 @@ fn object_count(state: State&) -> i64 {
     + state.live_toplevels
     + state.live_popups
     + state.live_frame_batches
+    + state.live_shm_backings
+    + state.live_shm_pools
+    + state.live_shm_buffers
+    + state.live_shm_images
 }
 
 // Peeks the exact `Handle` (`slot`, `gen`) that `commit_slot` will populate next without mutating the pool.
@@ -411,6 +430,20 @@ fn resolve_object(
       Region region => {
         let handle = make_handle(region.slot, region.gen);
         return handle, is_live(state.regions, handle);
+      },
+      _ => { return Handle {}, false; },
+    },
+    ShmPool => match entry.obj {
+      ShmPool pool => {
+        let handle = make_handle(pool.slot, pool.gen);
+        return handle, is_live(state.shm_pools, handle);
+      },
+      _ => { return Handle {}, false; },
+    },
+    Buffer => match entry.obj {
+      Buffer buffer => {
+        let handle = make_handle(buffer.slot, buffer.gen);
+        return handle, is_live(state.shm_buffers, handle);
       },
       _ => { return Handle {}, false; },
     },

@@ -20,7 +20,14 @@ root struct Peer {
   done_ids: u32[>..] = [],
   done_times: u32[>..] = [],
   deleted_ids: u32[>..] = [],
+  global_names: u32[>..] = [],
+  shm_formats: u32[>..] = [],
+  released_buffers: u32[>..] = [],
+  registry_id: u32 = 0,
+  shm_id: u32 = 0,
   has_error: bool = false,
+  error_id: u32 = 0,
+  error_code: u32 = 0,
 }
 
 // Allocates the next dense client-side Wayland object ID for `p`.
@@ -145,9 +152,17 @@ fn drain(p: Peer&) -> i64 {
     if id == wire::DISPLAY_ID {
       if op == wl::DISPLAY_EVT_DELETE_ID && size == 12 {
         p.deleted_ids.push(binary::u32le(p.rx_buf, off + 8));
-      } else if op == wl::DISPLAY_EVT_ERROR {
+      } else if op == wl::DISPLAY_EVT_ERROR && size >= 16 {
         p.has_error = true;
+        p.error_id = binary::u32le(p.rx_buf, off + 8);
+        p.error_code = binary::u32le(p.rx_buf, off + 12);
       }
+    } else if p.registry_id != 0 && id == p.registry_id && op == wl::REGISTRY_EVT_GLOBAL && size >= 12 {
+      p.global_names.push(binary::u32le(p.rx_buf, off + 8));
+    } else if p.shm_id != 0 && id == p.shm_id && op == wl::SHM_EVT_FORMAT && size == 12 {
+      p.shm_formats.push(binary::u32le(p.rx_buf, off + 8));
+    } else if op == wl::BUFFER_EVT_RELEASE && size == 8 {
+      p.released_buffers.push(id);
     } else if op == wl::CALLBACK_EVT_DONE && size == 12 {
       p.done_ids.push(id);
       p.done_times.push(binary::u32le(p.rx_buf, off + 8));
@@ -172,7 +187,12 @@ fn clear_events(p: Peer&) {
   p.done_ids.clear();
   p.done_times.clear();
   p.deleted_ids.clear();
+  p.global_names.clear();
+  p.shm_formats.clear();
+  p.released_buffers.clear();
   p.has_error = false;
+  p.error_id = 0;
+  p.error_code = 0;
 }
 
 // Writes `wl_registry`, `wl_compositor` v1, `create_surface`, and `wl_display.sync` onto `p.peer_fd`.

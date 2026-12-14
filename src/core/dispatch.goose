@@ -4,6 +4,9 @@ namespace core;
 import .wl.commit;
 import .wl.frame;
 import .wl.region;
+import .wl.shm;
+import .wl.shm_copy;
+import .wl.shm_dispatch;
 import .wl.surface;
 import .xdg.configure;
 import .xdg.popup;
@@ -143,6 +146,20 @@ fn dispatch_registry(
 
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
     },
+    wire::GLOBAL_SHM => {
+      guard srv.enable_shm else {
+        post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");
+        return DispatchResult.Ok;
+      }
+
+      guard validate_global_bind(srv, tx, call, req, wl::SHM_INTERFACE, wl::SHM_VERSION) else {
+        return DispatchResult.Ok;
+      }
+
+      if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Shm, req.version) {
+        advertise_shm_formats(srv, tx, call.client_slot, req.id);
+      }
+    },
     _ => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding"),
   }
 
@@ -166,6 +183,9 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
     Registry => wl::registry_request_spec(opcode, version),
     Callback => wire::RequestSpec {},
     Compositor => wl::compositor_request_spec(opcode, version),
+    Shm => wl::shm_request_spec(opcode, version),
+    ShmPool _ => wl::shm_pool_request_spec(opcode, version),
+    Buffer _ => wl::buffer_request_spec(opcode, version),
     Surface _ => wl::surface_request_spec(opcode, version),
     Region _ => wl::region_request_spec(opcode, version),
     XdgWmBase _ => xdg::wm_base_request_spec(opcode, version),
@@ -203,6 +223,15 @@ fn dispatch_object(
     Registry => dispatch_registry(srv, tx, state, call, reader),
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
+    Shm => dispatch_shm(srv, tx, state, call, reader),
+    ShmPool pool => {
+      call.handle = make_handle(pool.slot, pool.gen);
+      dispatch_shm_pool(srv, tx, state, call, reader)
+    },
+    Buffer buffer => {
+      call.handle = make_handle(buffer.slot, buffer.gen);
+      dispatch_buffer(srv, tx, state, call, reader)
+    },
     Surface surface => {
       call.handle = make_handle(surface.slot, surface.gen);
       dispatch_surface(srv, tx, state, call, reader)
@@ -357,6 +386,8 @@ fn disconnect_client(
     match entry.obj {
       Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
       Region region => release_region(state, make_handle(region.slot, region.gen)),
+      ShmPool pool => release_shm_pool(state, make_handle(pool.slot, pool.gen)),
+      Buffer buffer => release_shm_buffer(state, make_handle(buffer.slot, buffer.gen)),
       XdgWmBase wm_base => release_slot(
         state.wm_bases,
         state.free_wm_bases,
@@ -390,9 +421,11 @@ fn disconnect_client(
       Display,
       Registry,
       Callback,
-      Compositor => {},
+      Compositor,
+      Shm => {},
     }
   }
 
+  disconnect_shm_client(state, client_slot);
   wire::close_client(srv, rx, tx, client_slot);
 }

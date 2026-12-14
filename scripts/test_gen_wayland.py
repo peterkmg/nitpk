@@ -146,10 +146,11 @@ class GenWaylandTests(unittest.TestCase):
 
     def test_wl_shm_v1_generation_and_deterministic_check(self) -> None:
         wl_xml = Path("/usr/share/wayland/wayland.xml")
-        srv_a = gen_wayland.render_protocol(wl_xml, "wl", "wl_", {"wl_shm": 1})
-        srv_b = gen_wayland.render_protocol(wl_xml, "wl", "wl_", {"wl_shm": 1})
-        cli_a = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", {"wl_shm": 1})
-        cli_b = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", {"wl_shm": 1})
+        shm_ifaces = {"wl_shm": 1, "wl_shm_pool": 1, "wl_buffer": 1}
+        srv_a = gen_wayland.render_protocol(wl_xml, "wl", "wl_", shm_ifaces)
+        srv_b = gen_wayland.render_protocol(wl_xml, "wl", "wl_", shm_ifaces)
+        cli_a = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", shm_ifaces)
+        cli_b = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", shm_ifaces)
         self.assertEqual(srv_a, srv_b)
         self.assertEqual(cli_a, cli_b)
         self.assertIn("const SHM_REQ_CREATE_POOL: u16 = 0;", srv_a)
@@ -157,6 +158,16 @@ class GenWaylandTests(unittest.TestCase):
         self.assertIn("fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", srv_a)
         self.assertIn("fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePool, wire::DecodeStatus", srv_a)
         self.assertIn("fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u32, fd: i32, size: i32) -> bool", cli_a)
+        self.assertIn("const SHM_POOL_REQ_CREATE_BUFFER: u16 = 0;", srv_a)
+        self.assertIn("const SHM_POOL_REQ_DESTROY: u16 = 1;", srv_a)
+        self.assertIn("const SHM_POOL_REQ_RESIZE: u16 = 2;", srv_a)
+        self.assertIn("fn shm_pool_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", srv_a)
+        self.assertIn("const BUFFER_REQ_DESTROY: u16 = 0;", srv_a)
+        self.assertIn("const BUFFER_EVT_RELEASE: u16 = 0;", srv_a)
+        self.assertIn("fn send_buffer_release(out: u8[>..]&, obj_id: u32) -> bool", srv_a)
+        self.assertIn("fn req_shm_pool_create_buffer(", cli_a)
+        self.assertIn("fn req_shm_pool_resize(", cli_a)
+        self.assertIn("fn req_buffer_destroy(", cli_a)
         self.assertEqual([], gen_wayland.generate_all(check=True))
 
     def test_rejects_missing_interface(self) -> None:

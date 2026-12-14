@@ -38,6 +38,29 @@ fn req_compositor_create_region(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_shm_pool client requests (up to v1)
+fn req_shm_pool_create_buffer(out: u8[>..]&, obj_id: u32, id: u32, offset: i32, width: i32, height: i32, stride: i32, format: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SHM_POOL_REQ_CREATE_BUFFER);
+  binary::write_u32le(out, id);
+  binary::write_i32le(out, offset);
+  binary::write_i32le(out, width);
+  binary::write_i32le(out, height);
+  binary::write_i32le(out, stride);
+  binary::write_u32le(out, format);
+  wire::finish_msg(out, start)
+}
+
+fn req_shm_pool_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SHM_POOL_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+fn req_shm_pool_resize(out: u8[>..]&, obj_id: u32, size: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SHM_POOL_REQ_RESIZE);
+  binary::write_i32le(out, size);
+  wire::finish_msg(out, start)
+}
+
 // wl_shm client requests (up to v1)
 fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u32, fd: i32, size: i32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SHM_REQ_CREATE_POOL);
@@ -50,6 +73,12 @@ fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u3
   }
   let _ = io::push_fd(out_fds, fd);
   return true;
+}
+
+// wl_buffer client requests (up to v1)
+fn req_buffer_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::BUFFER_REQ_DESTROY);
+  wire::finish_msg(out, start)
 }
 
 // wl_surface client requests (up to v1)

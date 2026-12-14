@@ -3,6 +3,7 @@ namespace wire;
 
 const GLOBAL_COMPOSITOR: u32 = 1;
 const GLOBAL_XDG_WM_BASE: u32 = 2;
+const GLOBAL_SHM: u32 = 3;
 
 // Protocol object binding stored in the server's wire object dictionary.
 enum Object {
@@ -10,6 +11,15 @@ enum Object {
   Registry,
   Callback,
   Compositor,
+  Shm,
+  ShmPool {
+    slot: i32,
+    gen: u32
+  },
+  Buffer {
+    slot: i32,
+    gen: u32
+  },
   Surface {
     slot: i32,
     gen: u32
@@ -205,6 +215,16 @@ fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, regist
     xdg::WM_BASE_INTERFACE,
     xdg::WM_BASE_VERSION,
   );
+
+  if srv.enable_shm {
+    wl::send_registry_global(
+      srv.out_buf,
+      registry_id,
+      GLOBAL_SHM,
+      wl::SHM_INTERFACE,
+      wl::SHM_VERSION,
+    );
+  }
 
   queue_events(srv, tx, client_slot);
 }

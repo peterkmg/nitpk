@@ -10,7 +10,7 @@ lint:
     goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/render/ src/runtime/ src/wire/ src/core/ native/ lib/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/probe_client/ tests/probe/ tests/vulkan/
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/
 
 # Run all Goose linters across src, native, lib, and tests.
 lint-all: lint lint-tests

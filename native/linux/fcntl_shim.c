@@ -11,3 +11,8 @@ int32_t shim_dup_fd_cloexec(int32_t fd, int32_t minimum_fd)
 {
   return fcntl(fd, F_DUPFD_CLOEXEC, minimum_fd);
 }
+
+int32_t shim_get_fd_flags(int32_t fd)
+{
+  return fcntl(fd, F_GETFL);
+}

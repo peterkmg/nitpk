@@ -8,20 +8,23 @@
 struct shim_file_status {
   uint64_t inode;
   uint64_t device;
+  int64_t size;
   uint32_t uid;
   uint32_t mode;
 };
 
 static_assert(offsetof(struct shim_file_status, device) == 8, "FileStatus device offset");
-static_assert(offsetof(struct shim_file_status, uid) == 16, "FileStatus uid offset");
-static_assert(offsetof(struct shim_file_status, mode) == 20, "FileStatus mode offset");
-static_assert(sizeof(struct shim_file_status) == 24, "FileStatus size");
+static_assert(offsetof(struct shim_file_status, size) == 16, "FileStatus size offset");
+static_assert(offsetof(struct shim_file_status, uid) == 24, "FileStatus uid offset");
+static_assert(offsetof(struct shim_file_status, mode) == 28, "FileStatus mode offset");
+static_assert(sizeof(struct shim_file_status) == 32, "FileStatus size");
 
 static void write_file_status(void* out, const struct stat* status)
 {
   const struct shim_file_status record = {
     .inode = status->st_ino,
     .device = status->st_dev,
+    .size = status->st_size,
     .uid = status->st_uid,
     .mode = status->st_mode,
   };

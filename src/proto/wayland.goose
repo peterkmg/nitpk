@@ -223,6 +223,109 @@ fn decode_compositor_create_region(r: binary::Reader&) -> CompositorCreateRegion
   }, true;
 }
 
+// wl_shm_pool (implemented up to v1)
+const SHM_POOL_INTERFACE = "wl_shm_pool";
+const SHM_POOL_VERSION: u32 = 1;
+const SHM_POOL_ERROR_INVALID_FORMAT: u32 = 0;
+const SHM_POOL_ERROR_INVALID_STRIDE: u32 = 1;
+const SHM_POOL_REQ_CREATE_BUFFER: u16 = 0;
+const SHM_POOL_REQ_DESTROY: u16 = 1;
+const SHM_POOL_REQ_RESIZE: u16 = 2;
+
+fn shm_pool_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SHM_POOL_REQ_CREATE_BUFFER => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SHM_POOL_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SHM_POOL_REQ_RESIZE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct ShmPoolCreateBuffer {
+  id: u32,
+  offset: i32,
+  width: i32,
+  height: i32,
+  stride: i32,
+  format: u32
+}
+
+fn decode_shm_pool_create_buffer(r: binary::Reader&) -> ShmPoolCreateBuffer, bool {
+  let empty = ShmPoolCreateBuffer {
+    id: 0,
+    offset: 0,
+    width: 0,
+    height: 0,
+    stride: 0,
+    format: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let offset, ok_1 = binary::read_i32le(r);
+  guard ok_1 else { return empty, false; }
+  let width, ok_2 = binary::read_i32le(r);
+  guard ok_2 else { return empty, false; }
+  let height, ok_3 = binary::read_i32le(r);
+  guard ok_3 else { return empty, false; }
+  let stride, ok_4 = binary::read_i32le(r);
+  guard ok_4 else { return empty, false; }
+  let format, ok_5 = binary::read_u32le(r);
+  guard ok_5 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return ShmPoolCreateBuffer {
+    id,
+    offset,
+    width,
+    height,
+    stride,
+    format
+  }, true;
+}
+
+fn decode_shm_pool_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+struct ShmPoolResize {
+  size: i32
+}
+
+fn decode_shm_pool_resize(r: binary::Reader&) -> ShmPoolResize, bool {
+  let empty = ShmPoolResize {
+    size: 0
+  };
+  let size, ok_0 = binary::read_i32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return ShmPoolResize {
+    size
+  }, true;
+}
+
 // wl_shm (implemented up to v1)
 const SHM_INTERFACE = "wl_shm";
 const SHM_VERSION: u32 = 1;
@@ -425,6 +528,36 @@ fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePoo
 fn send_shm_format(out: u8[>..]&, obj_id: u32, format: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, SHM_EVT_FORMAT);
   binary::write_u32le(out, format);
+  wire::finish_msg(out, start)
+}
+
+// wl_buffer (implemented up to v1)
+const BUFFER_INTERFACE = "wl_buffer";
+const BUFFER_VERSION: u32 = 1;
+const BUFFER_REQ_DESTROY: u16 = 0;
+const BUFFER_EVT_RELEASE: u16 = 0;
+
+fn buffer_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    BUFFER_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_buffer_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_buffer_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, BUFFER_EVT_RELEASE);
   wire::finish_msg(out, start)
 }
 

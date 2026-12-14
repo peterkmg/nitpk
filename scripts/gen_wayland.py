@@ -501,6 +501,8 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_callback": 1,
         "wl_compositor": 1,
         "wl_shm": 1,
+        "wl_shm_pool": 1,
+        "wl_buffer": 1,
         "wl_surface": 1,
         "wl_region": 1,
     }
