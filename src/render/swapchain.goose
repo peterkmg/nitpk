@@ -184,9 +184,8 @@ fn replace_swapchain(device: const Device&, out: Presenter&, width: u32, height:
   guard check_result("vkGetSwapchainImagesKHR", counted) && count > 0 else { return false; }
 
   var images: vk::Image[>..] = [];
-  images.resize(count as i64, 0);
 
-  let fetched = vk::swapchain_images(handle, next, count, images[0]);
+  let fetched = vk::swapchain_images(handle, next, count, images);
   guard check_result("vkGetSwapchainImagesKHR", fetched) else { return false; }
 
   for image in images[..count as i64] {

@@ -2,7 +2,7 @@
 namespace render_test;
 
 import goosetest;
-import native.vulkan.vulkan;
+import native.vulkan;
 import src.render.swapchain;
 import src.render.texture;
 
@@ -139,4 +139,39 @@ fn test_visible_pixel_span(t: goosetest::Test&) {
 
   view.width = 2147483647;
   t.assert_false(render::has_valid_rows(view));
+}
+
+// Forces odd-offset packing (offsetof == 1) for Vulkan handles passed across the C boundary.
+struct OddPackedHandles {
+  lead: u8 = 0,
+  instance: vk::Instance = 0,
+  shader: vk::Shader = 0,
+}
+
+fn test_vulkan_shim_extension_and_shader_guards(t: goosetest::Test&) {
+  var handles = OddPackedHandles {};
+  var empty_ext: u8[>..] = [];
+
+  // empty buffer with nonzero extension count must be rejected before vkCreateInstance
+  t.assert_eq(-7, vk::create_instance(vk::API_1_3, empty_ext, 1, handles.instance));
+  t.assert_eq(0, handles.instance);
+
+  // unterminated extension bytes must be rejected
+  let unterminated = "VK_KHR_surface";
+  t.assert_eq(-7, vk::create_instance(vk::API_1_3, unterminated, 1, handles.instance));
+  t.assert_eq(0, handles.instance);
+
+  // packed extension list exceeding shim_vk_max_extensions (32) must be rejected
+  var too_many: u8[>..] = [];
+  for _ in 33 {
+    vk::append_extension(too_many, vk::EXT_KHR_SURFACE);
+  }
+  t.assert_eq(-7, vk::create_instance(vk::API_1_3, too_many, 33, handles.instance));
+  t.assert_eq(0, handles.instance);
+
+  // invalid SPIR-V sizes must be rejected without touching Vulkan
+  let odd_bytes: u8[3] = [1, 2, 3];
+  t.assert_eq(vk::ERROR_INITIALIZATION_FAILED, vk::create_shader(0, empty_ext, handles.shader));
+  t.assert_eq(vk::ERROR_INITIALIZATION_FAILED, vk::create_shader(0, odd_bytes, handles.shader));
+  t.assert_eq(0, handles.shader);
 }

@@ -1,7 +1,7 @@
 // Image-local repair regions in physical output pixels.
 namespace scene;
 
-import lib.pixman.pixman;
+import native.pixman.pixman;
 import src.core.geometry;
 
 // Zero revision requires a full redraw. Otherwise dirty owns all changes since revision.

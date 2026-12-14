@@ -1,0 +1,10 @@
+// Vulkan 1.3 loader bindings and ABI adapters.
+namespace vulkan;
+
+import .vulkan.commands;
+import .vulkan.device;
+import .vulkan.pipeline;
+import .vulkan.resources;
+import .vulkan.sync;
+import .vulkan.types;
+import .vulkan.wsi;

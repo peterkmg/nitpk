@@ -2,7 +2,7 @@
 namespace render;
 
 import .device;
-import native.vulkan.vulkan;
+import native.vulkan;
 import src.log.log;
 import src.scene.damage;
 

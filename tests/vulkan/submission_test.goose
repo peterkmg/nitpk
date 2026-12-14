@@ -5,7 +5,7 @@ import slice_pool;
 
 import goosetest;
 import native.linux;
-import native.vulkan.vulkan;
+import native.vulkan;
 import src.core.dispatch;
 import src.core.state;
 import src.log.log;

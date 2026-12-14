@@ -1,7 +1,7 @@
 // Surface-local geometry and owned region values shared by Wayland and xdg-shell.
 namespace core;
 
-import lib.pixman.pixman;
+import native.pixman.pixman;
 
 const I32_MIN: i64 = -2147483648;
 const I32_MAX: i64 = 2147483647;

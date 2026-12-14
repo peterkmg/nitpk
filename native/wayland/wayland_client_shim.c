@@ -155,9 +155,9 @@ uint64_t shim_wl_toplevel(uint64_t role)
   return TOKEN(top);
 }
 
-void shim_wl_title(uint64_t top, const char* title)
+void shim_wl_title(uint64_t top, const uint8_t* title)
 {
-  xdg_toplevel_set_title(PROXY(xdg_toplevel, top), title);
+  xdg_toplevel_set_title(PROXY(xdg_toplevel, top), (const char*)title);
 }
 
 void shim_wl_commit(uint64_t surface)

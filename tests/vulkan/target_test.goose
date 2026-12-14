@@ -2,7 +2,7 @@
 namespace target_test;
 
 import goosetest;
-import native.vulkan.vulkan;
+import native.vulkan;
 import src.core.geometry;
 import src.log.log;
 import src.render.texture;

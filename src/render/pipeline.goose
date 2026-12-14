@@ -64,11 +64,11 @@ fn open_pipeline(device: const Device&, pipeline: QuadPipeline&, format: i32 = O
   var vertex: vk::Shader = 0;
   var fragment: vk::Shader = 0;
 
-  let vs = vk::create_shader(handle, vert[0], vert.len as u64, vertex);
+  let vs = vk::create_shader(handle, vert, vertex);
   guard check_result("vkCreateShaderModule", vs) else { return false; }
   defer vk::destroy_shader(handle, vertex);
 
-  let fs = vk::create_shader(handle, frag[0], frag.len as u64, fragment);
+  let fs = vk::create_shader(handle, frag, fragment);
   guard check_result("vkCreateShaderModule", fs) else { return false; }
   defer vk::destroy_shader(handle, fragment);
 
@@ -136,7 +136,7 @@ fn draw_layers(
     let rect: f32[4] = [bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy];
     vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
     vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
-    vk::push_vertex_constants(cmd, pipeline.layout, rect[0], QUAD_BYTES);
+    vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, rect[0]);
     vk::draw(cmd, 4);
     coverage.drawn += (clip.width as i64) * clip.height;
   }
@@ -166,7 +166,7 @@ fn composite(
   if preserve && dirty.rect_count == 0 { return coverage; }
 
   begin_redraw(cmd, target, color, if preserve { vk::LOAD_OP_LOAD } else { vk::LOAD_OP_CLEAR });
-  vk::bind_graphics_pipeline(cmd, pipeline.handle);
+  vk::bind_pipeline(cmd, vk::BIND_POINT_GRAPHICS, pipeline.handle);
   vk::set_viewport(cmd, target.width, target.height);
 
   let count = if preserve { dirty.rect_count } else { 1 };

@@ -2,7 +2,7 @@
 namespace render;
 
 import .surface;
-import native.vulkan.vulkan;
+import native.vulkan;
 import src.log.log;
 
 namespace vk = vulkan;
@@ -78,13 +78,11 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
       return false;
     }
 
-    devices.resize(count as i64, 0);
-    let result = vk::physical_devices(instance, count, devices[0]);
+    let result = vk::physical_devices(instance, count, devices);
     if result == vk::INCOMPLETE { continue; }
 
     guard check_result("vkEnumeratePhysicalDevices", result) else { return false; }
 
-    devices.resize(count as i64, 0);
     return true;
   }
 
@@ -110,9 +108,8 @@ fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i
   guard count > 0 else { return -1; }
 
   var flags: u32[>..] = [];
-  flags.resize(count as i64, 0);
 
-  let result = vk::queue_family_flags(physical, count, flags[0]);
+  let result = vk::queue_family_flags(physical, count, flags);
   guard check_result("vkGetPhysicalDeviceQueueFamilyProperties", result) else { return -1; }
 
   for i in count as i64 {
@@ -176,7 +173,18 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: boo
     return false;
   }
 
-  let status = vk::create_instance(vk::API_1_3, nested, device.instance);
+  var ext_bytes: u8[>..] = [];
+  var ext_count: u32 = 0;
+
+  if nested != 0 {
+    vk::append_extension(ext_bytes, vk::EXT_KHR_SURFACE);
+    vk::append_extension(ext_bytes, vk::EXT_KHR_WAYLAND_SURFACE);
+    vk::append_extension(ext_bytes, vk::EXT_KHR_GET_SURFACE_CAPABILITIES_2);
+    vk::append_extension(ext_bytes, vk::EXT_KHR_SURFACE_MAINTENANCE_1);
+    ext_count = 4;
+  }
+
+  let status = vk::create_instance(vk::API_1_3, ext_bytes, ext_count, device.instance);
   guard check_result("vkCreateInstance", status) else { return false; }
 
   defer if device.handle == 0 {
@@ -229,12 +237,20 @@ fn select_device(device: Device&, timeline: bool) -> bool {
     let family = find_graphics_family(physical, device.surface);
     guard family >= 0 else { continue; }
 
+    var dev_ext_bytes: u8[>..] = [];
+    var dev_ext_count: u32 = 0;
+
     if nested != 0 {
       var config = vk::SwapchainConfig {};
       guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else { continue; }
+
+      features.swapchain_maintenance1 = 1;
+      vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN);
+      vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1);
+      dev_ext_count = 2;
     }
 
-    let result = vk::create_device(physical, family as u32, features, nested, device.handle);
+    let result = vk::create_device(physical, family as u32, features, dev_ext_bytes, dev_ext_count, device.handle);
     guard check_result("vkCreateDevice", result) else { continue; }
 
     device.physical = physical;

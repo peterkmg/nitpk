@@ -1,7 +1,7 @@
 // Vulkan presentation capabilities for the parent window.
 namespace render;
 
-import native.vulkan.vulkan;
+import native.vulkan;
 
 namespace vk = vulkan;
 
@@ -20,15 +20,14 @@ fn has_present_fences(physical: vk::PhysicalDevice) -> bool {
   guard vk::extension_count(physical, count) == vk::SUCCESS && count > 0 else { return false; }
 
   var extensions: vk::Extension[>..] = [];
-  extensions.resize(count as i64, vk::Extension {});
-  guard vk::device_extensions(physical, count, extensions[0]) == vk::SUCCESS else { return false; }
+  guard vk::device_extensions(physical, count, extensions) == vk::SUCCESS else { return false; }
 
   var swapchain = false;
   var maintenance = false;
   for extension in extensions {
     let name = vk::property_text(extension.name);
-    if name == "VK_KHR_swapchain" { swapchain = true; }
-    if name == "VK_KHR_swapchain_maintenance1" { maintenance = true; }
+    if name == vk::EXT_KHR_SWAPCHAIN { swapchain = true; }
+    if name == vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1 { maintenance = true; }
   }
 
   return swapchain && maintenance && vk::maintenance_feature(physical) != 0;
@@ -128,8 +127,7 @@ fn surface_config(
   guard vk::format_count(physical, surface, count) == vk::SUCCESS && count != 0 else { return false; }
 
   var formats: vk::SurfaceFormat[>..] = [];
-  formats.resize(count as i64, vk::SurfaceFormat {});
-  guard vk::surface_formats(physical, surface, count, formats[0]) == vk::SUCCESS else { return false; }
+  guard vk::surface_formats(physical, surface, count, formats) == vk::SUCCESS else { return false; }
 
   return choose_config(caps, formats[..count as i64], width, height, config);
 }
