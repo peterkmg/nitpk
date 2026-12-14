@@ -31,6 +31,7 @@ const LAYOUT_COLOR_ATTACHMENT: i32 = 2;
 const LAYOUT_TRANSFER_SRC: i32 = 6;
 const STAGE_NONE: u64 = 0;
 const STAGE_COLOR_OUTPUT: u64 = 0x400;
+const STAGE_ALL_COMMANDS: u64 = 0x10000;
 const STAGE_HOST: u64 = 0x4000;
 const STAGE_COPY: u64 = 0x100000000;
 const ACCESS_NONE: u64 = 0;
@@ -125,14 +126,19 @@ extern fn destroy_instance(instance: Instance) = "shim_vk_destroy_instance";
 extern fn physical_device_count(instance: Instance, count: u32&) -> i32 = "shim_vk_physical_device_count";
 
 extern fn physical_devices(
-  instance: Instance,
-  count: u32&,
-  devices: PhysicalDevice&,
+  instance: Instance, count: u32&, devices: PhysicalDevice&,
 ) -> i32 = "shim_vk_physical_devices";
 
 extern fn physical_properties(physical: PhysicalDevice, out: Properties&) = "shim_vk_physical_properties";
 
-extern fn device_features(physical: PhysicalDevice, rendering: u32&, sync: u32&) = "shim_vk_device_features";
+// Core device features queried before selecting a graphics queue.
+struct Features {
+  rendering: u32 = 0,
+  sync: u32 = 0,
+  timeline: u32 = 0,
+}
+
+extern fn device_features(physical: PhysicalDevice, out: Features&) = "shim_vk_device_features";
 
 extern fn queue_family_count(physical: PhysicalDevice, count: u32&) = "shim_vk_queue_family_count";
 
@@ -141,12 +147,7 @@ extern fn queue_family_flags(physical: PhysicalDevice, count: u32&, flags: u32&)
 extern fn memory_type_flags(physical: PhysicalDevice, flags: u32[32]&) -> u32 = "shim_vk_memory_type_flags";
 
 extern fn create_device(
-  physical: PhysicalDevice,
-  family: u32,
-  rendering: u32,
-  sync: u32,
-  nested: u32,
-  device: Device&,
+  physical: PhysicalDevice, family: u32, features: const Features&, nested: u32, device: Device&,
 ) -> i32 = "shim_vk_create_device";
 
 extern fn destroy_device(device: Device) = "shim_vk_destroy_device";
@@ -273,6 +274,14 @@ extern fn submit(queue: Queue, cmd: CommandBuffer, fence: Fence, signal: Semapho
 
 extern fn wait_fence(device: Device, fence: Fence, timeout: u64) -> i32 = "shim_vk_wait_fence";
 
+extern fn create_timeline(device: Device, initial: u64, out: Semaphore&) -> i32 = "shim_vk_create_timeline";
+
+extern fn signal_timeline(device: Device, sem: Semaphore, value: u64) -> i32 = "shim_vk_signal_timeline";
+
+extern fn submit_wait(
+  queue: Queue, sem: Semaphore, value: u64, stage: u64, fence: Fence,
+) -> i32 = "shim_vk_submit_wait";
+
 // Wayland presentation and swapchain maintenance.
 type Surface = u64;
 type Swapchain = u64;
@@ -328,27 +337,19 @@ struct SwapchainConfig {
 }
 
 extern fn wayland_surface(
-  instance: Instance,
-  display: u64,
-  surface: u64,
-  out: Surface&,
+  instance: Instance, display: u64, surface: u64, out: Surface&,
 ) -> i32 = "shim_vk_wayland_surface";
 
 extern fn destroy_surface(instance: Instance, surface: Surface) = "shim_vk_destroy_surface";
 
 extern fn surface_support(
-  physical: PhysicalDevice,
-  family: u32,
-  surface: Surface,
-  supported: u32&,
+  physical: PhysicalDevice, family: u32, surface: Surface, supported: u32&,
 ) -> i32 = "shim_vk_surface_support";
 
 extern fn extension_count(physical: PhysicalDevice, count: u32&) -> i32 = "shim_vk_extension_count";
 
 extern fn device_extensions(
-  physical: PhysicalDevice,
-  count: u32&,
-  first: Extension&,
+  physical: PhysicalDevice, count: u32&, first: Extension&,
 ) -> i32 = "shim_vk_device_extensions";
 
 extern fn maintenance_feature(physical: PhysicalDevice) -> u32 = "shim_vk_maintenance_feature";

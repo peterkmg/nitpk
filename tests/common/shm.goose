@@ -11,6 +11,7 @@ import src.core.dispatch;
 import src.core.state;
 import src.io.fd_queue;
 import src.proto.wayland;
+import src.proto.xdg_shell;
 import src.runtime.event_loop;
 import src.runtime.scheduler;
 import src.wire.client;
@@ -31,7 +32,7 @@ import tests.common.socket_peer;
 // **Returns**
 //
 // Lowest free file descriptor number observed before closing the probe pipe.
-fn probe_lowest_fd(t: goosetest::Test&) -> i32 {
+fn probe_lowest_fd<C>(t: C&) -> i32 {
   var ends: i32[2] = [-1; 2];
   t.assert_eq(0, linux::pipe2(ends[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
   let low = ends[0];
@@ -245,6 +246,43 @@ fn attach_and_bind_shm(
   let _ = socket_peer::drain(p);
   socket_peer::clear_events(p);
   return shm_id;
+}
+
+// Binds compositor and shell, creates the buffer, and requests the initial configure.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `peer` — Socket client with the SHM global already bound.
+// - `fd` — Borrowed backing file.
+// - `format` — Wire format of the 4×4 buffer.
+//
+// **Returns**
+//
+// Surface and buffer IDs for the responding commit.
+fn send_initial_commit(t: goosetest::Test&, peer: socket_peer::Peer&, fd: i32, format: u32) -> u32, u32 {
+  let pool = send_create_pool(t, peer, fd, 64);
+  let buffer = socket_peer::alloc_id(peer);
+  let compositor = socket_peer::alloc_id(peer);
+  let wm = socket_peer::alloc_id(peer);
+  let surface = socket_peer::alloc_id(peer);
+  peer.xdg_id = socket_peer::alloc_id(peer);
+  let top = socket_peer::alloc_id(peer);
+  let registry = peer.registry_id;
+
+  var req: u8[>..] = [];
+  wl_req::req_shm_pool_create_buffer(req, pool, buffer, 0, 4, 4, 16, format);
+  wl_req::req_shm_pool_destroy(req, pool);
+  wl_req::req_registry_bind(req, registry, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, compositor);
+  wl_req::req_registry_bind(req, registry, wire::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, wm);
+  wl_req::req_compositor_create_surface(req, compositor, surface);
+  xdg_req::req_wm_base_get_xdg_surface(req, wm, peer.xdg_id, surface);
+  xdg_req::req_surface_get_toplevel(req, peer.xdg_id, top);
+  wl_req::req_surface_commit(req, surface);
+
+  t.assert_true(linux::socket_write(peer.peer_fd, req));
+
+  return surface, buffer;
 }
 
 // Disconnects all active clients on `srv` and closes the server cleanly.

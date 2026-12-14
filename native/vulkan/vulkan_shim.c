@@ -132,10 +132,23 @@ void shim_vk_physical_properties(uint64_t physical, void* out)
   memcpy(out, &result, sizeof(result));
 }
 
-void shim_vk_device_features(uint64_t physical, uint32_t* rendering, uint32_t* sync)
+struct shim_vk_features {
+  uint32_t rendering;
+  uint32_t sync;
+  uint32_t timeline;
+};
+
+static_assert(sizeof(struct shim_vk_features) == 12);
+
+void shim_vk_device_features(uint64_t physical, void* out)
 {
-  VkPhysicalDeviceVulkan13Features core
-      = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+  };
+  VkPhysicalDeviceVulkan13Features core = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+    .pNext = &timeline,
+  };
 
   VkPhysicalDeviceFeatures2 features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
@@ -143,8 +156,12 @@ void shim_vk_device_features(uint64_t physical, uint32_t* rendering, uint32_t* s
   };
 
   vkGetPhysicalDeviceFeatures2(DISPATCH(VkPhysicalDevice, physical), &features);
-  *rendering = core.dynamicRendering;
-  *sync = core.synchronization2;
+  const struct shim_vk_features result = {
+    .rendering = core.dynamicRendering,
+    .sync = core.synchronization2,
+    .timeline = timeline.timelineSemaphore,
+  };
+  memcpy(out, &result, sizeof(result));
 }
 
 void shim_vk_queue_family_count(uint64_t physical, uint32_t* count)
@@ -184,9 +201,11 @@ uint32_t shim_vk_memory_type_flags(uint64_t physical, uint32_t* out)
   return props.memoryTypeCount;
 }
 
-int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rendering, uint32_t sync,
+int32_t shim_vk_create_device(uint64_t physical, uint32_t family, const void* features,
                               uint32_t nested, uint64_t* out)
 {
+  struct shim_vk_features requested;
+  memcpy(&requested, features, sizeof(requested));
   const float priority = 1.0f;
 
   const VkDeviceQueueCreateInfo queue = {
@@ -202,11 +221,16 @@ int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rende
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
     .swapchainMaintenance1 = nested,
   };
-  const VkPhysicalDeviceVulkan13Features core = {
+  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
     .pNext = nested ? &maintenance : nullptr,
+    .timelineSemaphore = requested.timeline,
+  };
+  const VkPhysicalDeviceVulkan13Features core = {
+    .pNext = &timeline,
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-    .synchronization2 = sync,
-    .dynamicRendering = rendering,
+    .synchronization2 = requested.sync,
+    .dynamicRendering = requested.rendering,
   };
 
   const VkDeviceCreateInfo info = {
@@ -599,6 +623,48 @@ void shim_vk_copy_image_to_buffer(uint64_t cmd, uint64_t image, int32_t layout, 
 
   vkCmdCopyImageToBuffer(DISPATCH(VkCommandBuffer, cmd), HANDLE(VkImage, image),
                          (VkImageLayout)layout, HANDLE(VkBuffer, buffer), 1, &copy);
+}
+
+int32_t shim_vk_create_timeline(uint64_t device, uint64_t initial, uint64_t* out)
+{
+  const VkSemaphoreTypeCreateInfo type = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+    .initialValue = initial,
+  };
+  const VkSemaphoreCreateInfo info
+      = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &type };
+  VkSemaphore semaphore;
+  const VkResult result = vkCreateSemaphore(DISPATCH(VkDevice, device), &info, nullptr, &semaphore);
+  if (result == VK_SUCCESS) *out = HANDLE_TOKEN(semaphore);
+  return result;
+}
+
+int32_t shim_vk_signal_timeline(uint64_t device, uint64_t semaphore, uint64_t value)
+{
+  const VkSemaphoreSignalInfo info = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+    .semaphore = HANDLE(VkSemaphore, semaphore),
+    .value = value,
+  };
+  return vkSignalSemaphore(DISPATCH(VkDevice, device), &info);
+}
+
+int32_t shim_vk_submit_wait(uint64_t queue, uint64_t semaphore, uint64_t value, uint64_t stage,
+                            uint64_t fence)
+{
+  const VkSemaphoreSubmitInfo wait = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+    .semaphore = HANDLE(VkSemaphore, semaphore),
+    .value = value,
+    .stageMask = stage,
+  };
+  const VkSubmitInfo2 info = {
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+    .waitSemaphoreInfoCount = 1,
+    .pWaitSemaphoreInfos = &wait,
+  };
+  return vkQueueSubmit2(DISPATCH(VkQueue, queue), 1, &info, HANDLE(VkFence, fence));
 }
 
 int32_t shim_vk_create_fence(uint64_t device, uint64_t* out)

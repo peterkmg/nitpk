@@ -9,6 +9,7 @@ import src.core.dispatch;
 import src.core.state;
 import src.proto.wayland;
 import src.proto.xdg_shell;
+import src.scene.latch;
 import src.wire.objects;
 import src.wire.server;
 import tests.common.harness;
@@ -170,8 +171,18 @@ fn test_delayed_reader_after_surface_destroy(t: goosetest::Test&) {
   let buffer = s.released_buffers[0];
   let source, live = core::resolve_object(srv, state, s.slot, buffer, core::ObjectKind.Buffer);
   t.assert_true(live);
-  let image = state.surfaces[0].image;
-  t.assert_true(core::retain_shm_image(state, image));
+  let surface = core::make_handle(0, state.surfaces[0].gen);
+  let empty = scene::Snapshot {};
+  t.assert_true(core::set_surface_visible(state, surface, false));
+  t.assert_false(core::is_set(scene::latch(state, surface, empty).image));
+  t.assert_true(core::set_surface_visible(state, surface, true));
+
+  let snapshot = scene::latch(state, surface, empty);
+  let image = snapshot.image;
+  t.assert_true(core::same_handle(image, state.surfaces[0].image));
+  t.assert_eq(2, snapshot.commit);
+  t.assert_false(core::is_set(scene::latch(state, surface, snapshot).image));
+
   let callback = harness::alloc_id(s);
   harness::track(s, callback, harness::TrackKind.Callback);
   wl_req::req_surface_frame(s.req, top.wl_id, callback);
@@ -191,6 +202,8 @@ fn test_delayed_reader_after_surface_destroy(t: goosetest::Test&) {
   wl_req::req_surface_destroy(s.req, top.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
+  t.assert_eq(2, snapshot.commit);
+  t.assert_false(core::is_set(scene::latch(state, surface, empty).image));
   t.assert_false(core::send_shm_buffer_release(srv, tx, state, source));
   t.assert_eq(core::FrameDelivery.Stale, core::complete_frame_batch(srv, tx, state, batch, 17));
   t.assert_true(harness::drain_outbound(srv, tx, s));

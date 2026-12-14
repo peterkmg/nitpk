@@ -3,7 +3,53 @@ namespace runtime;
 
 import .client_io;
 import .scheduler;
+import native.vulkan.vulkan;
 import src.log.log;
+import src.render.offscreen;
+
+namespace vk = vulkan;
+
+// Checks outstanding fences at most once per millisecond and submits the latest eligible revision.
+//
+// **Parameters**
+//
+// - `srv` — Server providing the monotonic clock.
+// - `state` — Committed images and retained submission references.
+// - `rt` — Scheduler with optional offscreen output.
+//
+// **Returns**
+//
+// `true` for normal progress, backpressure or no work.
+// `false` on a driver or submission failure.
+fn service_output(srv: wire::Server&, state: core::State&, rt: Loop&) -> bool {
+  let device = rt.device;
+  guard device else { return true; }
+
+  let now = wire::now_ns(srv);
+  let out .= rt.output;
+
+  if rt.recheck_ns != 0 && now >= rt.recheck_ns {
+    for i in render::FRAME_SLOTS {
+      let id = out.slots[i].pending.id;
+      if id == 0 { continue; }
+
+      let result = render::retire_submission(device, state, out, id, 0);
+      guard result != render::Retirement.Failed else { return false; }
+    }
+
+    rt.recheck_ns = 0;
+  }
+
+  let result = render::redraw(device, state, out, rt.surface, vk::submit);
+  guard result != render::Redraw.Failed else { return false; }
+
+  // client traffic must never push back an already armed check
+  if out.submitted != out.retired && rt.recheck_ns == 0 {
+    rt.recheck_ns = wire::deadline_after(wire::now_ns(srv), NS_PER_MS);
+  }
+
+  return true;
+}
 
 // Runs due repaints and completions, flushes sockets and expires close deadlines without polling.
 // Uses the server clock in both the event loop and manual-clock tests.
@@ -57,7 +103,7 @@ fn tick(
 //
 // **Returns**
 //
-// `true` if the iteration succeeded, `false` on fatal `epoll_wait` failure.
+// `true` if the iteration succeeded, `false` on fatal polling or rendering failure.
 fn step<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
@@ -116,7 +162,9 @@ fn step<DrainRequests>(
 
   if srv.running {
     let did_work = tick(srv, rx, tx, state, rt);
-    if n == 0 && !had_buffered && !did_work {
+    let checking = rt.recheck_ns != 0;
+    guard service_output(srv, state, rt) else { return false; }
+    if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;
     }
   }
@@ -138,7 +186,7 @@ fn step<DrainRequests>(
 // **Returns**
 //
 // `true` on shutdown. The caller collects the parent worker result separately.
-// `false` on fatal `epoll_wait` failure.
+// `false` on fatal polling or rendering failure.
 fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&) -> bool {
   var rt = Loop {};
   defer retire_all_completions(state, rt);

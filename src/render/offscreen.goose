@@ -1,0 +1,314 @@
+// Full redraws with independent submission, staging, sampled image and target lifetimes.
+namespace render;
+
+import .texture;
+import src.scene.latch;
+
+namespace vk = vulkan;
+
+const FRAME_SLOTS: i64 = 2;
+
+// Shared by outstanding draws of the same private image on one graphics queue.
+struct Sample {
+  image: core::Handle = core::Handle {},
+  texture: Texture = Texture {},
+  readers: i64 = 0,
+}
+
+// One immutable scene and its resources until the corresponding fence signals.
+struct Submission {
+  id: u64 = 0,
+  latch: u64 = 0,
+  snapshot: scene::Snapshot = scene::Snapshot {},
+  sample: i64 = -1,
+  upload: Upload = Upload {},
+}
+
+// Reusable only after the submission releases this target and its command storage.
+struct FrameSlot {
+  target: Target = Target {},
+  pool: vk::CommandPool = 0,
+  cmd: vk::CommandBuffer = 0,
+  fence: vk::Fence = 0,
+  pending: Submission = Submission {},
+}
+
+// Fixed storage for one output. The last revision is a comparison key with no pixel ownership.
+struct Offscreen {
+  pipeline: QuadPipeline = QuadPipeline {},
+  slots: FrameSlot[FRAME_SLOTS] = [FrameSlot {}; FRAME_SLOTS],
+  samples: Sample[FRAME_SLOTS] = [Sample {}; FRAME_SLOTS],
+  last: scene::Snapshot = scene::Snapshot {},
+  latched: u64 = 0,
+  submitted: u64 = 0,
+  retired: u64 = 0,
+  next_slot: i64 = 0,
+}
+
+enum Redraw {
+  Unchanged,
+  Busy,
+  Submitted,
+  Failed,
+}
+
+enum Retirement {
+  Stale,
+  Pending,
+  Retired,
+  Failed,
+}
+
+// Constructs all reusable resources before accepting the first scene.
+//
+// **Parameters**
+//
+// - `device` — Open graphics device.
+// - `out` — Empty output bound to this device until close.
+// - `width` — Physical target width.
+// - `height` — Physical target height.
+//
+// **Returns**
+//
+// `true` when every slot is ready.
+// `false` for occupied output or setup failure, rolling back partial construction.
+fn open_offscreen(device: const Device&, out: Offscreen&, width: u32, height: u32) -> bool {
+  guard open_pipeline(device, out.pipeline) else { return false; }
+
+  let handle = device.handle;
+  for &slot in out.slots {
+    let ready = open_target(device, slot.target, width, height)
+      && check_result("vkCreateCommandPool", vk::create_command_pool(handle, device.family, slot.pool))
+      && check_result("vkAllocateCommandBuffers", vk::allocate_command_buffer(handle, slot.pool, slot.cmd))
+      && check_result("vkCreateFence", vk::create_fence(handle, slot.fence));
+
+    guard ready else {
+      destroy_slots(device, out);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// Destroys an idle output, preserving serials across reopen to reject delayed completions.
+//
+// **Parameters**
+//
+// - `device` — Allocating device.
+// - `out` — Partial or drained output.
+fn destroy_slots(device: const Device&, out: Offscreen&) {
+  for &slot in out.slots {
+    vk::destroy_command_pool(device.handle, slot.pool);
+    vk::destroy_fence(device.handle, slot.fence);
+    close_target(device, slot.target);
+    slot = FrameSlot {};
+  }
+
+  close_pipeline(device, out.pipeline);
+  out.last = scene::Snapshot {};
+  out.next_slot = 0;
+}
+
+// Acquires a sampled image, staging only its first upload on this queue.
+//
+// **Parameters**
+//
+// - `device` — Graphics device.
+// - `state` — Private pixel storage.
+// - `out` — Bounded texture owners.
+// - `frame` — Latched scene receiving one reader and any new staging bytes.
+//
+// **Returns**
+//
+// `true` when a sample is ready to record.
+// `false` for exhausted storage or a failed upload preparation.
+fn acquire_sample(device: const Device&, state: core::State&, out: Offscreen&, frame: Submission&) -> bool {
+  let image = frame.snapshot.image;
+  var free: i64 = -1;
+  for &sample, i in out.samples {
+    if sample.readers == 0 {
+      free = i;
+    } else if core::same_handle(sample.image, image) {
+      sample.readers += 1;
+      frame.sample = i;
+      return true;
+    }
+  }
+
+  guard free >= 0 else { return false; }
+  let sample .= out.samples[free];
+  let pixels = core::view_shm_image(state, image);
+  guard prepare_texture(device, out.pipeline, pixels, sample.texture, frame.upload) else { return false; }
+
+  sample.image = image;
+  sample.readers = 1;
+  frame.sample = free;
+  return true;
+}
+
+// Drops the exact reader acquired at latch, without resolving any protocol object.
+//
+// **Parameters**
+//
+// - `device` — Allocating device.
+// - `state` — Private image owner, possibly with no clients left.
+// - `samples` — Shared texture owners.
+// - `frame` — Unsubmitted or completed scene, consumed once.
+fn release_submission(device: const Device&, state: core::State&, samples: Sample[:], frame: Submission&) {
+  if frame.upload.buffer != 0 { close_upload(device, frame.upload); }
+
+  if frame.sample >= 0 {
+    let sample .= samples[frame.sample];
+    sample.readers -= 1;
+    if sample.readers == 0 {
+      close_texture(device, sample.texture);
+      sample.image = core::Handle {};
+    }
+  }
+
+  core::release_shm_image(state, frame.snapshot.image);
+  frame = Submission {};
+}
+
+// Records the upload and one full color pass into a retired slot.
+//
+// **Parameters**
+//
+// - `device` — Graphics device.
+// - `slot` — Available command buffer and target.
+// - `pipeline` — Shared textured quad pipeline.
+// - `texture` — Acquired sample.
+// - `frame` — Immutable scene and possible first upload.
+//
+// **Returns**
+//
+// `true` when the recording and fence are ready for submission.
+// `false` on a reset or recording error.
+fn record_redraw(
+  device: const Device&, slot: const FrameSlot&, pipeline: const QuadPipeline&, texture: const Texture&,
+  frame: const Submission&,
+) -> bool {
+  let cmd = slot.cmd;
+  guard check_result("vkResetCommandPool", vk::reset_commands(device.handle, slot.pool)) else { return false; }
+  guard check_result("vkBeginCommandBuffer", vk::begin_commands(cmd)) else { return false; }
+
+  if frame.upload.buffer != 0 { record_upload(cmd, texture, frame.upload); }
+
+  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
+  begin_composite(cmd, pipeline, slot.target, black);
+  draw_texture(cmd, pipeline, slot.target, texture, frame.snapshot.x, frame.snapshot.y);
+  vk::end_rendering(cmd);
+
+  return check_result("vkEndCommandBuffer", vk::end_commands(cmd))
+    && check_result("vkResetFences", vk::reset_fence(device.handle, slot.fence));
+}
+
+// Latches only when capacity exists. Publish the new revision only after queue acceptance.
+//
+// **Parameters**
+//
+// - `device` — Graphics queue owner.
+// - `state` — Protocol state supplying the latest committed image.
+// - `out` — Output whose slots and samples belong to this queue.
+// - `surface` — Selected surface generation.
+// - `Submit` — Queue submission operation with the signature of vk::submit.
+//
+// **Returns**
+//
+// `Submitted` after transferring all uses to the slot.
+// `Busy` if both slots are occupied, leaving current content pending.
+// `Unchanged` if no new visible content is available.
+// `Failed` on serial exhaustion, preparation, recording or submission failure.
+fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, surface: core::Handle) -> Redraw {
+  guard out.pipeline.handle != 0 && out.latched < 0xFFFFFFFFFFFFFFFF else { return Redraw.Failed; }
+
+  for offset in FRAME_SLOTS {
+    let index = (out.next_slot + offset) % FRAME_SLOTS;
+    if out.slots[index].pending.id != 0 { continue; }
+
+    let snapshot = scene::latch(state, surface, out.last);
+    guard core::is_set(snapshot.image) else { return Redraw.Unchanged; }
+
+    out.latched += 1;
+    var frame = Submission {
+      latch: out.latched,
+      snapshot: snapshot,
+      ..
+    };
+    defer if frame.id == 0 { release_submission(device, state, out.samples, frame); }
+
+    guard acquire_sample(device, state, out, frame) else { return Redraw.Failed; }
+    let slot .= out.slots[index];
+    let texture .= out.samples[frame.sample].texture;
+    guard record_redraw(device, slot, out.pipeline, texture, frame) else { return Redraw.Failed; }
+
+    let result = Submit(device.queue, slot.cmd, slot.fence, 0);
+    guard check_result("vkQueueSubmit2", result) else { return Redraw.Failed; }
+
+    out.submitted += 1;
+    frame.id = out.submitted;
+    slot.pending = frame;
+    out.last = snapshot;
+    out.next_slot = (index + 1) % FRAME_SLOTS;
+    return Redraw.Submitted;
+  }
+
+  return Redraw.Busy;
+}
+
+// Checks the original submission before touching a potentially reused fence.
+//
+// **Parameters**
+//
+// - `device` — Graphics device.
+// - `state` — Owner of retained pixels.
+// - `out` — Output on which the ID was issued.
+// - `id` — Submission serial, independent of all client and slot indices.
+// - `timeout` — Zero during dispatch. Only shutdown may wait.
+//
+// **Returns**
+//
+// `Stale` for an unknown or consumed serial.
+// `Pending` when the fence has not signaled.
+// `Retired` after dropping all uses exactly once.
+// `Failed` on driver failure, retaining unproven uses.
+fn retire_submission(device: const Device&, state: core::State&, out: Offscreen&, id: u64, timeout: u64) -> Retirement {
+  for &slot in out.slots {
+    if id == 0 || slot.pending.id != id { continue; }
+
+    let status = vk::wait_fence(device.handle, slot.fence, timeout);
+    if status == vk::TIMEOUT { return Retirement.Pending; }
+    guard check_result("render fence", status) else { return Retirement.Failed; }
+
+    release_submission(device, state, out.samples, slot.pending);
+    out.retired += 1;
+    return Retirement.Retired;
+  }
+
+  return Retirement.Stale;
+}
+
+// Drains accepted work before destroying its targets and shared pipeline.
+//
+// **Parameters**
+//
+// - `device` — Allocating device.
+// - `state` — Private pixel owner, still alive during shutdown.
+// - `out` — Output to drain and close.
+//
+// **Returns**
+//
+// `true` on clean shutdown.
+// `false` if completion could not be established, preserving outstanding resources.
+fn close_offscreen(device: const Device&, state: core::State&, out: Offscreen&) -> bool {
+  for i in FRAME_SLOTS {
+    let id = out.slots[i].pending.id;
+    if id == 0 { continue; }
+
+    guard retire_submission(device, state, out, id, vk::WAIT_FOREVER) == Retirement.Retired else { return false; }
+  }
+
+  destroy_slots(device, out);
+  return true;
+}

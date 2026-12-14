@@ -3,6 +3,8 @@ namespace runtime;
 
 import std;
 
+import src.render.offscreen;
+
 const DEFAULT_FRAME_INTERVAL_NS: i64 = 16_666_667;
 const MAX_COMPLETIONS: i64 = 128;
 const NS_PER_MS: i64 = 1_000_000;
@@ -49,6 +51,11 @@ root struct Loop {
   next_completion_id: u64 = 1,
   completions: Completion[>..] = [],
   stats: Stats = Stats {},
+  // the controlled offscreen backend borrows a device until its last submission drains
+  device: render::Device&? = null,
+  output: render::Offscreen = render::Offscreen {},
+  surface: core::Handle = core::Handle {},
+  recheck_ns: i64 = 0,
 }
 
 // Reports whether completion `left` precedes `right` in strict ascending `(due_ns, id)` order.
@@ -358,7 +365,7 @@ fn poll_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
   if srv.buffered_mask != 0 || srv.flush_mask != 0 { return 0; }
 
   let has_frames = core::has_repaint_batches(srv, state);
-  if !has_frames && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
+  if rt.recheck_ns == 0 && !has_frames && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
     update_repaint_deadline(state, rt, false, 0);
     return -1;
   }
@@ -374,6 +381,10 @@ fn poll_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
 
   if rt.completions.len > 0 {
     earliest = min(earliest, rt.completions[0].due_ns);
+  }
+
+  if rt.recheck_ns != 0 {
+    earliest = min(earliest, rt.recheck_ns);
   }
 
   var mask = srv.close_deadline_mask;

@@ -50,7 +50,7 @@ fn test_full_redraw_replaces_previous_pixels(t: goosetest::Test&) {
   // an odd row width and asymmetric colors expose stride, orientation and channel mistakes
   var pixels: u8[140] = [0; 140];
 
-  let pattern = true;
+  let pattern = Control.Pattern;
   draw_and_read(t, device, target, pattern, pixels);
 
   let rows = ["RRR....", "RRR.GG.", "....GG.", ".BBBB..", "......."];
@@ -70,7 +70,7 @@ fn test_full_redraw_replaces_previous_pixels(t: goosetest::Test&) {
   }
 
   // a second full clear must discard every pixel of the first frame
-  let clear = false;
+  let clear = Control.White;
   draw_and_read(t, device, target, clear, pixels);
 
   for byte in pixels {
@@ -154,17 +154,24 @@ fn draw_and_read<Scene>(
   vk::copy_mapped_bytes(mapped, pixels[0], pixels.len as u64);
 }
 
-// Records the original clear-only control frames.
+// Existing preserves an already submitted color pass for test-only readback.
+enum Control {
+  Pattern,
+  White,
+  Existing,
+}
+
+// Records a control frame or leaves the completed target untouched.
 //
 // **Parameters**
 //
 // - `cmd` — Recording command buffer.
 // - `target` — Active test attachment.
-// - `pattern` — Selects the asymmetric pattern or a white clear.
-fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, pattern: bool) {
-  if pattern {
+// - `control` — Selects a pattern, a white clear or an existing pass.
+fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: Control) {
+  if control == Control.Pattern {
     render::draw_pattern(cmd, target);
-  } else {
+  } else if control == Control.White {
     let white: f32[4] = [1.0, 1.0, 1.0, 1.0];
     render::begin_redraw(cmd, target, white);
     vk::end_rendering(cmd);

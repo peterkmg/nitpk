@@ -1,5 +1,5 @@
 import src.compositor;
-import src.render.texture;
+import src.render.offscreen;
 
 fn main() {
   exit(compositor::run());

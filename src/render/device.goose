@@ -157,12 +157,13 @@ fn find_memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
 // - `device` — Empty owner populated on success.
 // - `display` — Parent display token, or zero for offscreen rendering.
 // - `window` — Parent surface token, or zero for offscreen rendering.
+// - `timeline` — Require timeline semaphores for host-controlled queue synchronization.
 //
 // **Returns**
 //
 // `true` when the graphics queue is ready.
 // `false` if already open, unsupported or initialization failed.
-fn open_device(device: Device&, display: u64 = 0, window: u64 = 0) -> bool {
+fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: bool = false) -> bool {
   // if already open, preserve the current device and all resources referencing it
   guard device.instance == 0 else { return false; }
 
@@ -187,7 +188,7 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0) -> bool {
     guard check_result("vkCreateWaylandSurfaceKHR", created) else { return false; }
   }
 
-  return select_device(device);
+  return select_device(device, timeline);
 }
 
 // Selects a graphics queue and checks presentation on the actual parent surface.
@@ -195,11 +196,12 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0) -> bool {
 // **Parameters**
 //
 // - `device` — Instance with an optional surface, populated on success.
+// - `timeline` — Whether to require and enable timeline semaphores.
 //
 // **Returns**
 //
 // `true` for a ready device, `false` on enumeration or initialization failure.
-fn select_device(device: Device&) -> bool {
+fn select_device(device: Device&, timeline: bool) -> bool {
   let nested: u32 = if device.surface != 0 { 1 } else { 0 };
   var devices: vk::PhysicalDevice[>..] = [];
   guard enumerate_devices(device.instance, devices) else { return false; }
@@ -211,10 +213,11 @@ fn select_device(device: Device&) -> bool {
     // only query core 1.3 feature structures on compatible devices
     guard vk::supports_1_3(props.version) else { continue; }
 
-    var rendering: u32 = 0;
-    var sync: u32 = 0;
-    vk::device_features(physical, rendering, sync);
-    guard rendering != 0 && sync != 0 else { continue; }
+    var features = vk::Features {};
+    vk::device_features(physical, features);
+    guard features.rendering != 0 && features.sync != 0 else { continue; }
+    guard !timeline || features.timeline != 0 else { continue; }
+    if !timeline { features.timeline = 0; }
 
     // skip devices that cannot back an optimal-tiled color target with transfer support
     var width: u32 = 0;
@@ -231,7 +234,7 @@ fn select_device(device: Device&) -> bool {
       guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else { continue; }
     }
 
-    let result = vk::create_device(physical, family as u32, rendering, sync, nested, device.handle);
+    let result = vk::create_device(physical, family as u32, features, nested, device.handle);
     guard check_result("vkCreateDevice", result) else { continue; }
 
     device.physical = physical;
