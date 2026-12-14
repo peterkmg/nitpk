@@ -1,6 +1,7 @@
 // Vulkan device selection and graphics queue ownership.
 namespace render;
 
+import .surface;
 import native.vulkan.vulkan;
 import src.log.log;
 
@@ -12,6 +13,8 @@ const TARGET_USAGE = vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC;
 // Owns the Vulkan instance and logical device. The queue belongs to the logical device.
 root struct Device {
   instance: vk::Instance = 0,
+  surface: vk::Surface = 0,
+  physical: vk::PhysicalDevice = 0,
   handle: vk::Device = 0,
   queue: vk::Queue = 0,
   family: u32 = 0,
@@ -86,11 +89,12 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
 // **Parameters**
 //
 // - `physical` — Candidate physical device.
+// - `surface` — Required presentation target, or zero for offscreen use.
 //
 // **Returns**
 //
 // Index of the first graphics family, or -1 if unavailable.
-fn find_graphics_family(physical: vk::PhysicalDevice) -> i64 {
+fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i64 {
   var count: u32 = 0;
   vk::queue_family_count(physical, count);
 
@@ -104,7 +108,13 @@ fn find_graphics_family(physical: vk::PhysicalDevice) -> i64 {
   guard check_result("vkGetPhysicalDeviceQueueFamilyProperties", result) else { return -1; }
 
   for i in count as i64 {
-    if (flags[i] & vk::QUEUE_GRAPHICS) != 0 { return i; }
+    guard (flags[i] & vk::QUEUE_GRAPHICS) != 0 else { continue; }
+    if surface == 0 { return i; }
+
+    var supported: u32 = 0;
+
+    let status = vk::surface_support(physical, i as u32, surface, supported);
+    if status == vk::SUCCESS && supported != 0 { return i; }
   }
 
   return -1;
@@ -137,15 +147,19 @@ fn find_memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
 // **Parameters**
 //
 // - `device` — Empty owner populated on success.
+// - `display` — Parent display token, or zero for offscreen rendering.
+// - `window` — Parent surface token, or zero for offscreen rendering.
 //
 // **Returns**
 //
 // `true` when the graphics queue is ready.
 // `false` if already open, unsupported or initialization failed.
-fn open_device(device: Device&) -> bool {
+fn open_device(device: Device&, display: u64 = 0, window: u64 = 0) -> bool {
   // if already open, preserve the current device and all resources referencing it
   guard device.instance == 0 else { return false; }
 
+  guard (display == 0) == (window == 0) else { return false; }
+  let nested: u32 = if display != 0 { 1 } else { 0 };
   var version: u32 = 0;
   guard check_result("vkEnumerateInstanceVersion", vk::instance_version(version)) else { return false; }
   guard vk::supports_1_3(version) else {
@@ -153,12 +167,32 @@ fn open_device(device: Device&) -> bool {
     return false;
   }
 
-  guard check_result("vkCreateInstance", vk::create_instance(vk::API_1_3, device.instance)) else { return false; }
+  let status = vk::create_instance(vk::API_1_3, nested, device.instance);
+  guard check_result("vkCreateInstance", status) else { return false; }
 
   defer if device.handle == 0 {
     close_device(device);
   }
 
+  if nested != 0 {
+    let created = vk::wayland_surface(device.instance, display, window, device.surface);
+    guard check_result("vkCreateWaylandSurfaceKHR", created) else { return false; }
+  }
+
+  return select_device(device);
+}
+
+// Selects a graphics queue and checks presentation on the actual parent surface.
+//
+// **Parameters**
+//
+// - `device` — Instance with an optional surface, populated on success.
+//
+// **Returns**
+//
+// `true` for a ready device, `false` on enumeration or initialization failure.
+fn select_device(device: Device&) -> bool {
+  let nested: u32 = if device.surface != 0 { 1 } else { 0 };
   var devices: vk::PhysicalDevice[>..] = [];
   guard enumerate_devices(device.instance, devices) else { return false; }
 
@@ -180,12 +214,18 @@ fn open_device(device: Device&) -> bool {
     let limits = vk::image_limits(physical, TARGET_FORMAT, TARGET_USAGE, width, height);
     guard limits == vk::SUCCESS else { continue; }
 
-    let family = find_graphics_family(physical);
+    let family = find_graphics_family(physical, device.surface);
     guard family >= 0 else { continue; }
 
-    let result = vk::create_device(physical, family as u32, rendering, sync, device.handle);
-    guard check_result("vkCreateDevice", result) else { return false; }
+    if nested != 0 {
+      var config = vk::SwapchainConfig {};
+      guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else { continue; }
+    }
 
+    let result = vk::create_device(physical, family as u32, rendering, sync, nested, device.handle);
+    guard check_result("vkCreateDevice", result) else { continue; }
+
+    device.physical = physical;
     device.max_width = min(width, props.framebuffer_width);
     device.max_height = min(height, props.framebuffer_height);
     device.family = family as u32;
@@ -222,6 +262,11 @@ fn close_device(device: Device&) {
     device.family = 0;
   }
 
+  if device.surface != 0 {
+    vk::destroy_surface(device.instance, device.surface);
+    device.surface = 0;
+  }
+  device.physical = 0;
   device.memory_count = 0;
   device.max_width = 0;
   device.max_height = 0;

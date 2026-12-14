@@ -82,6 +82,9 @@ fn step(
   for i in n as i64 {
     let ev = events[i];
     match ev.tag {
+      wire::TAG_PARENT => {
+        srv.running = false;
+      },
       wire::TAG_SIGNAL => {
         if linux::signalfd_drain(srv.sig_fd) { srv.running = false; }
       },
@@ -120,7 +123,7 @@ fn step(
   return true;
 }
 
-// Runs the compositor epoll event loop until a shutdown signal (`SIGINT`/`SIGTERM`) arrives,
+// Runs the compositor epoll event loop until a shutdown signal or parent worker exit,
 // coordinating client I/O, repaint pacing, completions, deferred flushes, and close expiration,
 // and retiring any remaining completions before returning.
 //
@@ -133,7 +136,7 @@ fn step(
 //
 // **Returns**
 //
-// `true` on clean signal-driven shutdown.
+// `true` on shutdown. The caller collects the parent worker result separately.
 // `false` on fatal `epoll_wait` failure.
 fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&) -> bool {
   var rt = Loop {};

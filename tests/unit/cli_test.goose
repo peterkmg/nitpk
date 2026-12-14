@@ -67,3 +67,24 @@ fn test_socket_name_validation(t: goosetest::Test&) {
   var with_nul: u8[4] = ['w', 'l', 0, '0'];
   t.assert_false(wire::is_valid_socket_name(with_nul));
 }
+
+fn test_explicit_parent_display(t: goosetest::Test&) {
+  var opts = cli::Options {};
+  t.assert_true(cli::parse(["nitpk", "--nested", "wayland-7"], opts));
+  t.assert_true(opts.display == "wayland-7");
+  t.assert_true(opts.socket_name == "wayland-nitpk");
+  t.assert_true(cli::parse(["nitpk", "--nested", "/private/wayland-1"], opts));
+  t.assert_true(opts.display == "/private/wayland-1");
+  t.assert_true(cli::parse(["nitpk"], opts));
+  t.assert_eq(0, opts.display.len);
+  t.assert_false(cli::parse(["nitpk", "--nested"], opts));
+  t.assert_false(cli::parse(["nitpk", "--nested", ""], opts));
+  t.assert_false(cli::parse(["nitpk", "--nested", "../other"], opts));
+  t.assert_false(cli::parse(["nitpk", "--nested", "/path\0suffix"], opts));
+
+  // leave space for the terminating NUL in sockaddr_un.sun_path
+  var path: u8[108] = ['a'; 108];
+  path[0] = '/';
+  t.assert_true(cli::parse(["nitpk", "--nested", path[..107]], opts));
+  t.assert_false(cli::parse(["nitpk", "--nested", path[..]], opts));
+}

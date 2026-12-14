@@ -18,17 +18,20 @@ fn test_target_allocation_rollback(t: goosetest::Test&) {
   let empty = render::Target {};
   let count = device.memory_count;
   device.memory_count = 0;
+
   let opened = {
     let level = log::get_level();
     defer log::set_level(level);
     log::set_level(log::Level.Off);
     render::open_target(device, target, 7, 5)
   };
+
   t.assert_false(opened);
   t.assert_struct_eq(empty, target);
 
   device.memory_count = count;
   t.assert_true(render::open_target(device, target, 7, 5));
+
   render::close_target(device, target);
   t.assert_struct_eq(empty, target);
 }
@@ -36,15 +39,18 @@ fn test_target_allocation_rollback(t: goosetest::Test&) {
 fn test_full_redraw_replaces_previous_pixels(t: goosetest::Test&) {
   var device = render::Device {};
   t.assert_true(render::open_device(device));
+
   defer render::close_device(device);
 
   var target = render::Target {};
   t.assert_true(render::open_target(device, target, 7, 5));
+
   defer render::close_target(device, target);
 
   // an odd row width and asymmetric colors expose stride, orientation and channel mistakes
   var pixels: u8[140] = [0; 140];
   draw_and_read(t, device, target, true, pixels);
+
   let rows = ["RRR....", "RRR.GG.", "....GG.", ".BBBB..", "......."];
   for row, y in rows {
     for color, x in row {
@@ -108,8 +114,8 @@ fn draw_and_read(
   var fence: vk::Fence = 0;
   t.assert_eq(vk::SUCCESS, vk::create_fence(handle, fence));
   defer vk::destroy_fence(handle, fence);
-  t.assert_eq(vk::SUCCESS, vk::submit(device.queue, cmd, fence));
-  t.assert_eq(vk::SUCCESS, vk::wait_fence(handle, fence, 0xffffffffffffffff));
+  t.assert_eq(vk::SUCCESS, vk::submit(device.queue, cmd, fence, 0));
+  t.assert_eq(vk::SUCCESS, vk::wait_fence(handle, fence, vk::WAIT_FOREVER));
 
   var mapped: u64 = 0;
   t.assert_eq(vk::SUCCESS, vk::map_memory(handle, memory, mapped));
@@ -123,21 +129,13 @@ fn draw_and_read(
 }
 
 fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, pattern: bool, buffer: vk::Buffer) {
-  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
-  let white: f32[4] = [1.0, 1.0, 1.0, 1.0];
-  let red: f32[4] = [1.0, 0.0, 0.0, 0.0];
-  let green: f32[4] = [0.0, 1.0, 0.0, 1.0];
-  let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
-
   if pattern {
-    render::begin_redraw(cmd, target, black);
-    vk::clear_color_rect(cmd, 0, 0, 3, 2, red);
-    vk::clear_color_rect(cmd, 4, 1, 2, 2, green);
-    vk::clear_color_rect(cmd, 1, 3, 4, 1, blue);
+    render::draw_pattern(cmd, target);
   } else {
+    let white: f32[4] = [1.0, 1.0, 1.0, 1.0];
     render::begin_redraw(cmd, target, white);
+    vk::end_rendering(cmd);
   }
-  vk::end_rendering(cmd);
 
   let src = vk::LAYOUT_TRANSFER_SRC;
   vk::image_barrier(cmd, target.image, vk::LAYOUT_COLOR_ATTACHMENT, src, vk::COLOR_WRITE, vk::COPY_READ);

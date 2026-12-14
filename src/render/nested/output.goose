@@ -1,0 +1,175 @@
+// Dedicated parent worker isolates blocking WSI operations from child dispatch.
+namespace nested;
+
+import .window;
+import src.render.swapchain;
+
+// Libc expects a terminating zero even for an empty value.
+const WAYLAND_SOCKET = "WAYLAND_SOCKET\0";
+const WAYLAND_DISPLAY = "WAYLAND_DISPLAY\0";
+const EMPTY_VALUE = "\0";
+const SHUTDOWN_GRACE_MS: i64 = 1000;
+
+// Main thread's endpoint. Closing the socket wakes a sleeping worker and vice versa.
+struct Output {
+  control: i32 = -1,
+  interrupt: i32 = -1,
+  worker: i64 = 0,
+}
+
+// Terminal status sent by the single parent worker.
+struct WorkerResult {
+  success: bool,
+}
+
+// Runs parent dispatch and draws only after a configure or a deferred acquisition.
+//
+// **Parameters**
+//
+// - `fd` — Connected display descriptor transferred to libwayland.
+// - `stop` — Worker end of the shutdown socket.
+//
+// **Returns**
+//
+// `true` on window close or local shutdown, `false` on parent or driver failure.
+fn run_output(fd: i32, stop: i32) -> bool {
+  var window = Window {
+    display: parent::connect_fd(fd)
+  };
+
+  guard window.display != 0 else { return false; }
+  defer close_window(window);
+
+  let epfd = linux::epoll_create();
+  guard epfd >= 0 else { return false; }
+  defer linux::close_fd(epfd);
+
+  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, TAG_DISPLAY) &&
+    linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, stop, linux::EPOLLIN, TAG_STOP) else { return false; }
+
+  window.registry = parent::registry(window.display);
+  window.callback = parent::sync(window.display);
+
+  guard window.registry != 0 && window.callback != 0 else { return false; }
+
+  // the first configure establishes the surface and its initial extent
+  guard wait_for_redraw(window, epfd, fd) else { return false; }
+  if window.closed { return true; }
+
+  var device = render::Device {};
+  guard render::open_device(device, window.display, window.surface) else { return false; }
+  defer {
+    render::close_device(device);
+    log::debug("nested", "destroyed device and surface");
+  }
+
+  var presenter = render::Presenter {};
+  guard render::open_presenter(device, presenter) else { return false; }
+  defer render::close_presenter(device, presenter);
+
+  var recreate = true;
+  while !window.closed {
+    guard render::retire_frame(device.handle, presenter) else { return false; }
+
+    if recreate || window.width != presenter.width || window.height != presenter.height {
+      guard render::replace_swapchain(device, presenter, window.width, window.height) else { return false; }
+      recreate = false;
+    }
+
+    match render::present_pattern(device, presenter) {
+      Queued => { window.redraw = false; },
+      Retry => {},
+      Recreate => { recreate = true; },
+      Failed => { return false; },
+    }
+
+    guard wait_for_redraw(window, epfd, fd) else { return false; }
+  }
+
+  return true;
+}
+
+// Reports the terminal status before waking the server.
+//
+// **Parameters**
+//
+// - `fd` — Parent Wayland connection.
+// - `stop` — Shutdown socket owned by the worker.
+thread_fn worker(fd: i32, stop: i32) {
+  defer linux::close_fd(stop);
+
+  let ok = run_output(fd, stop);
+  if !ok { log::error("nested", "parent connection or presentation failed"); }
+
+  qput(WorkerResult {
+    success: ok
+  });
+}
+
+// Starts a worker with exclusive ownership of the connected parent socket.
+//
+// **Parameters**
+//
+// - `output` — Empty main thread endpoint.
+// - `fd` — Connected display descriptor, consumed on success.
+// - `epfd` — Child server epoll instance.
+// - `tag` — Reserved tag for parent shutdown.
+//
+// **Returns**
+//
+// `true` once the worker owns the display, `false` if setup failed.
+fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
+  // implicit Vulkan layers can open a second display and block outside our shutdown path
+  // an empty display prevents libwayland from falling back to wayland-0
+  guard linux::unsetenv(WAYLAND_SOCKET[0]) == 0 else { return false; }
+  guard linux::setenv(WAYLAND_DISPLAY[0], EMPTY_VALUE[0], 1) == 0 else { return false; }
+
+  var pair: i32[2] = [-1; 2];
+  let flags = linux::SOCK_STREAM | linux::SOCK_CLOEXEC;
+
+  guard linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]) == 0 else { return false; }
+
+  // retain a stable descriptor to wake a driver blocked on a private Wayland queue
+  let interrupt = linux::dup_fd_cloexec(fd, 0);
+
+  guard interrupt >= 0 && linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, pair[0], linux::EPOLLIN, tag) else {
+    linux::close_fd(interrupt);
+    linux::close_fd(pair[0]);
+    linux::close_fd(pair[1]);
+    return false;
+  }
+
+  output.interrupt = interrupt;
+  output.control = pair[0];
+  output.worker = thread_spawn(worker, fd, pair[1]);
+
+  return true;
+}
+
+// Wakes the parent worker and collects its result.
+//
+// **Parameters**
+//
+// - `output` — Main thread endpoint, including an unused headless endpoint.
+//
+// **Returns**
+//
+// `true` for headless mode or clean shutdown, `false` after a parent failure.
+fn stop(output: Output&) -> bool {
+  guard output.control >= 0 else { return true; }
+
+  linux::close_fd(output.control);
+  output.control = -1;
+
+  let result, finished = qget<WorkerResult>(SHUTDOWN_GRACE_MS);
+  if !finished {
+    log::warn("nested", "interrupting stalled parent during shutdown");
+    linux::shutdown(output.interrupt, linux::SHUT_RDWR);
+  }
+
+  linux::close_fd(output.interrupt);
+  output.interrupt = -1;
+  thread_wait(output.worker);
+
+  return if finished { result.success } else { qget<WorkerResult>().success };
+}

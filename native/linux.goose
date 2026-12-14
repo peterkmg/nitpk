@@ -5,6 +5,7 @@ import std;
 import .linux.errno;
 import .linux.fcntl;
 import .linux.signal;
+import .linux.stdlib;
 import .linux.sys_epoll;
 import .linux.sys_file;
 import .linux.sys_signalfd;

@@ -1,15 +1,17 @@
 // Command-line argument parsing for nitpk.
 namespace cli;
 
+import native.linux;
 import src.log.log;
 import src.wire.socket_name;
 
-const USAGE = "usage: nitpk [--socket NAME] [--ready-fd FD] [--log-level LEVEL] [--log-stats]\n";
+const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY] [--ready-fd FD] [--log-level LEVEL] [--log-stats]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
 
 // Parsed command-line configuration for compositor startup.
 struct Options {
   socket_name: u8[..wire::MAX_SOCKET_NAME] = [],
+  display: u8[..linux::MAX_UNIX_PATH] = [],
   ready_fd: i32 = -1,
   log_level: log::Level = log::Level.Info,
   has_log_level: bool = false,
@@ -66,6 +68,17 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
 
       out.socket_name.clear();
       out.socket_name.append(argv[i]);
+    } else if arg == "--nested" {
+      guard i + 1 < argv.len else { return false; }
+
+      i += 1;
+
+      let name = argv[i];
+      guard name.len > 0 && name.len <= linux::MAX_UNIX_PATH && position(name, 0) < 0 else { return false; }
+      guard name[0] == '/' || wire::is_valid_socket_name(name) else { return false; }
+
+      out.display.clear();
+      out.display.append(name);
     } else if arg == "--ready-fd" {
       // if --ready-fd has no following value, fail parsing
       guard i + 1 < argv.len else { return false; }

@@ -7,6 +7,7 @@ import .cli.parse;
 import .core.dispatch;
 import .core.state;
 import .log.log;
+import .render.nested.output;
 import .runtime.event_loop;
 import .wire.server;
 import native.linux;
@@ -39,19 +40,19 @@ fn notify_ready(fd: i32, socket_name: const u8[:]) -> bool {
 // **Parameters**
 //
 // - `srv` — Server state initialized with open epoll, signalfd, lock, and listening descriptors.
+// - `output` — Optional parent worker endpoint.
 // - `opts` — Parsed CLI options supplying socket_name and optional ready_fd.
 //
 // **Returns**
 //
 // `true` if the server is listening and readiness was signaled.
 // `false` on any startup failure.
-fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
+fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Options&) -> bool {
   var ready_fd: i32 = -1;
   if opts.ready_fd >= 0 {
     // acquire --ready-fd before opening server descriptors so fd numbers cannot collide
     ready_fd = linux::take_ready_fd(opts.ready_fd);
 
-    // if --ready-fd is closed or invalid, log error and abort startup
     guard ready_fd >= 0 else {
       log::error("compositor", "invalid --ready-fd descriptor");
       return false;
@@ -62,21 +63,39 @@ fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
 
   var runtime_dir: u8[>..] = [];
 
-  // if XDG_RUNTIME_DIR is missing or empty, log error and abort startup
   guard env("XDG_RUNTIME_DIR", runtime_dir) && runtime_dir.len > 0 else {
     log::error("compositor", "XDG_RUNTIME_DIR is not set");
     return false;
   }
 
-  // if lock acquisition, runtime dir check, or socket bind fails, log error and abort startup
+  // connect before binding our listener, even if the caller supplied an absolute alias
+  var parent_fd: i32 = -1;
+  defer linux::close_fd(parent_fd);
+  if opts.display.len != 0 {
+    parent_fd = nested::connect_display(runtime_dir, opts.display);
+    guard parent_fd >= 0 else {
+      log::error("nested", "failed to connect to parent display");
+      return false;
+    }
+  }
+
   guard wire::open_server(srv, runtime_dir, opts.socket_name) else {
     log::error("compositor", "failed to open Wayland listening socket");
     return false;
   }
 
-  // if writing readiness line fails, close and unlink server before aborting startup
+  if parent_fd >= 0 {
+    guard nested::start(output, parent_fd, srv.epfd, wire::TAG_PARENT) else {
+      wire::close_server(srv);
+      return false;
+    }
+
+    parent_fd = -1;
+  }
+
   guard notify_ready(ready_fd, opts.socket_name) else {
     log::error("compositor", "failed to signal readiness");
+    nested::stop(output);
     wire::close_server(srv);
     return false;
   }
@@ -97,7 +116,7 @@ fn start_server(srv: wire::Server&, opts: const cli::Options&) -> bool {
 //
 // **Returns**
 //
-// Process exit status (0 on clean shutdown, 1 on CLI, startup, or fatal epoll error).
+// Process exit status (0 on clean shutdown, 1 on CLI, startup, parent or fatal epoll error).
 fn run() -> i32 {
   var opts = cli::Options {};
 
@@ -122,7 +141,8 @@ fn run() -> i32 {
 
   let ok = {
     // if server startup fails, exit immediately with status 1
-    guard start_server(srv, opts) else { return 1; }
+    var output = nested::Output {};
+    guard start_server(srv, output, opts) else { return 1; }
 
     // tear down active clients before closing server so epoll and wire tables stay valid
     defer {
@@ -135,7 +155,9 @@ fn run() -> i32 {
       wire::close_server(srv);
     }
 
-    runtime::run(srv, rx_pool, tx_pool, state)
+    let served = runtime::run(srv, rx_pool, tx_pool, state);
+    let stopped = nested::stop(output);
+    served && stopped
   };
 
   if opts.log_stats {

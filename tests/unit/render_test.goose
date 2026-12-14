@@ -1,9 +1,9 @@
-// Vulkan memory selection with synthetic device properties.
+// Vulkan memory selection, surface configuration and presentation lifetimes.
 namespace render_test;
 
 import goosetest;
 import native.vulkan.vulkan;
-import src.render.device;
+import src.render.swapchain;
 
 namespace vk = vulkan;
 
@@ -19,4 +19,89 @@ fn test_find_memory_type_checks_mask_and_flags(t: goosetest::Test&) {
   t.assert_eq(31, render::find_memory_type(device, 0x80000002, required));
   t.assert_eq(-1, render::find_memory_type(device, 2, required));
   t.assert_eq(1, render::find_memory_type(device, 2, vk::MEMORY_HOST_VISIBLE));
+}
+
+fn test_swapchain_capabilities(t: goosetest::Test&) {
+  var caps = vk::Capabilities {
+    width: vk::VARIABLE_EXTENT,
+    height: vk::VARIABLE_EXTENT,
+    min_width: 8,
+    min_height: 8,
+    max_width: 800,
+    max_height: 600,
+    min_count: 2,
+    max_count: 2,
+    transform: 1,
+    usage: vk::IMAGE_COLOR_ATTACHMENT,
+    alpha: vk::ALPHA_OPAQUE,
+  };
+
+  let formats = [
+    vk::SurfaceFormat {
+      format: vk::FORMAT_BGRA8_UNORM
+    },
+    vk::SurfaceFormat {
+      format: vk::FORMAT_RGBA8_UNORM,
+      space: 1
+    },
+    vk::SurfaceFormat {
+      format: vk::FORMAT_RGBA8_UNORM
+    },
+  ];
+
+  var config = vk::SwapchainConfig {};
+  t.assert_true(render::choose_config(caps, formats[..2], 900, 2, config));
+  t.assert_eq(vk::FORMAT_BGRA8_UNORM, config.format);
+  t.assert_eq(800, config.width);
+  t.assert_eq(8, config.height);
+  t.assert_eq(2, config.count);
+
+  caps.max_count = 0;
+  caps.width = 700;
+  caps.height = 500;
+  t.assert_true(render::choose_config(caps, formats, 400, 300, config));
+  t.assert_eq(vk::FORMAT_RGBA8_UNORM, config.format);
+  t.assert_eq(700, config.width);
+  t.assert_eq(500, config.height);
+  t.assert_eq(3, config.count);
+  t.assert_eq(vk::FIFO, config.mode);
+
+  let valid = config;
+  t.assert_false(render::choose_config(caps, formats[1..2], 400, 300, config));
+
+  caps.usage = vk::IMAGE_TRANSFER_SRC;
+  t.assert_false(render::choose_config(caps, formats, 400, 300, config));
+
+  caps.usage = vk::IMAGE_COLOR_ATTACHMENT;
+  caps.alpha = 0;
+  t.assert_false(render::choose_config(caps, formats, 400, 300, config));
+
+  caps.alpha = vk::ALPHA_OPAQUE;
+  caps.width = 0;
+  t.assert_false(render::choose_config(caps, formats, 400, 300, config));
+  t.assert_struct_eq(valid, config);
+}
+
+fn test_rejected_present_still_owns_its_wait(t: goosetest::Test&) {
+  let acquired = [vk::SUCCESS, vk::SUBOPTIMAL];
+  for result in acquired {
+    t.assert_true(render::has_image(result));
+    t.assert_true(render::has_present_wait(result));
+  }
+
+  let unavailable = [vk::NOT_READY, vk::TIMEOUT, vk::OUT_OF_DATE, vk::SURFACE_LOST];
+  for result in unavailable {
+    t.assert_false(render::has_image(result));
+  }
+
+  t.assert_true(render::has_present_wait(vk::OUT_OF_DATE));
+  t.assert_true(render::has_present_wait(vk::SURFACE_LOST));
+  t.assert_false(render::has_present_wait(-1));
+
+  // a completed render alone cannot release views or reuse the semaphore
+  var device = render::Device {};
+  var out = render::Presenter {};
+  out.queued = true;
+  t.assert_false(render::replace_swapchain(device, out, 700, 500));
+  t.assert_true(render::present_pattern(device, out) == render::FrameResult.Failed);
 }

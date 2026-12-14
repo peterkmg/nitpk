@@ -95,6 +95,86 @@ def run_references(client, root):
             probe(client, session)
 
 
+def run_nested(server, client, root):
+    """Resize a real parent, suspend its dispatch, then lose it with a queued frame."""
+    log = root / "nested.log"
+    proc = None
+    try:
+        with compositor(root, "jay", ["jay", "run", "--backends", "headless"]) as env:
+            # Jay's control tools resolve a name inside the private runtime directory.
+            env["WAYLAND_DISPLAY"] = Path(env["WAYLAND_DISPLAY"]).name
+
+            def jay(*args):
+                return subprocess.check_output(["jay", *args], env=env, timeout=5)
+
+            jay("randr", "virtual-output", "create", "nitpk")
+            jay("randr", "output", "VO-nitpk", "enable")
+            parent_pid = int(jay("pid"))
+            validated = {**env, "VK_LOADER_LAYERS_ENABLE": "VK_LAYER_KHRONOS_validation",
+                         "VK_LAYER_VALIDATE_SYNC": "1", "VK_LOADER_DEBUG": "layer"}
+            with log.open("w") as output:
+                proc = subprocess.Popen(
+                    [server, "--nested", env["WAYLAND_DISPLAY"], "--log-level", "debug", "--log-stats"],
+                    env=validated, stdout=output, stderr=output,
+                )
+
+            def wait_present(width):
+                deadline = time.monotonic() + 10
+                while proc.poll() is None and time.monotonic() < deadline:
+                    _, _, frame = log.read_text(errors="replace").partition(f"width={width} ")
+                    if any("present ns=" in line and "result=0 " in line for line in frame.splitlines()):
+                        return
+                    time.sleep(0.02)
+                raise RuntimeError(f"no successful present at width {width}")
+
+            wait_present(800)
+            jay("randr", "output", "VO-nitpk", "mode", "980", "736", "60")
+            wait_present(980)
+            child = {**env, "WAYLAND_DISPLAY": "wayland-nitpk"}
+            os.kill(parent_pid, signal.SIGSTOP)
+            try:
+                deadline = time.monotonic() + 2
+                while "State:\tT" not in Path(f"/proc/{parent_pid}/status").read_text():
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("Jay did not stop")
+                    time.sleep(0.005)
+                start = time.monotonic()
+                subprocess.run([client], env=child, timeout=3, check=True)
+                print(f"Child probe with Jay stopped took {time.monotonic() - start:.3f}s", flush=True)
+            finally:
+                os.kill(parent_pid, signal.SIGCONT)
+            jay("randr", "output", "VO-nitpk", "mode", "840", "636", "60")
+            wait_present(840)
+            os.kill(parent_pid, signal.SIGTERM)
+            if proc.wait(timeout=5) != 1:
+                raise RuntimeError("parent loss should terminate nested mode with an error")
+            if (Path(env["XDG_RUNTIME_DIR"]) / "wayland-nitpk").exists():
+                raise RuntimeError("child socket survived parent loss")
+        trace = log.read_text(errors="replace")
+        print(trace, flush=True)
+        if 'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in trace:
+            raise RuntimeError("validation layer did not load")
+        for token in ("Validation Error", "Validation Warning", "VUID-", "SYNC-HAZARD"):
+            if token in trace:
+                raise RuntimeError(f"Vulkan diagnostic found: {token}")
+        # Each submitted frame needs both fences, including the last one at shutdown.
+        frames = trace.count("present ns=")
+        if frames != trace.count("render complete") or frames != trace.count("present resources retired"):
+            raise RuntimeError("incomplete frame retirement")
+        for token in ("destroyed swapchain", "destroyed device and surface", "disconnected parent",
+                      "live_core_objects=0 live_wire_objects=0 live_clients=0"):
+            if token not in trace:
+                raise RuntimeError(f"missing cleanup: {token}")
+    except Exception:
+        if log.exists():
+            print(log.read_text(errors="replace")[-4000:], file=sys.stderr)
+        raise
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def run_nitpk(server, probe_client, root):
     work = root / "nitpk"
     runtime = work / "runtime"
@@ -132,6 +212,16 @@ def run_nitpk(server, probe_client, root):
             lock_path = Path(f"{socket_path}.lock")
             if not socket_path.is_socket():
                 raise RuntimeError(f"nitpk socket missing at {socket_path}")
+
+            # Opening the parent first prevents a loop through our own listener.
+            own = runtime / "wayland-self"
+            nested = subprocess.run(
+                [server, "--socket", own.name, "--nested", own],
+                env={**env, "WAYLAND_DISPLAY": str(socket_path), "WAYLAND_SOCKET": "999"},
+                capture_output=True, timeout=5,
+            )
+            if nested.returncode != 1 or own.exists() or b"failed to connect to parent" not in nested.stderr:
+                raise RuntimeError("nested startup accepted its own socket")
 
             # Verify a second instance on the same socket fails without unlinking the live socket.
             print("nitpk (socket collision)", flush=True)
@@ -250,7 +340,7 @@ def run_nitpk(server, probe_client, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("display", "references", "nitpk"))
+    parser.add_argument("target", choices=("display", "references", "nitpk", "nested"))
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     # Hyprland also places Unix sockets below this path. Keep it short.
@@ -267,4 +357,5 @@ if __name__ == "__main__":
         else:
             nitpk_build = root / "nitpk-build"
             subprocess.run(["just", "_build-nitpk", nitpk_build], check=True, cwd=repo, env=env)
-            run_nitpk(nitpk_build / "nitpk", client, root)
+            run = run_nested if args.target == "nested" else run_nitpk
+            run(nitpk_build / "nitpk", client, root)

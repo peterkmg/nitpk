@@ -14,6 +14,7 @@ type CommandPool = u64;
 type CommandBuffer = u64;
 type Fence = u64;
 
+const WAIT_FOREVER: u64 = 0xffffffffffffffff;
 const SUCCESS: i32 = 0;
 const INCOMPLETE: i32 = 5;
 const API_1_3: u32 = (1 << 22) | (3 << 12);
@@ -111,7 +112,7 @@ fn property_text(bytes: const u8[:]) -> const u8[:] {
 
 extern fn instance_version(version: u32&) -> i32 = "vkEnumerateInstanceVersion";
 
-extern fn create_instance(version: u32, instance: Instance&) -> i32 = "shim_vk_create_instance";
+extern fn create_instance(version: u32, nested: u32, instance: Instance&) -> i32 = "shim_vk_create_instance";
 
 extern fn destroy_instance(instance: Instance) = "shim_vk_destroy_instance";
 
@@ -138,6 +139,7 @@ extern fn create_device(
   family: u32,
   rendering: u32,
   sync: u32,
+  nested: u32,
   device: Device&,
 ) -> i32 = "shim_vk_create_device";
 
@@ -260,6 +262,134 @@ extern fn create_fence(device: Device, fence: Fence&) -> i32 = "shim_vk_create_f
 
 extern fn destroy_fence(device: Device, fence: Fence) = "shim_vk_destroy_fence";
 
-extern fn submit(queue: Queue, cmd: CommandBuffer, fence: Fence) -> i32 = "shim_vk_submit";
+extern fn submit(queue: Queue, cmd: CommandBuffer, fence: Fence, signal: Semaphore) -> i32 = "shim_vk_submit";
 
 extern fn wait_fence(device: Device, fence: Fence, timeout: u64) -> i32 = "shim_vk_wait_fence";
+
+// Wayland presentation and swapchain maintenance.
+type Surface = u64;
+type Swapchain = u64;
+type Semaphore = u64;
+
+const NOT_READY: i32 = 1;
+const TIMEOUT: i32 = 2;
+const SUBOPTIMAL: i32 = 1000001003;
+const OUT_OF_DATE: i32 = -1000001004;
+const SURFACE_LOST: i32 = -1000000000;
+const FORMAT_BGRA8_UNORM: i32 = 44;
+const LAYOUT_PRESENT: i32 = 1000001002;
+const COLOR_SPACE_SRGB_NONLINEAR: i32 = 0;
+const VARIABLE_EXTENT: u32 = 0xffffffff;
+const ALPHA_OPAQUE: u32 = 1;
+const FIFO: i32 = 2;
+
+struct Extension {
+  name: u8[256] = [0; 256],
+  version: u32 = 0,
+}
+
+struct SurfaceFormat {
+  format: i32 = 0,
+  space: i32 = 0,
+}
+
+struct Capabilities {
+  min_count: u32 = 0,
+  max_count: u32 = 0,
+  width: u32 = 0,
+  height: u32 = 0,
+  min_width: u32 = 0,
+  min_height: u32 = 0,
+  max_width: u32 = 0,
+  max_height: u32 = 0,
+  layers: u32 = 0,
+  transforms: u32 = 0,
+  transform: u32 = 0,
+  alpha: u32 = 0,
+  usage: u32 = 0,
+}
+
+struct SwapchainConfig {
+  count: u32 = 0,
+  format: i32 = 0,
+  width: u32 = 0,
+  height: u32 = 0,
+  usage: u32 = 0,
+  transform: u32 = 0,
+  alpha: u32 = 0,
+  mode: i32 = 0,
+}
+
+extern fn wayland_surface(
+  instance: Instance,
+  display: u64,
+  surface: u64,
+  out: Surface&,
+) -> i32 = "shim_vk_wayland_surface";
+
+extern fn destroy_surface(instance: Instance, surface: Surface) = "shim_vk_destroy_surface";
+
+extern fn surface_support(
+  physical: PhysicalDevice,
+  family: u32,
+  surface: Surface,
+  supported: u32&,
+) -> i32 = "shim_vk_surface_support";
+
+extern fn extension_count(physical: PhysicalDevice, count: u32&) -> i32 = "shim_vk_extension_count";
+
+extern fn device_extensions(
+  physical: PhysicalDevice,
+  count: u32&,
+  first: Extension&,
+) -> i32 = "shim_vk_device_extensions";
+
+extern fn maintenance_feature(physical: PhysicalDevice) -> u32 = "shim_vk_maintenance_feature";
+
+extern fn surface_caps(physical: PhysicalDevice, surface: Surface, caps: Capabilities&) -> i32 = "shim_vk_surface_caps";
+
+extern fn format_count(physical: PhysicalDevice, surface: Surface, count: u32&) -> i32 = "shim_vk_format_count";
+
+extern fn surface_formats(
+  physical: PhysicalDevice,
+  surface: Surface,
+  count: u32&,
+  first: SurfaceFormat&,
+) -> i32 = "shim_vk_surface_formats";
+
+extern fn create_swapchain(
+  device: Device,
+  surface: Surface,
+  config: const SwapchainConfig&,
+  old: Swapchain,
+  out: Swapchain&,
+) -> i32 = "shim_vk_swapchain";
+
+extern fn destroy_swapchain(device: Device, chain: Swapchain) = "shim_vk_destroy_swapchain";
+
+extern fn image_count(device: Device, chain: Swapchain, count: u32&) -> i32 = "shim_vk_image_count";
+
+extern fn swapchain_images(
+  device: Device,
+  chain: Swapchain,
+  count: u32&,
+  first: Image&,
+) -> i32 = "shim_vk_swapchain_images";
+
+extern fn create_semaphore(device: Device, out: Semaphore&) -> i32 = "shim_vk_create_semaphore";
+
+extern fn destroy_semaphore(device: Device, sem: Semaphore) = "shim_vk_destroy_semaphore";
+
+extern fn reset_fence(device: Device, fence: Fence) -> i32 = "shim_vk_reset_fence";
+
+extern fn reset_commands(device: Device, pool: CommandPool) -> i32 = "shim_vk_reset_commands";
+
+extern fn acquire(device: Device, chain: Swapchain, timeout: u64, fence: Fence, index: u32&) -> i32 = "shim_vk_acquire";
+
+extern fn present(
+  queue: Queue,
+  chain: Swapchain,
+  index: u32,
+  ready: Semaphore,
+  fence: Fence,
+) -> i32 = "shim_vk_present";

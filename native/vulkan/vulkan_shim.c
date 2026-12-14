@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
 #define DISPATCH(type, value) ((type)(uintptr_t)(value))
@@ -28,14 +29,19 @@ static_assert(sizeof(struct shim_vk_scope) == 16);
 static const VkImageSubresourceRange color_range
     = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
 
-int32_t shim_vk_create_instance(uint32_t version, uint64_t* out)
+int32_t shim_vk_create_instance(uint32_t version, uint32_t nested, uint64_t* out)
 {
   const VkApplicationInfo app = {
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
     .apiVersion = version,
   };
 
+  const char* extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+                               VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+                               VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME };
   const VkInstanceCreateInfo info = {
+    .enabledExtensionCount = nested ? 4 : 0,
+    .ppEnabledExtensionNames = extensions,
     .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     .pApplicationInfo = &app,
   };
@@ -179,7 +185,7 @@ uint32_t shim_vk_memory_type_flags(uint64_t physical, uint32_t* out)
 }
 
 int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rendering, uint32_t sync,
-                              uint64_t* out)
+                              uint32_t nested, uint64_t* out)
 {
   const float priority = 1.0f;
 
@@ -190,13 +196,22 @@ int32_t shim_vk_create_device(uint64_t physical, uint32_t family, uint32_t rende
     .pQueuePriorities = &priority,
   };
 
+  const char* extensions[]
+      = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME };
+  VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+    .swapchainMaintenance1 = nested,
+  };
   const VkPhysicalDeviceVulkan13Features core = {
+    .pNext = nested ? &maintenance : nullptr,
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
     .synchronization2 = sync,
     .dynamicRendering = rendering,
   };
 
   const VkDeviceCreateInfo info = {
+    .enabledExtensionCount = nested ? 2 : 0,
+    .ppEnabledExtensionNames = extensions,
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     .pNext = &core,
     .queueCreateInfoCount = 1,
@@ -603,14 +618,21 @@ void shim_vk_destroy_fence(uint64_t device, uint64_t fence)
   vkDestroyFence(DISPATCH(VkDevice, device), HANDLE(VkFence, fence), nullptr);
 }
 
-int32_t shim_vk_submit(uint64_t queue, uint64_t cmd, uint64_t fence)
+int32_t shim_vk_submit(uint64_t queue, uint64_t cmd, uint64_t fence, uint64_t signal)
 {
   const VkCommandBufferSubmitInfo command = {
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
     .commandBuffer = DISPATCH(VkCommandBuffer, cmd),
   };
 
+  const VkSemaphoreSubmitInfo completed = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+    .semaphore = HANDLE(VkSemaphore, signal),
+    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+  };
   const VkSubmitInfo2 info = {
+    .signalSemaphoreInfoCount = signal ? 1 : 0,
+    .pSignalSemaphoreInfos = &completed,
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
     .commandBufferInfoCount = 1,
     .pCommandBufferInfos = &command,
@@ -623,4 +645,181 @@ int32_t shim_vk_wait_fence(uint64_t device, uint64_t fence, uint64_t timeout)
 {
   const VkFence native = HANDLE(VkFence, fence);
   return vkWaitForFences(DISPATCH(VkDevice, device), 1, &native, VK_TRUE, timeout);
+}
+
+int32_t shim_vk_wayland_surface(uint64_t instance, uint64_t display, uint64_t surface,
+                                uint64_t* out)
+{
+  const VkWaylandSurfaceCreateInfoKHR info = {
+    .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+    .display = DISPATCH(struct wl_display*, display),
+    .surface = DISPATCH(struct wl_surface*, surface),
+  };
+  VkSurfaceKHR result;
+  VkResult status
+      = vkCreateWaylandSurfaceKHR(DISPATCH(VkInstance, instance), &info, nullptr, &result);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(result);
+  return status;
+}
+
+void shim_vk_destroy_surface(uint64_t instance, uint64_t surface)
+{
+  vkDestroySurfaceKHR(DISPATCH(VkInstance, instance), HANDLE(VkSurfaceKHR, surface), nullptr);
+}
+
+int32_t shim_vk_surface_support(uint64_t physical, uint32_t family, uint64_t surface,
+                                uint32_t* supported)
+{
+  return vkGetPhysicalDeviceSurfaceSupportKHR(DISPATCH(VkPhysicalDevice, physical), family,
+                                              HANDLE(VkSurfaceKHR, surface), supported);
+}
+
+int32_t shim_vk_device_extensions(uint64_t physical, uint32_t* count, void* out)
+{
+  static_assert(sizeof(VkExtensionProperties) == 260);
+  return vkEnumerateDeviceExtensionProperties(DISPATCH(VkPhysicalDevice, physical), nullptr, count,
+                                              out);
+}
+
+uint32_t shim_vk_maintenance_feature(uint64_t physical)
+{
+  VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+  };
+  VkPhysicalDeviceFeatures2 features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    .pNext = &maintenance,
+  };
+  vkGetPhysicalDeviceFeatures2(DISPATCH(VkPhysicalDevice, physical), &features);
+  return maintenance.swapchainMaintenance1;
+}
+
+int32_t shim_vk_surface_formats(uint64_t physical, uint64_t surface, uint32_t* count, void* out)
+{
+  static_assert(sizeof(VkSurfaceFormatKHR) == 8);
+  return vkGetPhysicalDeviceSurfaceFormatsKHR(DISPATCH(VkPhysicalDevice, physical),
+                                              HANDLE(VkSurfaceKHR, surface), count, out);
+}
+
+int32_t shim_vk_surface_caps(uint64_t physical, uint64_t surface, void* out)
+{
+  static_assert(sizeof(VkSurfaceCapabilitiesKHR) == 52);
+  return vkGetPhysicalDeviceSurfaceCapabilitiesKHR(DISPATCH(VkPhysicalDevice, physical),
+                                                   HANDLE(VkSurfaceKHR, surface), out);
+}
+
+struct shim_swapchain {
+  uint32_t count;
+  int32_t format;
+  uint32_t width, height, usage, transform, alpha;
+  int32_t mode;
+};
+
+int32_t shim_vk_swapchain(uint64_t device, uint64_t surface, const void* input, uint64_t old,
+                          uint64_t* out)
+{
+  struct shim_swapchain config;
+  memcpy(&config, input, sizeof(config));
+  const VkSwapchainCreateInfoKHR info = {
+    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    .surface = HANDLE(VkSurfaceKHR, surface),
+    .minImageCount = config.count,
+    .imageFormat = config.format,
+    .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+    .imageExtent = { config.width, config.height },
+    .imageArrayLayers = 1,
+    .imageUsage = config.usage,
+    .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    .preTransform = config.transform,
+    .compositeAlpha = config.alpha,
+    .presentMode = config.mode,
+    .clipped = VK_TRUE,
+    .oldSwapchain = HANDLE(VkSwapchainKHR, old),
+  };
+  VkSwapchainKHR chain;
+  VkResult status = vkCreateSwapchainKHR(DISPATCH(VkDevice, device), &info, nullptr, &chain);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(chain);
+  return status;
+}
+
+void shim_vk_destroy_swapchain(uint64_t device, uint64_t swapchain)
+{
+  vkDestroySwapchainKHR(DISPATCH(VkDevice, device), HANDLE(VkSwapchainKHR, swapchain), nullptr);
+}
+
+int32_t shim_vk_swapchain_images(uint64_t device, uint64_t swapchain, uint32_t* count, void* out)
+{
+  static_assert(sizeof(VkImage) == 8);
+  return vkGetSwapchainImagesKHR(DISPATCH(VkDevice, device), HANDLE(VkSwapchainKHR, swapchain),
+                                 count, out);
+}
+
+int32_t shim_vk_create_semaphore(uint64_t device, uint64_t* out)
+{
+  const VkSemaphoreCreateInfo info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+  VkSemaphore sem;
+  VkResult status = vkCreateSemaphore(DISPATCH(VkDevice, device), &info, nullptr, &sem);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(sem);
+  return status;
+}
+
+void shim_vk_destroy_semaphore(uint64_t device, uint64_t semaphore)
+{
+  vkDestroySemaphore(DISPATCH(VkDevice, device), HANDLE(VkSemaphore, semaphore), nullptr);
+}
+
+int32_t shim_vk_reset_fence(uint64_t device, uint64_t fence)
+{
+  VkFence native = HANDLE(VkFence, fence);
+  return vkResetFences(DISPATCH(VkDevice, device), 1, &native);
+}
+
+int32_t shim_vk_reset_commands(uint64_t device, uint64_t pool)
+{
+  return vkResetCommandPool(DISPATCH(VkDevice, device), HANDLE(VkCommandPool, pool), 0);
+}
+
+int32_t shim_vk_acquire(uint64_t device, uint64_t chain, uint64_t timeout, uint64_t fence,
+                        uint32_t* index)
+{
+  return vkAcquireNextImageKHR(DISPATCH(VkDevice, device), HANDLE(VkSwapchainKHR, chain), timeout,
+                               VK_NULL_HANDLE, HANDLE(VkFence, fence), index);
+}
+
+int32_t shim_vk_present(uint64_t queue, uint64_t chain, uint32_t index, uint64_t ready,
+                        uint64_t fence)
+{
+  const VkFence retired = HANDLE(VkFence, fence);
+  const VkSwapchainPresentFenceInfoKHR completion = {
+    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR,
+    .swapchainCount = 1,
+    .pFences = &retired,
+  };
+  const VkSwapchainKHR swapchain = HANDLE(VkSwapchainKHR, chain);
+  const VkSemaphore wait = HANDLE(VkSemaphore, ready);
+  const VkPresentInfoKHR info = {
+    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+    .pNext = &completion,
+    .waitSemaphoreCount = 1,
+    .pWaitSemaphores = &wait,
+    .swapchainCount = 1,
+    .pSwapchains = &swapchain,
+    .pImageIndices = &index,
+  };
+  return vkQueuePresentKHR(DISPATCH(VkQueue, queue), &info);
+}
+
+int32_t shim_vk_extension_count(uint64_t physical, uint32_t* count)
+{
+  return shim_vk_device_extensions(physical, count, nullptr);
+}
+
+int32_t shim_vk_format_count(uint64_t physical, uint64_t surface, uint32_t* count)
+{
+  return shim_vk_surface_formats(physical, surface, count, nullptr);
+}
+
+int32_t shim_vk_image_count(uint64_t device, uint64_t chain, uint32_t* count)
+{
+  return shim_vk_swapchain_images(device, chain, count, nullptr);
 }

@@ -4,6 +4,7 @@ const AF_UNIX: i32 = 1;
 const SOCK_STREAM: i32 = 1;
 const SOCK_CLOEXEC: i32 = 0x80000;
 const SOCK_NONBLOCK: i32 = 0x800;
+const SHUT_RDWR: i32 = 2;
 const MSG_DONTWAIT: i32 = 0x40;
 const MSG_NOSIGNAL: i32 = 0x4000;
 const MSG_CMSG_CLOEXEC: i32 = 0x40000000;
@@ -80,9 +81,7 @@ fn socket_error() -> i32 {
 // `-2` for other errors.
 fn unix_accept(listen_fd: i32) -> i32 {
   let fd = accept4(listen_fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC);
-  if fd >= 0 {
-    return fd;
-  }
+  if fd >= 0 { return fd; }
 
   return socket_error();
 }
@@ -104,9 +103,7 @@ fn socket_read(fd: i32, dst: u8[:]) -> i64 {
 
   loop {
     let n = recv(fd, dst[0], dst.len as u64, 0);
-    if n >= 0 || errno() != EINTR {
-      return n;
-    }
+    if n >= 0 || errno() != EINTR { return n; }
   }
 }
 
@@ -211,9 +208,7 @@ fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
 fn send_msg(fd: i32, buf: const u8[:], fds: const i32[:]) -> i32 {
   guard fds.len <= MAX_CMSG_FDS else { return -2; }
 
-  if buf.len == 0 {
-    return 0;
-  }
+  if buf.len == 0 { return 0; }
 
   const flags = MSG_DONTWAIT | MSG_NOSIGNAL;
 
