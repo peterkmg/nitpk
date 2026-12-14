@@ -182,7 +182,6 @@ fn commit_shm_image(
 // **Parameters**
 //
 // - `state` — Core state owning SHM buffers, backings, images, and accounting.
-// - `pixels` — Shared byte slice pool storing owned private pixel data.
 // - `buffer_handle` — Generation-checked `ShmBuffer` handle to copy from.
 // - `client_gen` — Live generation counter of the owning client (`0` if unattributed).
 // - `ReadAt` — Positional reader invoked for each contiguous or per-row read.
@@ -193,7 +192,6 @@ fn commit_shm_image(
 // `(Handle {}, error_status)` if the buffer is stale, truncated, over limit, or unreadable.
 fn copy_shm_buffer_with<ReadAt>(
   state: State&,
-  pixels: slice_pool<u8>&,
   buffer_handle: Handle,
   client_gen: u32,
 ) -> Handle, ShmCopyStatus {
@@ -225,6 +223,8 @@ fn copy_shm_buffer_with<ReadAt>(
   }
   guard status.size >= end_offset else { return Handle {}, ShmCopyStatus.BackingTruncated; }
 
+  let pixels = state.pixels;
+  guard pixels else { return Handle {}, ShmCopyStatus.LimitExceeded; }
   let dst = pixels.alloc_slice(copy_bytes);
   let pixel_off = pixels.items.range_index(dst);
   var committed = false;
@@ -254,7 +254,6 @@ fn copy_shm_buffer_with<ReadAt>(
 // **Parameters**
 //
 // - `state` — Core state owning SHM buffers, backings, images, and accounting.
-// - `pixels` — Shared byte slice pool storing owned private pixel data.
 // - `buffer_handle` — Generation-checked `ShmBuffer` handle to copy from.
 // - `client_gen` — Live generation counter of the owning client (`0` if unattributed).
 //
@@ -263,11 +262,10 @@ fn copy_shm_buffer_with<ReadAt>(
 // `(image_handle, ShmCopyStatus.Ok)` on success, or `(Handle {}, error_status)` on failure.
 fn copy_shm_buffer(
   state: State&,
-  pixels: slice_pool<u8>&,
   buffer_handle: Handle,
   client_gen: u32,
 ) -> Handle, ShmCopyStatus {
-  let img_handle, status = copy_shm_buffer_with(state, pixels, buffer_handle, client_gen) {
+  let img_handle, status = copy_shm_buffer_with(state, buffer_handle, client_gen) {
     fd,
     dst,
     offset => linux::pread_once(fd, dst, offset)
@@ -377,15 +375,16 @@ fn send_shm_buffer_release(
 // **Parameters**
 //
 // - `state` — Core state owning SHM images.
-// - `pixels` — Shared byte slice pool backing private pixel copies.
 // - `handle` — Generation-checked `ShmImage` handle.
 //
 // **Returns**
 //
 // Valid `PixelView` with dimensions, format, stride, and bytes, or an empty invalid `PixelView` if stale.
-fn view_shm_image(state: State&, pixels: slice_pool<u8>&, handle: Handle) -> PixelView {
+fn view_shm_image(state: State&, handle: Handle) -> PixelView {
   guard is_live(state.shm_images, handle) else { return PixelView {}; }
 
+  let pixels = state.pixels;
+  guard pixels else { return PixelView {}; }
   let img = state.shm_images[handle.slot];
   return PixelView {
     valid: true,
@@ -419,15 +418,16 @@ fn retain_shm_image(state: State&, handle: Handle) -> bool {
 // **Parameters**
 //
 // - `state` — Core state owning SHM images and accounting.
-// - `pixels` — Shared byte slice pool backing private pixel copies.
 // - `handle` — Generation-checked `ShmImage` handle.
 //
 // **Returns**
 //
 // `true` if a live reference was released, `false` if `handle` was stale.
-fn release_shm_image(state: State&, pixels: slice_pool<u8>&, handle: Handle) -> bool {
+fn release_shm_image(state: State&, handle: Handle) -> bool {
   guard is_live(state.shm_images, handle) else { return false; }
 
+  let pixels = state.pixels;
+  guard pixels else { return false; }
   let img .= state.shm_images[handle.slot];
   if img.ref_count > 1 {
     img.ref_count -= 1;

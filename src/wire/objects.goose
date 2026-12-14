@@ -191,7 +191,7 @@ fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u
   }
 }
 
-// Advertises all supported Wayland globals (`wl_compositor`, `xdg_wm_base`) on a newly bound `wl_registry`.
+// Advertises the globals supported by this server on a new registry.
 //
 // **Parameters**
 //
@@ -199,7 +199,8 @@ fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u
 // - `tx` — Shared transmit byte pool.
 // - `client_slot` — Client slot owning the registry.
 // - `registry_id` — Newly bound `wl_registry` object ID.
-fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, registry_id: u32) {
+// - `enable_shm` — Whether the compositor accepts SHM buffers.
+fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, registry_id: u32, enable_shm: bool) {
   wl::send_registry_global(
     srv.out_buf,
     registry_id,
@@ -216,7 +217,7 @@ fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, regist
     xdg::WM_BASE_VERSION,
   );
 
-  if srv.enable_shm {
+  if enable_shm {
     wl::send_registry_global(
       srv.out_buf,
       registry_id,

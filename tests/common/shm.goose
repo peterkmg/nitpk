@@ -109,19 +109,17 @@ fn make_backing_file(t: goosetest::Test&, size: i64, open_wronly: bool) -> i32, 
   return rw_fd, wo_fd;
 }
 
-// Initializes an epoll-backed `wire::Server` with the requested SHM and client FD flags.
+// Initializes an epoll-backed `wire::Server` with the requested client FD policy.
 //
 // **Parameters**
 //
 // - `t` — Test context for assertions.
 // - `srv` — Server to initialize.
-// - `enable_shm` — Whether `wl_shm` is advertised and bindable.
 // - `allow_fds` — Whether incoming `SCM_RIGHTS` descriptors are permitted.
-fn init_server(t: goosetest::Test&, srv: wire::Server&, enable_shm: bool, allow_fds: bool) {
+fn init_server(t: goosetest::Test&, srv: wire::Server&, allow_fds: bool) {
   srv.epfd = linux::epoll_create();
   t.assert_true(srv.epfd >= 0);
   srv.running = true;
-  srv.enable_shm = enable_shm;
   srv.allow_client_fds = allow_fds;
 }
 
@@ -222,7 +220,7 @@ fn send_create_pool(t: goosetest::Test&, p: socket_peer::Peer&, backing_fd: i32,
 // **Parameters**
 //
 // - `t` — Test context for assertions.
-// - `srv` — Running wire server with `enable_shm = true`.
+// - `srv` — Running wire server accepting client descriptors.
 // - `rx` — Shared receive byte pool.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol state.

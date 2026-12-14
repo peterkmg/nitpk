@@ -91,8 +91,9 @@ fn run_two_peer_cap_checks(t: goosetest::Test&) {
   var tx = slice_pool<u8> {};
   var pixels = slice_pool<u8> {};
   var state = core::State {};
+  state.pixels .= pixels;
   configure_tight_limits(state);
-  shm_util::init_server(t, srv, true, true);
+  shm_util::init_server(t, srv, true);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   let file_fd, _ = shm_util::make_backing_file(t, 256, false);
@@ -127,17 +128,17 @@ fn run_two_peer_cap_checks(t: goosetest::Test&) {
   let h1a, _ = core::resolve_object(srv, state, p1.slot, p1_b1, core::ObjectKind.Buffer);
   let h1b, _ = core::resolve_object(srv, state, p1.slot, p1_b2, core::ObjectKind.Buffer);
   let h2, _ = core::resolve_object(srv, state, p2.slot, p2_buf, core::ObjectKind.Buffer);
-  let img1, st1 = core::copy_shm_buffer(state, pixels, h1a, srv.clients[p1.slot].gen);
+  let img1, st1 = core::copy_shm_buffer(state, h1a, srv.clients[p1.slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, st1);
-  let _, st1b = core::copy_shm_buffer(state, pixels, h1b, srv.clients[p1.slot].gen);
+  let _, st1b = core::copy_shm_buffer(state, h1b, srv.clients[p1.slot].gen);
   t.assert_eq(core::ShmCopyStatus.LimitExceeded, st1b);
-  let _, st2_over = core::copy_shm_buffer(state, pixels, h2, srv.clients[p2.slot].gen);
+  let _, st2_over = core::copy_shm_buffer(state, h2, srv.clients[p2.slot].gen);
   t.assert_eq(core::ShmCopyStatus.LimitExceeded, st2_over);
 
-  t.assert_true(core::release_shm_image(state, pixels, img1));
-  let img2, st2_ok = core::copy_shm_buffer(state, pixels, h2, srv.clients[p2.slot].gen);
+  t.assert_true(core::release_shm_image(state, img1));
+  let img2, st2_ok = core::copy_shm_buffer(state, h2, srv.clients[p2.slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, st2_ok);
-  t.assert_true(core::release_shm_image(state, pixels, img2));
+  t.assert_true(core::release_shm_image(state, img2));
 
   var bad_resize: u8[>..] = [];
   t.assert_true(wl_req::req_shm_pool_resize(bad_resize, p2_pool, 128));

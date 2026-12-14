@@ -33,13 +33,15 @@ fn write_padded_xrgb_pattern(t: goosetest::Test&, fd: i32, offset: i64) {
   }
 }
 
-// Verifies the default server omits `wl_shm` from `wl_registry` and rejects binding `GLOBAL_SHM`.
-fn assert_shm_hidden_by_default(t: goosetest::Test&) {
+// Verifies a server missing either SHM prerequisite omits `wl_shm` from `wl_registry` and rejects binding `GLOBAL_SHM`.
+fn assert_shm_hidden(t: goosetest::Test&, allow_fds: bool, storage: bool) {
   var srv = wire::Server {};
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
-  shm_util::init_server(t, srv, false, false);
+  var pixels = slice_pool<u8> {};
+  if storage { state.pixels .= pixels; }
+  shm_util::init_server(t, srv, allow_fds);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   var peer = socket_peer::Peer {};
@@ -63,8 +65,10 @@ fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
   var srv = wire::Server {};
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
   var state = core::State {};
-  shm_util::init_server(t, srv, true, true);
+  state.pixels .= pixels;
+  shm_util::init_server(t, srv, true);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   var peer = socket_peer::Peer {};
@@ -110,7 +114,9 @@ fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
 
 fn test_shm_registry_gate_and_formats(t: goosetest::Test&) {
   let fd_base = shm_util::probe_lowest_fd(t);
-  assert_shm_hidden_by_default(t);
+  assert_shm_hidden(t, false, false);
+  assert_shm_hidden(t, true, false);
+  assert_shm_hidden(t, false, true);
   assert_shm_enabled_v1_handshake(t);
   t.assert_eq(fd_base, shm_util::probe_lowest_fd(t));
 }
@@ -152,7 +158,8 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
   var tx = slice_pool<u8> {};
   var pixels = slice_pool<u8> {};
   var state = core::State {};
-  shm_util::init_server(t, srv, true, true);
+  state.pixels .= pixels;
+  shm_util::init_server(t, srv, true);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   var peer = socket_peer::Peer {};
@@ -180,7 +187,7 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
   let buf_handle, resolved = core::resolve_object(srv, state, peer.slot, buf_id, core::ObjectKind.Buffer);
   t.assert_true(resolved);
 
-  let img_handle, copy_status = core::copy_shm_buffer(state, pixels, buf_handle, srv.clients[peer.slot].gen);
+  let img_handle, copy_status = core::copy_shm_buffer(state, buf_handle, srv.clients[peer.slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, copy_status);
   t.assert_true(core::send_shm_buffer_release(srv, tx, state, buf_handle));
   shm_util::pump(t, srv, rx, tx, state);
@@ -190,7 +197,7 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
 
   var overwrite: u8[256] = [0xFF; 256];
   t.assert_true(linux::pwrite_all(file_fd, overwrite, 0));
-  assert_padded_xrgb_view(t, core::view_shm_image(state, pixels, img_handle));
+  assert_padded_xrgb_view(t, core::view_shm_image(state, img_handle));
   t.assert_eq(36, state.shm.total_copy_bytes);
   t.assert_eq(36, state.shm.total_copied_bytes);
 
@@ -202,9 +209,9 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
 
   t.assert_eq(0, state.shm.live_fds);
   t.assert_eq(0, state.shm.total_backing_bytes);
-  t.assert_true(core::view_shm_image(state, pixels, img_handle).valid);
-  t.assert_true(core::release_shm_image(state, pixels, img_handle));
-  t.assert_true(core::release_shm_image(state, pixels, img_handle));
+  t.assert_true(core::view_shm_image(state, img_handle).valid);
+  t.assert_true(core::release_shm_image(state, img_handle));
+  t.assert_true(core::release_shm_image(state, img_handle));
   t.assert_eq(0, state.live_shm_images);
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
@@ -234,7 +241,8 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
   var tx = slice_pool<u8> {};
   var pixels = slice_pool<u8> {};
   var state = core::State {};
-  shm_util::init_server(t, srv, true, true);
+  state.pixels .= pixels;
+  shm_util::init_server(t, srv, true);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   var peer = socket_peer::Peer {};
@@ -262,7 +270,7 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
   t.assert_true(ok_x);
 
   var read_calls: i64 = 0;
-  let img_a, st_a = core::copy_shm_buffer_with(state, pixels, argb_h, srv.clients[peer.slot].gen) {
+  let img_a, st_a = core::copy_shm_buffer_with(state, argb_h, srv.clients[peer.slot].gen) {
     fd,
     dst,
     offset =>
@@ -273,7 +281,7 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
   t.assert_eq(core::ShmCopyStatus.Ok, st_a);
   t.assert_eq(11, read_calls);
 
-  let img_x, st_x = core::copy_shm_buffer_with(state, pixels, xrgb_h, srv.clients[peer.slot].gen) {
+  let img_x, st_x = core::copy_shm_buffer_with(state, xrgb_h, srv.clients[peer.slot].gen) {
     fd,
     dst,
     offset =>
@@ -284,17 +292,17 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
   t.assert_eq(core::ShmCopyStatus.Ok, st_x);
   t.assert_eq(20, read_calls);
 
-  let va = core::view_shm_image(state, pixels, img_a);
+  let va = core::view_shm_image(state, img_a);
   t.assert_eq(core::ShmFormat.Argb8888, va.format);
   t.assert_eq(32, va.bytes.len);
   for i in 32 {
     t.assert_eq(argb[i], va.bytes[i]);
   }
-  assert_padded_xrgb_view(t, core::view_shm_image(state, pixels, img_x));
+  assert_padded_xrgb_view(t, core::view_shm_image(state, img_x));
   t.assert_eq(68, state.shm.total_copied_bytes);
 
-  t.assert_true(core::release_shm_image(state, pixels, img_a));
-  t.assert_true(core::release_shm_image(state, pixels, img_x));
+  t.assert_true(core::release_shm_image(state, img_a));
+  t.assert_true(core::release_shm_image(state, img_x));
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
@@ -311,9 +319,10 @@ fn run_disconnect_and_slot_reuse_flow(t: goosetest::Test&) {
   var tx = slice_pool<u8> {};
   var pixels = slice_pool<u8> {};
   var state = core::State {};
+  state.pixels .= pixels;
   state.shm.limits.max_client_copy_bytes = 64;
   state.shm.limits.max_server_copy_bytes = 128;
-  shm_util::init_server(t, srv, true, true);
+  shm_util::init_server(t, srv, true);
   defer shm_util::teardown_server(srv, rx, tx, state);
 
   let file_fd, _ = shm_util::make_backing_file(t, 128, false);
@@ -334,7 +343,7 @@ fn run_disconnect_and_slot_reuse_flow(t: goosetest::Test&) {
 
   let h1, ok1 = core::resolve_object(srv, state, slot, buf1, core::ObjectKind.Buffer);
   t.assert_true(ok1);
-  let img1, st1 = core::copy_shm_buffer(state, pixels, h1, srv.clients[slot].gen);
+  let img1, st1 = core::copy_shm_buffer(state, h1, srv.clients[slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, st1);
 
   socket_peer::close_fd(peer1);
@@ -358,14 +367,14 @@ fn run_disconnect_and_slot_reuse_flow(t: goosetest::Test&) {
 
   let h2, ok2 = core::resolve_object(srv, state, slot, buf2, core::ObjectKind.Buffer);
   t.assert_true(ok2);
-  let img2, st2 = core::copy_shm_buffer(state, pixels, h2, srv.clients[slot].gen);
+  let img2, st2 = core::copy_shm_buffer(state, h2, srv.clients[slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, st2);
   t.assert_eq(128, state.shm.total_copy_bytes);
   t.assert_eq(64, state.shm.client_copy_bytes[slot]);
 
-  t.assert_true(core::release_shm_image(state, pixels, img1));
+  t.assert_true(core::release_shm_image(state, img1));
   t.assert_eq(64, state.shm.client_copy_bytes[slot]);
-  t.assert_true(core::release_shm_image(state, pixels, img2));
+  t.assert_true(core::release_shm_image(state, img2));
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 

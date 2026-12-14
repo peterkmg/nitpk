@@ -1,6 +1,8 @@
 // Owning protocol entity pools, generation-checked handles, and request call metadata.
 namespace core;
 
+import slice_pool;
+
 import .geometry;
 
 const MAX_PENDING_FRAME_CBS: i64 = 16;
@@ -199,6 +201,8 @@ root struct State {
   live_frame_batches: i64 = 0,
   max_frame_batches: i64 = 0,
   frame_queue: Handle[>..] = [],
+  // bound once for the lifetime of an SHM-capable server
+  pixels: slice_pool<u8>&? = null,
   shm: ShmAccounting = ShmAccounting {},
   shm_backings: ShmBacking[>..] = [],
   free_shm_backings: i64[>..<] = [],

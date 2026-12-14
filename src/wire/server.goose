@@ -34,7 +34,6 @@ root struct Server {
   owns_socket: bool = false,
   running: bool = false,
   allow_client_fds: bool = ALLOW_CLIENT_FDS,
-  enable_shm: bool = false,
   manual_clock: bool = false,
   manual_now_ns: i64 = 0,
   socket_path: u8[..256] = [],

@@ -44,7 +44,6 @@ fn assert_healthy_peer_progress(
 ) {
   let file_fd, _ = shm_util::make_backing_file(t, 64, false);
   defer linux::close_fd(file_fd);
-  var pixels = slice_pool<u8> {};
 
   socket_peer::clear_events(peer);
   let pool_id = shm_util::send_create_pool(t, peer, file_fd, 64);
@@ -63,9 +62,9 @@ fn assert_healthy_peer_progress(
 
   let buf_h, ok = core::resolve_object(srv, state, peer.slot, buf_id, core::ObjectKind.Buffer);
   t.assert_true(ok);
-  let img_h, status = core::copy_shm_buffer(state, pixels, buf_h, srv.clients[peer.slot].gen);
+  let img_h, status = core::copy_shm_buffer(state, buf_h, srv.clients[peer.slot].gen);
   t.assert_eq(core::ShmCopyStatus.Ok, status);
-  t.assert_true(core::release_shm_image(state, pixels, img_h));
+  t.assert_true(core::release_shm_image(state, img_h));
 
   var cleanup: u8[>..] = [];
   t.assert_true(wl_req::req_buffer_destroy(cleanup, buf_id));
@@ -82,7 +81,6 @@ fn run_shrink_before_copy(
   tx: slice_pool<u8>&,
   state: core::State&,
 ) {
-  var pixels = slice_pool<u8> {};
   let bad_fd, _ = shm_util::make_backing_file(t, 128, false);
   defer linux::close_fd(bad_fd);
 
@@ -100,7 +98,7 @@ fn run_shrink_before_copy(
   t.assert_eq(0, linux::ftruncate(bad_fd, 40));
   let buf_h, ok = core::resolve_object(srv, state, bad_peer.slot, buf_id, core::ObjectKind.Buffer);
   t.assert_true(ok);
-  let img_h, st = core::copy_shm_buffer(state, pixels, buf_h, srv.clients[bad_peer.slot].gen);
+  let img_h, st = core::copy_shm_buffer(state, buf_h, srv.clients[bad_peer.slot].gen);
   t.assert_eq(core::ShmCopyStatus.BackingTruncated, st);
   t.assert_false(core::is_set(img_h));
   t.assert_eq(0, state.live_shm_images);
@@ -123,7 +121,6 @@ fn run_shrink_during_copy(
   tx: slice_pool<u8>&,
   state: core::State&,
 ) {
-  var pixels = slice_pool<u8> {};
   let bad_fd, _ = shm_util::make_backing_file(t, 128, false);
   defer linux::close_fd(bad_fd);
   var data: u8[128] = [0x42; 128];
@@ -144,7 +141,7 @@ fn run_shrink_during_copy(
   t.assert_true(ok);
 
   var chunks: i64 = 0;
-  let img_h, st = core::copy_shm_buffer_with(state, pixels, buf_h, srv.clients[bad_peer.slot].gen) {
+  let img_h, st = core::copy_shm_buffer_with(state, buf_h, srv.clients[bad_peer.slot].gen) {
     fd,
     dst,
     offset =>
@@ -177,8 +174,10 @@ fn test_shm_shrink_before_and_during_copy(t: goosetest::Test&) {
     var srv = wire::Server {};
     var rx = slice_pool<u8> {};
     var tx = slice_pool<u8> {};
+    var pixels = slice_pool<u8> {};
     var state = core::State {};
-    shm_util::init_server(t, srv, true, true);
+    state.pixels .= pixels;
+    shm_util::init_server(t, srv, true);
     defer shm_util::teardown_server(srv, rx, tx, state);
 
     var healthy_peer = socket_peer::Peer {};
@@ -286,8 +285,10 @@ fn test_shm_reject_bad_fds_and_resize(t: goosetest::Test&) {
     var srv = wire::Server {};
     var rx = slice_pool<u8> {};
     var tx = slice_pool<u8> {};
+    var pixels = slice_pool<u8> {};
     var state = core::State {};
-    shm_util::init_server(t, srv, true, true);
+    state.pixels .= pixels;
+    shm_util::init_server(t, srv, true);
     defer shm_util::teardown_server(srv, rx, tx, state);
 
     let rw_fd,
@@ -410,8 +411,10 @@ fn test_shm_reject_bad_layouts_and_formats(t: goosetest::Test&) {
     var srv = wire::Server {};
     var rx = slice_pool<u8> {};
     var tx = slice_pool<u8> {};
+    var pixels = slice_pool<u8> {};
     var state = core::State {};
-    shm_util::init_server(t, srv, true, true);
+    state.pixels .= pixels;
+    shm_util::init_server(t, srv, true);
     defer shm_util::teardown_server(srv, rx, tx, state);
 
     let fd,

@@ -17,19 +17,41 @@ import .xdg.wm;
 
 const MAX_REQUESTS_PER_DRAIN: i64 = 64;
 
+// Checks both prerequisites for advertising and binding the SHM global.
+//
+// **Parameters**
+//
+// - `srv` — Server receiving client descriptors.
+// - `state` — Protocol state borrowing private pixel storage.
+//
+// **Returns**
+//
+// `true` when descriptor reception and private copies are enabled.
+// `false` when either prerequisite is missing.
+fn can_bind_shm(srv: wire::Server&, state: State&) -> bool {
+  srv.allow_client_fds && state.pixels != null
+}
+
 // Decodes and executes `wl_display` requests (`sync` and `get_registry`).
 //
 // **Parameters**
 //
 // - `srv` — Wire server owning the object table and staging buffer.
 // - `tx` — Shared transmit byte pool.
+// - `state` — Protocol state with optional SHM storage.
 // - `call` — Request metadata targeting `wl_display` (object ID 1).
 // - `reader` — Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
 // `DispatchResult.Ok`, `BadArgs`, or `BadOpcode`.
-fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, reader: binary::Reader&) -> DispatchResult {
+fn dispatch_display(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  reader: binary::Reader&,
+) -> DispatchResult {
   match call.opcode {
     wl::DISPLAY_REQ_SYNC => {
       let req, ok = wl::decode_display_sync(reader);
@@ -56,7 +78,7 @@ fn dispatch_display(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, reader:
         return DispatchResult.Ok;
       }
 
-      wire::advertise_globals(srv, tx, call.client_slot, req.registry);
+      wire::advertise_globals(srv, tx, call.client_slot, req.registry, can_bind_shm(srv, state));
     },
     _ => { return DispatchResult.BadOpcode; },
   }
@@ -147,7 +169,7 @@ fn dispatch_registry(
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
     },
     wire::GLOBAL_SHM => {
-      guard srv.enable_shm else {
+      guard can_bind_shm(srv, state) else {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");
         return DispatchResult.Ok;
       }
@@ -219,7 +241,7 @@ fn dispatch_object(
   reader: binary::Reader&,
 ) -> DispatchResult {
   match entry.obj {
-    Display => dispatch_display(srv, tx, call, reader),
+    Display => dispatch_display(srv, tx, state, call, reader),
     Registry => dispatch_registry(srv, tx, state, call, reader),
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
