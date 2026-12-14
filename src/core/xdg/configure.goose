@@ -55,6 +55,9 @@ fn begin_configure(state: State&, xdg_handle: Handle, configure: XdgConfigure) -
 
   guard xdg_surface.pending_configures.len < MAX_PENDING_CONFIGURES else {
     xdg_surface.configure_deferred = true;
+    log::warn("core", "configure queue full; deferring") {
+      it.int("client", xdg_surface.client_slot).uint("object", xdg_surface.object_id);
+    };
     return 0, false;
   }
 
@@ -86,6 +89,10 @@ fn finish_configure(
   let xdg_id = state.xdg_surfaces[xdg_handle.slot].object_id;
   xdg::send_surface_configure(srv.out_buf, xdg_id, serial);
   wire::queue_events(srv, tx, client_slot);
+
+  log::trace("core", "sent xdg configure") {
+    it.int("client", client_slot).uint("object", xdg_id).uint("serial", serial);
+  };
 }
 
 // Acknowledges an outstanding configure serial (and implicitly retires all older pending serials).
@@ -134,6 +141,10 @@ fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     xdg_surface.pending_configures.clear();
     xdg_surface.configure_head = 0;
   }
+
+  log::trace("core", "acked xdg configure") {
+    it.int("client", call.client_slot).uint("object", call.obj_id).uint("serial", serial);
+  };
 
   if xdg_surface.configure_deferred {
     xdg_surface.configure_deferred = false;

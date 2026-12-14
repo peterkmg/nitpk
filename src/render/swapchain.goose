@@ -73,13 +73,9 @@ fn retire_render(handle: vk::Device, out: Presenter&) -> bool {
   guard check_result("render fence", vk::wait_fence(handle, out.rendered, vk::WAIT_FOREVER)) else { return false; }
   out.submitted = false;
 
-  if log::enabled(log::Level.Debug) {
-    var line = log::begin(log::Level.Debug, "nested");
-    log::text(line, "render complete");
-    log::kv_u64(line, "frame", out.scene.serial);
-    log::kv_i64(line, "at_ns", clock_ns());
-    log::finish(line);
-  }
+  log::debug("nested", "render complete") {
+    it.uint("frame", out.scene.serial).int("at_ns", clock_ns());
+  };
   return true;
 }
 
@@ -201,16 +197,13 @@ fn replace_swapchain(device: const Device&, out: Presenter&, width: u32, height:
     out.targets.push(target);
   }
 
-  if log::enabled(log::Level.Info) {
-    var line = log::begin(log::Level.Info, "nested");
-    log::text(line, "opened FIFO swapchain");
-    log::kv_u64(line, "family", device.family);
-    log::kv_i64(line, "format", config.format);
-    log::kv_u64(line, "width", config.width);
-    log::kv_u64(line, "height", config.height);
-    log::kv_u64(line, "images", count);
-    log::finish(line);
-  }
+  log::info("nested", "opened FIFO swapchain") {
+    it.uint("family", device.family)
+    .int("format", config.format)
+    .uint("width", config.width)
+    .uint("height", config.height)
+    .uint("images", count);
+  };
 
   return true;
 }
@@ -250,16 +243,10 @@ fn has_present_wait(result: i32) -> bool {
 // - `result` — Driver return code.
 // - `index` — Image index when available.
 fn log_call(operation: const u8[:], start: i64, result: i32, index: const u32? = null) {
-  guard log::enabled(log::Level.Debug);
-
-  let duration = clock_ns() - start;
-  var line = log::begin(log::Level.Debug, "nested");
-  log::text(line, operation);
-  log::kv_i64(line, "ns", duration);
-  log::kv_i64(line, "result", result);
-  if index { log::kv_u64(line, "image", index); }
-
-  log::finish(line);
+  log::debug("nested", operation) {
+    it.int("ns", clock_ns() - start).int("result", result);
+    if index { it.uint("image", index); }
+  };
 }
 
 // Repairs the acquired image and queues one FIFO presentation.
@@ -280,7 +267,7 @@ fn present_scene(device: const Device&, out: Presenter&) -> FrameResult {
 
   let handle = device.handle;
   var index: u32 = 0;
-  let start = clock_ns();
+  let start = if log::enabled(log::Level.Debug) { clock_ns() } else { 0 };
   let acquired = vk::acquire(handle, out.chain, 0, out.acquired, index);
 
   guard has_image(acquired) else {
@@ -315,7 +302,7 @@ fn present_scene(device: const Device&, out: Presenter&) -> FrameResult {
   log_submit(out.scene, target.history.revision, index, coverage);
   scene::reset_history(target.history, out.scene.serial);
 
-  let before = clock_ns();
+  let before = if log::enabled(log::Level.Debug) { clock_ns() } else { 0 };
   let result = vk::present(device.queue, out.chain, index, out.ready, out.retired);
   log_call("present", before, result, index);
 

@@ -19,6 +19,7 @@ import .xdg.surface;
 import .xdg.toplevel;
 import .xdg.toplevel_dispatch;
 import .xdg.wm;
+import src.log.log;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 
@@ -167,6 +168,10 @@ fn dispatch_request(
     return wire::FrameDispatch.Consumed;
   }
 
+  log::trace("core", "request") {
+    it.int("client", client_slot).uint("object", hdr.object_id).uint("opcode", hdr.opcode).int("bytes", payload.len);
+  };
+
   var reader = binary::reader(payload);
   match dispatch_object(srv, tx, state, entry, call, reader) {
     Ok => wire::FrameDispatch.Consumed,
@@ -233,6 +238,10 @@ fn disconnect_client(
 ) {
   // if client_slot is out of range or already inactive, skip teardown
   guard client_slot >= 0 && client_slot < srv.clients.len && srv.clients[client_slot].active;
+
+  log::debug("core", "tearing down client") {
+    it.int("client", client_slot).int("objects", srv.clients[client_slot].owned_ids.len);
+  };
 
   for i in srv.clients[client_slot].owned_ids.len {
     let obj_id = srv.clients[client_slot].owned_ids[i];

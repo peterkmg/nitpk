@@ -127,7 +127,15 @@ fn prepare_texture(
   let width = pixels.width as u32;
   let height = pixels.height as u32;
 
-  guard width <= pipeline.max_width && height <= pipeline.max_height else { return false; }
+  guard width <= pipeline.max_width && height <= pipeline.max_height else {
+    log::warn("render", "texture exceeds pipeline limits") {
+      it.uint("width", width)
+      .uint("height", height)
+      .uint("max_width", pipeline.max_width)
+      .uint("max_height", pipeline.max_height);
+    };
+    return false;
+  }
 
   defer if texture.descriptor == 0 {
     close_upload(device, upload);

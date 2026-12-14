@@ -139,17 +139,20 @@ fn record_scene(cmd: vk::CommandBuffer, content: const Composition&, target: con
 // - `index` — Acquired image index.
 // - `coverage` — Recorded work in logical pixels.
 fn log_submit(content: const Composition&, prev: u64, index: u32, coverage: Coverage) {
-  guard log::enabled(log::Level.Debug);
-  var line = log::begin(log::Level.Debug, "nested");
-  log::text(line, "submit");
-  log::kv_u64(line, "frame", content.serial);
-  log::kv_u64(line, "commit", content.current.commit);
-  log::kv_u64(line, "image", index);
-  log::kv_u64(line, "prev", prev);
-  log::kv_i64(line, "cleared", coverage.cleared);
-  log::kv_i64(line, "drawn", coverage.drawn);
-  log::kv_i64(line, "at_ns", clock_ns());
-  let bytes = if content.upload.buffer == 0 { 0 } else { (content.texture.width as i64) * content.texture.height * 4 };
-  log::kv_i64(line, "upload", bytes);
-  log::finish(line);
+  log::debug("nested", "submit") {
+    let bytes = if content.upload.buffer == 0 {
+      0
+    } else {
+      (content.texture.width as i64) * content.texture.height * 4
+    };
+
+    it.uint("frame", content.serial)
+    .uint("commit", content.current.commit)
+    .uint("image", index)
+    .uint("prev", prev)
+    .int("cleared", coverage.cleared)
+    .int("drawn", coverage.drawn)
+    .int("at_ns", clock_ns())
+    .int("upload", bytes);
+  };
 }

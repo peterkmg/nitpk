@@ -34,6 +34,9 @@ fn accept_credit(link: Handoff&) -> bool {
     guard found else { return false; }
 
     link.limits = limits;
+    log::debug("nested", "received texture limits") {
+      it.uint("max_width", limits.width).uint("max_height", limits.height);
+    };
   }
 
   link.ready = true;
@@ -115,24 +118,25 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
     if !geom::copy_region(update.damage, state.surfaces[surface.slot].current.damage) {
       // a missed delta must damage the entire footprint even on the same image
       update.full = true;
+      log::warn("nested", "damage copy failed; forcing full redraw") {
+        it.int("slot", surface.slot).uint("commit", snapshot.commit);
+      };
     }
   } else if !core::is_set(link.last.surface) {
     return true;
   }
 
-  if log::enabled(log::Level.Debug) {
-    var line = log::begin(log::Level.Debug, "nested");
-    log::text(line, "latch");
-    log::kv_i64(line, "slot", surface.slot);
-    log::kv_u64(line, "gen", surface.gen);
-    log::kv_u64(line, "commit", update.snapshot.commit);
-    if latched != 0 { log::kv_i64(line, "at_ns", latched); }
-    log::kv_i64(line, "bytes", update.bytes.len);
-    log::finish(line);
-  }
+  log::debug("nested", "latch") {
+    it.int("slot", surface.slot).uint("gen", surface.gen).uint("commit", update.snapshot.commit);
+    if latched != 0 { it.int("at_ns", latched); }
+    it.int("bytes", update.bytes.len);
+  };
 
   // ownership of the cloned region passes with the message, before the wakeup
   guard qput(update) else {
+    log::error("nested", "failed to enqueue scene update") {
+      it.int("slot", surface.slot);
+    };
     geom::clear_region(update.damage);
     return false;
   }

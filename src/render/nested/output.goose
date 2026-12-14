@@ -190,18 +190,24 @@ thread_fn worker(fd: i32, stop: i32) {
 fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
   // implicit Vulkan layers can open a second display and block outside our shutdown path
   // an empty display prevents libwayland from falling back to wayland-0
-  guard linux::unsetenv(WAYLAND_SOCKET[0]) == 0 else { return false; }
-  guard linux::setenv(WAYLAND_DISPLAY[0], EMPTY_VALUE[0], 1) == 0 else { return false; }
+  guard linux::unsetenv(WAYLAND_SOCKET[0]) == 0 && linux::setenv(WAYLAND_DISPLAY[0], EMPTY_VALUE[0], 1) == 0 else {
+    log::error("nested", "failed to sanitize nested display environment");
+    return false;
+  }
 
   var pair: i32[2] = [-1; 2];
   let flags = linux::SOCK_STREAM | linux::SOCK_CLOEXEC;
 
-  guard linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]) == 0 else { return false; }
+  guard linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]) == 0 else {
+    log::error("nested", "failed to create nested control socketpair");
+    return false;
+  }
 
   // retain a stable descriptor to wake a driver blocked on a private Wayland queue
   let interrupt = linux::dup_fd_cloexec(fd, 0);
 
   guard interrupt >= 0 && linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, pair[0], linux::EPOLLIN, tag) else {
+    log::error("nested", "failed to register nested worker channel with epoll");
     linux::close_fd(interrupt);
     linux::close_fd(pair[0]);
     linux::close_fd(pair[1]);

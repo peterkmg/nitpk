@@ -11,6 +11,7 @@ import .socket_name;
 import .transport;
 import src.io.fd_queue;
 import src.io.span;
+import src.log.log;
 import src.proto.wayland;
 
 const TAG_SIGNAL: u64 = 1;
@@ -48,6 +49,58 @@ root struct Server {
   out_fds: io::FdQueue = io::FdQueue {},
 }
 
+// Validates runtime directory and socket name, then builds the socket and lock paths on `srv`.
+//
+// **Parameters**
+//
+// - `srv` — Server whose `socket_path` and `lock_path` fields are populated.
+// - `runtime_dir` — Path to `XDG_RUNTIME_DIR`, verified for uid ownership and `0700` permissions.
+// - `socket_name` — Relative Wayland socket name under `runtime_dir`.
+//
+// **Returns**
+//
+// `true` when both paths are valid and populated.
+// `false` after logging the failing precondition.
+fn init_server_paths(srv: Server&, runtime_dir: const u8[:], socket_name: const u8[:]) -> bool {
+  // if socket name is invalid or unsafe, fail startup
+  guard is_valid_socket_name(socket_name) else {
+    log::error("wire", "invalid Wayland socket name") {
+      it.str("socket", socket_name);
+    };
+    return false;
+  }
+
+  // if runtime_dir is missing, wrong owner, or has group/other permissions, fail startup
+  guard linux::check_runtime_dir(runtime_dir) else {
+    log::error("wire", "invalid XDG_RUNTIME_DIR ownership or permissions") {
+      it.str("dir", runtime_dir);
+    };
+    return false;
+  }
+
+  let sock_len = runtime_dir.len + 1 + socket_name.len;
+  let lock_len = sock_len + 5; // ".lock"
+
+  // if full socket or lock path exceeds Unix path buffer limits, fail startup
+  guard sock_len <= linux::MAX_UNIX_PATH && lock_len <= linux::MAX_LOCK_PATH else {
+    log::error("wire", "Wayland socket path exceeds Unix limit") {
+      it.int("len", sock_len);
+    };
+    return false;
+  }
+
+  srv.socket_path.clear();
+  srv.socket_path.append(runtime_dir);
+  srv.socket_path.push('/');
+  srv.socket_path.append(socket_name);
+
+  srv.lock_path.clear();
+  srv.lock_path.append(srv.socket_path);
+  srv.lock_path.append(".lock");
+
+  return true;
+}
+
 // Opens the Wayland listening socket, lock file, signalfd, and epoll instance.
 // Rolls back any partial initialization on failure so the caller only calls `close_server` on success.
 //
@@ -68,31 +121,15 @@ fn open_server(
 ) -> bool {
   linux::ignore_signal(linux::SIGPIPE);
 
-  // if socket name is invalid or unsafe, fail startup
-  guard is_valid_socket_name(socket_name) else { return false; }
-
-  // if runtime_dir is missing, wrong owner, or has group/other permissions, fail startup
-  guard linux::check_runtime_dir(runtime_dir) else { return false; }
-
-  let sock_len = runtime_dir.len + 1 + socket_name.len;
-  let lock_len = sock_len + 5; // ".lock"
-
-  // if full socket or lock path exceeds Unix path buffer limits, fail startup
-  guard sock_len <= linux::MAX_UNIX_PATH && lock_len <= linux::MAX_LOCK_PATH else { return false; }
-
-  srv.socket_path.clear();
-  srv.socket_path.append(runtime_dir);
-  srv.socket_path.push('/');
-  srv.socket_path.append(socket_name);
-
-  srv.lock_path.clear();
-  srv.lock_path.append(srv.socket_path);
-  srv.lock_path.append(".lock");
+  guard init_server_paths(srv, runtime_dir, socket_name) else { return false; }
 
   srv.sig_fd = linux::signalfd_create([linux::SIGINT, linux::SIGTERM], linux::SFD_NONBLOCK | linux::SFD_CLOEXEC);
 
   // if signalfd creation fails, abort before acquiring socket or lock
-  guard srv.sig_fd >= 0 else { return false; }
+  guard srv.sig_fd >= 0 else {
+    log::error("wire", "failed to create signalfd");
+    return false;
+  }
 
   // unwind partially opened descriptors if any later step returns before srv.running = true
   defer if !srv.running {
@@ -108,20 +145,30 @@ fn open_server(
   srv.owns_socket = owns_socket;
 
   // if lock is held or socket bind/listen fails, fail and unwind via defer
-  guard srv.listen_fd >= 0 else { return false; }
+  guard srv.listen_fd >= 0 else {
+    log::error("wire", "failed to lock or bind Wayland listening socket") {
+      it.str("socket", socket_name);
+    };
+    return false;
+  }
 
   srv.epfd = linux::epoll_create();
 
   // if epoll creation fails, fail and unwind via defer
-  guard srv.epfd >= 0 else { return false; }
+  guard srv.epfd >= 0 else {
+    log::error("wire", "failed to create epoll instance");
+    return false;
+  }
 
   // if registering signalfd with epoll fails, fail and unwind via defer
   guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, srv.sig_fd, linux::EPOLLIN, TAG_SIGNAL) else {
+    log::error("wire", "failed to register signalfd with epoll");
     return false;
   }
 
   // if registering listening socket with epoll fails, fail and unwind via defer
   guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, srv.listen_fd, linux::EPOLLIN, TAG_LISTEN) else {
+    log::error("wire", "failed to register listening socket with epoll");
     return false;
   }
 
@@ -202,6 +249,9 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
     }
 
     if srv.live_clients >= MAX_CLIENTS {
+      log::warn("wire", "client limit reached; rejecting connection") {
+        it.int("max", MAX_CLIENTS);
+      };
       linux::close_fd(fd);
       continue;
     }
@@ -224,6 +274,9 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
 
     // if epoll_ctl rejects the accepted fd, close socket, recycle slot, and keep draining
     guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, client_tag(slot, gen)) else {
+      log::error("wire", "failed to register accepted client with epoll") {
+        it.int("slot", slot).int("fd", fd);
+      };
       linux::close_fd(fd);
       deactivate_client(srv.clients[slot]);
       srv.free_clients.push(slot);
@@ -239,6 +292,10 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
       version: 1,
       owned_idx: 0
     });
+
+    log::debug("wire", "client connected") {
+      it.int("slot", slot).uint("gen", gen).int("live", srv.live_clients);
+    };
   }
 }
 
@@ -326,6 +383,7 @@ fn close_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, client_s
   io::close_fd_queue(client.recv_fds);
   io::close_fd_queue(client.send_fds);
 
+  let gen = client.gen;
   free_client_buffers(rx, tx, client);
   deactivate_client(client);
 
@@ -334,6 +392,10 @@ fn close_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, client_s
   clear_flush_request(srv, client_slot);
   srv.buffered_mask = srv.buffered_mask & ~slot_bit(client_slot);
   srv.close_deadline_mask = srv.close_deadline_mask & ~slot_bit(client_slot);
+
+  log::debug("wire", "client disconnected") {
+    it.int("slot", client_slot).uint("gen", gen).int("live", srv.live_clients);
+  };
 
   // return free physical I/O pages to the OS once all clients have disconnected
   if srv.live_clients == 0 {

@@ -78,6 +78,10 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   if is_live(state.surfaces, surface_handle) {
     state.surfaces[surface_handle.slot].role = SurfaceRole.XdgToplevel;
   }
+
+  log::debug("core", "created toplevel") {
+    it.int("client", call.client_slot).uint("object", new_id).int("surface", surface_handle.slot);
+  };
 }
 
 // Checks mapping independently of output visibility.
@@ -149,6 +153,10 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
 
   release_slot(state.toplevels, state.free_toplevels, state.live_toplevels, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+
+  log::debug("core", "destroyed toplevel") {
+    it.int("client", call.client_slot).uint("object", call.obj_id);
+  };
 }
 
 // Emits `xdg_toplevel.configure` followed by `xdg_surface.configure`, or defers emission

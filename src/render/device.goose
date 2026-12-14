@@ -46,12 +46,9 @@ root struct Device {
 fn check_result(operation: const u8[:], result: i32) -> bool {
   if result == vk::SUCCESS { return true; }
 
-  if log::enabled(log::Level.Error) {
-    var line = log::begin(log::Level.Error, "render");
-    log::text(line, operation);
-    log::kv_i64(line, "result", result);
-    log::finish(line);
-  }
+  log::error("render", operation) {
+    it.int("result", result);
+  };
 
   return false;
 }
@@ -260,15 +257,12 @@ fn select_device(device: Device&, timeline: bool) -> bool {
     vk::get_queue(device.handle, device.family, device.queue);
     device.memory_count = vk::memory_type_flags(physical, device.memory_flags);
 
-    if log::enabled(log::Level.Info) {
-      var line = log::begin(log::Level.Info, "render");
-      log::text(line, "opened Vulkan device");
-      log::kv_str(line, "gpu", vk::property_text(props.name));
-      log::kv_str(line, "driver", vk::property_text(props.driver));
-      log::kv_str(line, "version", vk::property_text(props.info));
-      log::kv_u64(line, "family", device.family);
-      log::finish(line);
-    }
+    log::info("render", "opened Vulkan device") {
+      it.str("gpu", vk::property_text(props.name))
+      .str("driver", vk::property_text(props.driver))
+      .str("version", vk::property_text(props.info))
+      .uint("family", device.family);
+    };
 
     return true;
   }

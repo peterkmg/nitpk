@@ -38,7 +38,15 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
   guard device.handle != 0 && target.image == 0 && width > 0 && height > 0 else { return false; }
 
   // the image and framebuffer limits can differ for the same device
-  guard width <= device.max_width && height <= device.max_height else { return false; }
+  guard width <= device.max_width && height <= device.max_height else {
+    log::warn("render", "target exceeds device limits") {
+      it.uint("width", width)
+      .uint("height", height)
+      .uint("max_width", device.max_width)
+      .uint("max_height", device.max_height);
+    };
+    return false;
+  }
 
   defer if target.view == 0 {
     close_target(device, target);

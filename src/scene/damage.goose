@@ -2,6 +2,7 @@
 namespace scene;
 
 import src.geom.geom;
+import src.log.log;
 
 // Zero revision requires a full redraw. Otherwise dirty owns all changes since revision.
 struct History {
@@ -32,6 +33,9 @@ fn damage_rect<Edit>(history: History&, extent: geom::Rect, area: geom::Rect) {
   guard history.revision != 0;
   let clipped = geom::intersect(area, extent);
   if clipped.width > 0 && !Edit(history.dirty, geom::RegionOp.Add, clipped) {
+    log::debug("scene", "damage region overflow; widening to full redraw") {
+      it.uint("rev", history.revision);
+    };
     reset_history(history, 0);
   }
 }

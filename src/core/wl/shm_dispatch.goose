@@ -127,6 +127,10 @@ fn create_shm_pool(
   let fd = owned_fd;
   owned_fd = -1;
   commit_shm_pool(state, call, req.id, fd, size, client_gen);
+
+  log::debug("core", "created shm pool") {
+    it.int("client", call.client_slot).uint("object", req.id).int("size", size);
+  };
 }
 
 // Handles grow-only `wl_shm_pool.resize`, rejecting shrinks, cap overflows, and undersized backing files.
@@ -180,6 +184,10 @@ fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   state.shm_backings[backing_handle.slot].size = target_size;
   state.shm.client_backing_bytes[call.client_slot] += delta;
   state.shm.total_backing_bytes += delta;
+
+  log::debug("core", "resized shm pool") {
+    it.int("client", call.client_slot).uint("object", call.obj_id).int("old", current_size).int("new", target_size);
+  };
 }
 
 // Handles `wl_shm_pool.create_buffer`, validating format and layout bounds and retaining the pool backing.

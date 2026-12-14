@@ -3,6 +3,8 @@ namespace io;
 
 import slice_pool;
 
+import src.log.log;
+
 const INIT_SPAN_CAP: i64 = 4096;
 
 // Offset and cursor descriptor indexing a single byte span inside a shared `slice_pool<u8>`.
@@ -68,7 +70,12 @@ fn consume_span(span: Span&, n: i64) {
 // `false` if `min_cap` exceeds `max_cap`.
 fn reserve_span(pool: slice_pool<u8>&, span: Span&, min_cap: i64, max_cap: i64) -> bool {
   // if requested capacity exceeds the configured ceiling, fail without allocating
-  guard min_cap <= max_cap else { return false; }
+  guard min_cap <= max_cap else {
+    log::trace("io", "span reserve exceeded limit") {
+      it.int("need", min_cap).int("max", max_cap);
+    };
+    return false;
+  }
 
   if span.cap >= min_cap {
     return true;
@@ -93,6 +100,10 @@ fn reserve_span(pool: slice_pool<u8>&, span: Span&, min_cap: i64, max_cap: i64) 
     span.off = pool.items.range_index(grown);
     span.cap = grown.len;
   }
+
+  log::trace("io", "span resized") {
+    it.int("cap", span.cap).int("max", max_cap);
+  };
 
   return true;
 }

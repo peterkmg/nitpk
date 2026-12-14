@@ -185,7 +185,14 @@ fn dispatch_registry(
         return DispatchResult.Ok;
       }
 
-      wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Compositor, req.version);
+      if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Compositor, req.version) {
+        log::debug("core", "bound global") {
+          it.int("client", call.client_slot)
+          .str("iface", req.interface_name)
+          .uint("version", req.version)
+          .uint("id", req.id);
+        };
+      }
     },
     GLOBAL_XDG_WM_BASE => {
       // if interface or version check failed, error was already posted so return
@@ -194,6 +201,12 @@ fn dispatch_registry(
       }
 
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
+      log::debug("core", "bound global") {
+        it.int("client", call.client_slot)
+        .str("iface", req.interface_name)
+        .uint("version", req.version)
+        .uint("id", req.id);
+      };
     },
     GLOBAL_SHM => {
       guard can_bind_shm(srv, state) else {
@@ -207,6 +220,12 @@ fn dispatch_registry(
 
       if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Shm, req.version) {
         advertise_shm_formats(srv, tx, call.client_slot, req.id);
+        log::debug("core", "bound global") {
+          it.int("client", call.client_slot)
+          .str("iface", req.interface_name)
+          .uint("version", req.version)
+          .uint("id", req.id);
+        };
       }
     },
     _ => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding"),

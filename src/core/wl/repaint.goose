@@ -119,6 +119,9 @@ fn complete_frame_batch(
   if !is_surface_visible(state, surface) || is_set(state.frame_batches[batch.slot].prev) {
     state.frame_batches[batch.slot].detached = false;
     state.frame_batches[batch.slot].ready = true;
+    log::trace("core", "held frame batch") {
+      it.int("client", slot).int("surface", surface.slot);
+    };
     return FrameDelivery.Held;
   }
 
@@ -134,6 +137,10 @@ fn complete_frame_batch(
   release_frame_batch(state, batch);
 
   if srv.clients[slot].closing { return FrameDelivery.Stale; }
+
+  log::trace("core", "delivered frame batch") {
+    it.int("client", slot).int("surface", surface.slot).uint("time_ms", time_ms);
+  };
 
   return FrameDelivery.Delivered;
 }

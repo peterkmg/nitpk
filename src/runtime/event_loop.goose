@@ -87,10 +87,16 @@ fn step_with_output<DrainRequests, ServiceOutput>(
     let ev = events[i];
     match ev.tag {
       wire::TAG_PARENT => {
-        if !accept_credit(rt.link) { srv.running = false; }
+        if !accept_credit(rt.link) {
+          log::warn("runtime", "nested output worker channel closed");
+          srv.running = false;
+        }
       },
       wire::TAG_SIGNAL => {
-        if linux::signalfd_drain(srv.sig_fd) { srv.running = false; }
+        if linux::signalfd_drain(srv.sig_fd) {
+          log::info("runtime", "received shutdown signal");
+          srv.running = false;
+        }
       },
       wire::TAG_LISTEN => {
         match wire::accept_clients(srv) {
@@ -120,7 +126,10 @@ fn step_with_output<DrainRequests, ServiceOutput>(
   if srv.running {
     let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
-    guard send_scene(srv, tx, state, rt.link) else { return false; }
+    guard send_scene(srv, tx, state, rt.link) else {
+      log::error("runtime", "nested scene handoff failed");
+      return false;
+    }
     guard ServiceOutput(srv, state, rt) else { return false; }
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;

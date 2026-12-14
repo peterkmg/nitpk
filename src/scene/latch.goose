@@ -5,6 +5,7 @@ import .damage;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
+import src.log.log;
 
 // Immutable identity and placement. Each successful latch owns one private image reference.
 struct Snapshot {
@@ -72,6 +73,9 @@ fn damage_surface(
 
   // skipped deltas are unavailable and an unmarked replacement may change every pixel
   if !adjacent || (damage.rect_count == 0 && !core::same_handle(prev.image, next.image)) {
+    log::trace("scene", "full surface damage fallback") {
+      it.uint("prev_commit", prev.commit).uint("next_commit", next.commit);
+    };
     damage_rect(history, extent, bounds, geom::apply_region_rect);
     return;
   }

@@ -161,6 +161,10 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
   if is_live(state.surfaces, surface_handle) {
     state.surfaces[surface_handle.slot].role = SurfaceRole.XdgPopup;
   }
+
+  log::debug("core", "created popup") {
+    it.int("client", call.client_slot).uint("object", req.id).int("parent", parent_handle.slot);
+  };
 }
 
 // Emits `xdg_popup.configure` followed by `xdg_surface.configure`, or defers emission
@@ -237,6 +241,10 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 
   release_slot(state.popups, state.free_popups, state.live_popups, call.handle);
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+
+  log::debug("core", "destroyed popup") {
+    it.int("client", call.client_slot).uint("object", call.obj_id);
+  };
 }
 
 // Decodes and executes `xdg_popup` requests (`destroy` and `grab`).

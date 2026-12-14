@@ -80,12 +80,12 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
   }
 
   guard wire::open_server(srv, runtime_dir, opts.socket_name) else {
-    log::error("compositor", "failed to open Wayland listening socket");
     return false;
   }
 
   if parent_fd >= 0 {
     guard nested::start(output, parent_fd, srv.epfd, wire::TAG_PARENT) else {
+      log::error("nested", "failed to start parent output worker");
       wire::close_server(srv);
       return false;
     }
@@ -100,12 +100,9 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
     return false;
   }
 
-  if log::enabled(log::Level.Info) {
-    var line = log::begin(log::Level.Info, "compositor");
-    log::text(line, "listening");
-    log::kv_str(line, "socket", opts.socket_name);
-    log::finish(line);
-  }
+  log::info("compositor", "listening") {
+    it.str("socket", opts.socket_name);
+  };
 
   return true;
 }
@@ -129,9 +126,7 @@ fn run() -> i32 {
   }
 
   log::init_from_env();
-  if opts.has_log_level {
-    log::set_level(opts.log_level);
-  }
+  if opts.has_log_level { log::set_level(opts.log_level); }
 
   // separate rx_pool and tx_pool roots keep rx decoder slices disjoint from tx growth
   var srv = wire::Server {};
@@ -162,6 +157,9 @@ fn run() -> i32 {
     }
 
     let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
+    log::info("compositor", "shutting down") {
+      it.int("clients", srv.live_clients);
+    };
     let stopped = nested::stop(output);
     served && stopped
   };

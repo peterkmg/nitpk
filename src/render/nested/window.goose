@@ -139,8 +139,13 @@ fn dispatch_pending(window: Window&) -> bool {
 
         parent::ack(window.role, event.serial);
         window.redraw = true;
+
+        log::debug("nested", "parent configure") {
+          it.uint("width", window.width).uint("height", window.height).uint("serial", event.serial);
+        };
       },
       parent::CLOSE => {
+        log::info("nested", "parent requested window close");
         window.closed = true;
         return true;
       },

@@ -56,13 +56,25 @@ fn drain_client_input<DrainRequests>(
 
   for _ in MAX_READ_ROUNDS {
     match wire::read_chunk(rx, srv.clients[slot], srv.allow_client_fds) {
-      Err,
+      Err => {
+        log::warn("runtime", "client socket read error; disconnecting") {
+          it.int("client", slot);
+        };
+        core::disconnect_client(srv, rx, tx, state, slot);
+        return InputDrain.Disconnected;
+      },
       BufferFull => {
         // a full span with no dispatchable frame cannot make further progress
+        log::warn("runtime", "client receive buffer full; disconnecting") {
+          it.int("client", slot);
+        };
         core::disconnect_client(srv, rx, tx, state, slot);
         return InputDrain.Disconnected;
       },
       Eof => {
+        log::debug("runtime", "client reached EOF") {
+          it.int("client", slot);
+        };
         srv.clients[slot].read_eof = true;
         wire::track_close_deadline(srv, slot);
         break;
@@ -130,6 +142,12 @@ fn finish_client_turn(
     wire::update_epoll_interest(srv.epfd, slot, srv.clients[slot])
   };
 
+  if !ok {
+    log::warn("runtime", "client flush or epoll update failed; disconnecting") {
+      it.int("client", slot);
+    };
+  }
+
   if !ok || (closing && wire::send_pending(srv.clients[slot]) == 0) {
     core::disconnect_client(srv, rx, tx, state, slot);
   }
@@ -159,12 +177,18 @@ fn handle_client_event<DrainRequests>(
 
   let hup = (ev.flags & linux::EPOLLHUP) != 0;
   if !hup && (ev.flags & linux::EPOLLERR) != 0 {
+    log::warn("runtime", "client socket error event; disconnecting") {
+      it.int("client", ev.slot);
+    };
     core::disconnect_client(srv, rx, tx, state, ev.slot);
     return;
   }
 
   let bit = wire::slot_bit(ev.slot);
   if hup && !srv.clients[ev.slot].peer_hup {
+    log::debug("runtime", "client hangup") {
+      it.int("client", ev.slot);
+    };
     srv.clients[ev.slot].peer_hup = true;
     wire::track_close_deadline(srv, ev.slot);
   }
@@ -285,6 +309,9 @@ fn expire_closing_clients(
     mask = mask & (mask - 1);
 
     if now >= srv.clients[slot].close_deadline_ns {
+      log::warn("runtime", "evicting stalled closing client") {
+        it.int("client", slot);
+      };
       core::disconnect_client(srv, rx, tx, state, slot as i32);
       expired = true;
     }

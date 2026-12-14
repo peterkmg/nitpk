@@ -96,7 +96,12 @@ fn can_schedule_completion(rt: Loop&) -> bool {
 // Non-zero completion ID and `true` if queued, or `(0, false)` if capacity or rollover blocked it.
 fn schedule_completion(rt: Loop&, kind: CompletionKind, due_ns: i64) -> u64, bool {
   // check capacity and ID rollover before mutating the heap
-  guard can_schedule_completion(rt) else { return 0, false; }
+  guard can_schedule_completion(rt) else {
+    log::warn("runtime", "completion queue full") {
+      it.int("queued", rt.completions.len);
+    };
+    return 0, false;
+  }
 
   let id = if rt.next_completion_id == 0 { 1 as u64 } else { rt.next_completion_id };
   rt.next_completion_id = if id == 0xFFFFFFFFFFFFFFFF { 0 } else { id + 1 };
@@ -206,6 +211,12 @@ fn complete_ready_batches(
 // - `state` — Core state owning detached frame batches.
 // - `rt` — Runtime scheduler whose active completions are retired.
 fn retire_all_completions(state: core::State&, rt: Loop&) {
+  if rt.completions.len > 0 {
+    log::debug("runtime", "retiring pending completions") {
+      it.int("count", rt.completions.len);
+    };
+  }
+
   rt.has_repaint_deadline = false;
   rt.next_repaint_ns = 0;
   rt.stats.completions_retired += rt.completions.len;

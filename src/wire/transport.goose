@@ -84,6 +84,11 @@ fn queue_events(srv: Server&, tx: slice_pool<u8>&, client_slot: i32) {
     // check descriptor capacity before appending bytes that depend on the descriptors
     let fits = io::fd_count(srv.clients[client_slot].send_fds) + io::fd_count(srv.out_fds) <= io::FD_QUEUE_CAP;
     if srv.out_buf.len == 0 || !fits || !queue_bytes(tx, srv.clients[client_slot], srv.out_buf) {
+      log::warn("wire", "client send queue overflow; closing") {
+        it.int("client", client_slot)
+        .int("pending", send_pending(srv.clients[client_slot]))
+        .int("queued_fds", io::fd_count(srv.clients[client_slot].send_fds));
+      };
       srv.clients[client_slot].closing = true;
       track_close_deadline(srv, client_slot);
     } else if io::fd_count(srv.out_fds) > 0 {
@@ -112,6 +117,10 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
   // if client is already closing, preserve the first fatal error and return
   guard !srv.clients[client_slot].closing;
 
+  log::warn("wire", "protocol error") {
+    it.int("client", client_slot).uint("object", target_id).uint("code", code).str("msg", msg);
+  };
+
   srv.out_buf.clear();
   io::close_fd_queue(srv.out_fds);
   wl::send_display_error(srv.out_buf, DISPLAY_ID, target_id, code, msg);
@@ -121,6 +130,10 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
   srv.clients[client_slot].closing = true;
 
   if !queued {
+    log::warn("wire", "dropping client send queue after error overflow") {
+      it.int("client", client_slot);
+    };
+
     // abort the stream if the error cannot follow the last complete frame
     let client .= srv.clients[client_slot];
     client.send.head = 0;
@@ -164,6 +177,9 @@ fn update_epoll_interest(epfd: i32, slot: i32, client: Client&) -> bool {
 
   // if epoll_ctl fails to update client interest mask, report fatal error
   guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_MOD, client.fd, ev, client_tag(slot, client.gen)) else {
+    log::error("wire", "epoll_ctl mod failed") {
+      it.int("client", slot).int("fd", client.fd);
+    };
     return false;
   }
 
@@ -265,12 +281,18 @@ fn read_chunk(rx: slice_pool<u8>&, client: Client&, allow_fds: bool = ALLOW_CLIE
 
   // if unexpected SCM_RIGHTS fds arrive while disabled, close them and return Err
   guard allow_fds || nfds <= 0 else {
+    log::warn("wire", "rejected unexpected client fds") {
+      it.int("fds", nfds);
+    };
     io::close_fds(fds[..nfds]);
     return ReadStatus.Err;
   }
 
   // check FD queue capacity atomically before committing received bytes or descriptors
   guard nfds <= 0 || io::fd_count(client.recv_fds) + nfds <= io::FD_QUEUE_CAP else {
+    log::warn("wire", "client receive fd queue overflow") {
+      it.int("queued", io::fd_count(client.recv_fds)).int("incoming", nfds);
+    };
     io::close_fds(fds[..nfds]);
     return ReadStatus.Err;
   }

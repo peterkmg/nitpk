@@ -37,11 +37,9 @@ fn release_surface(
   guard is_live(state.surfaces, handle);
 
   if log::enabled(log::Level.Debug) && is_set(state.surfaces[handle.slot].image) {
-    var line = log::begin(log::Level.Debug, "surface");
-    log::text(line, "release");
-    log::kv_i64(line, "slot", handle.slot);
-    log::kv_u64(line, "gen", handle.gen);
-    log::finish(line);
+    log::debug("surface", "release") {
+      it.int("slot", handle.slot).uint("gen", handle.gen);
+    };
   }
 
   clear_surface_content(state, handle);
@@ -304,15 +302,12 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   if replace {
     send_shm_buffer_release(srv, tx, state, attachment.buffer);
 
-    if log::enabled(log::Level.Debug) {
-      var line = log::begin(log::Level.Debug, "surface");
-      log::text(line, "commit");
-      log::kv_i64(line, "slot", slot);
-      log::kv_u64(line, "gen", call.handle.gen);
-      log::kv_u64(line, "commit", surface.commit_seq);
-      log::kv_i64(line, "at_ns", clock_ns());
-      log::kv_i64(line, "copied", state.shm_images[image.slot].byte_len);
-      log::finish(line);
-    }
+    log::debug("surface", "commit") {
+      it.int("slot", slot)
+      .uint("gen", call.handle.gen)
+      .uint("commit", surface.commit_seq)
+      .int("at_ns", clock_ns())
+      .int("copied", state.shm_images[image.slot].byte_len);
+    };
   }
 }

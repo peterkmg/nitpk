@@ -60,7 +60,7 @@ fn test_level_filtering(t: goosetest::Test&) {
   t.assert_true(log::enabled(log::Level.Trace));
 }
 
-fn test_format_line_and_kv_fields(t: goosetest::Test&) {
+fn test_format_line_and_fluent_fields(t: goosetest::Test&) {
   var buf: u8[..512] = [];
   log::format_line(buf, 12005, log::Level.Error, "compositor", "failed to signal readiness");
   t.assert_true(buf == "[12.005] ERROR [compositor] failed to signal readiness\n");
@@ -68,24 +68,57 @@ fn test_format_line_and_kv_fields(t: goosetest::Test&) {
   log::format_line(buf, 0, log::Level.Info, "wire", "ready");
   t.assert_true(buf == "[0.000] INFO [wire] ready\n");
 
-  var line = log::Line {};
-  log::format_prefix(line.buf, 42, log::Level.Debug, "core");
-  log::text(line, "commit");
-  log::kv_str(line, "sock", "wl");
-  log::kv_i64(line, "neg", -42);
-  log::kv_i64(line, "min", -9223372036854775807 - 1);
-  log::kv_u64(line, "id", 0);
-  log::kv_u64(line, "max", 0xFFFFFFFFFFFFFFFF);
-  line.buf.push('\n');
+  var sock: u8[..32] = [];
+  sock.append("wl");
+  let slot: i32 = -42;
+  let obj: u32 = 7;
+  let op: u16 = 3;
+
+  log::format_line(buf, 42, log::Level.Debug, "core", "commit") {
+    it.str("sock", sock)
+    .int("neg", slot)
+    .int("min", -9223372036854775807 - 1)
+    .uint("obj", obj)
+    .uint("op", op)
+    .uint("id", 0)
+    .uint("max", 0xFFFFFFFFFFFFFFFF)
+    .flag("ok", true)
+    .flag("off", false);
+  };
   t.assert_true(
-    line.buf == "[0.042] DEBUG [core] commit sock=wl neg=-42 min=-9223372036854775808 id=0 max=18446744073709551615\n",
+    buf == "[0.042] DEBUG [core] commit sock=wl neg=-42 min=-9223372036854775808 obj=7 op=3 id=0 max=18446744073709551615 ok=true off=false\n",
   );
 }
 
-fn test_long_line_clips_safely(t: goosetest::Test&) {
+fn test_disabled_structured_emit_skips_fields(t: goosetest::Test&) {
+  let prev = log::get_level();
+  defer log::set_level(prev);
+
+  log::set_level(log::Level.Info);
+
+  var calls: i64 = 0;
+  log::debug("test", "skipped") {
+    calls += 1;
+    it.int("calls", calls);
+  };
+  log::trace("test", "skipped") {
+    calls += 1;
+    it.int("calls", calls);
+  };
+
+  t.assert_eq(0, calls);
+}
+
+fn test_long_line_and_fields_clip_safely(t: goosetest::Test&) {
   var huge: u8[600] = ['a'; 600];
   var buf: u8[..512] = [];
   log::format_line(buf, 1, log::Level.Warn, "test", huge);
+  t.assert_eq(log::LINE_CAP, buf.len);
+  t.assert_eq('\n', buf[buf.len - 1]);
+
+  log::format_line(buf, 2, log::Level.Warn, "test", "overflow") {
+    it.str("blob", huge).int("tail", 12345);
+  };
   t.assert_eq(log::LINE_CAP, buf.len);
   t.assert_eq('\n', buf[buf.len - 1]);
 }
