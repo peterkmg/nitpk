@@ -70,7 +70,7 @@ fn validate_new_role(
 }
 
 // Creates an `xdg_surface` bound to an existing `wl_surface` and links it to its parent `xdg_wm_base`.
-// Posts `wm_base.role` if `req.surface` is missing, wrong type, defunct, or already has an `xdg_surface`.
+// Rejects invalid surfaces, duplicate xdg objects and pending or committed buffers.
 //
 // **Parameters**
 //
@@ -100,6 +100,12 @@ fn create_xdg_surface(
   // if wl_surface already owns an xdg_surface, post wm_base.role error
   guard !is_set(state.surfaces[surface_handle.slot].xdg_surface) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "wl_surface already has an xdg_surface");
+    return;
+  }
+
+  let surface .= state.surfaces[surface_handle.slot];
+  guard !is_set(surface.image) && !is_live(state.shm_buffers, surface.attachment.buffer) else {
+    post_error(srv, tx, call, xdg::WM_BASE_ERROR_INVALID_SURFACE_STATE, "surface already has a buffer");
     return;
   }
 
@@ -208,6 +214,7 @@ fn stage_window_geometry(
     return;
   }
 
+  xdg_surface.geometry_changed = true;
   xdg_surface.pending_geometry = make_rect(req.x, req.y, req.width, req.height);
 }
 

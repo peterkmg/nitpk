@@ -206,6 +206,15 @@ fn decode_event(s: Session&, hdr: wire::Header, payload: const u8[:]) -> bool {
   guard tracked else { return false; }
 
   match kind {
+    Shm => {
+      let _, ok = binary::read_u32le(r);
+      return hdr.opcode == wl::SHM_EVT_FORMAT && ok && wire::expect_empty(r);
+    },
+    Buffer => {
+      guard hdr.opcode == wl::BUFFER_EVT_RELEASE && wire::expect_empty(r) else { return false; }
+      s.released_buffers.push(hdr.object_id);
+      return true;
+    },
     Callback => {
       let data, ok = binary::read_u32le(r);
 

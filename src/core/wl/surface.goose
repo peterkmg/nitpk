@@ -1,6 +1,21 @@
 // Lifecycle handlers and dispatchers for wl_compositor and wl_surface.
 namespace core;
 
+// Content change requested by the last attach since commit.
+enum AttachmentKind {
+  Unchanged,
+  Detach,
+  Replace,
+}
+
+// Pending buffer identity and version 1 displacement. No backing is retained until commit.
+struct Attachment {
+  kind: AttachmentKind = AttachmentKind.Unchanged,
+  buffer: Handle = Handle {},
+  x: i32 = 0,
+  y: i32 = 0,
+}
+
 // Allocates a `wl_surface` entity and binds `new_id` in the client's wire object table.
 //
 // **Parameters**
@@ -93,24 +108,56 @@ fn request_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
   state.surfaces[call.handle.slot].pending_frame_cbs.push(callback_id);
 }
 
-// Validates `wl_surface.attach` buffer references; accepts null buffer `0` and rejects nonzero IDs
-// with `invalid_object` until a buffer global (`wl_shm` / `dmabuf`) is advertised.
+// Stages the last attachment without reading or releasing the source.
 //
 // **Parameters**
 //
-// - `srv` — Wire server owning the object table.
+// - `srv` — Wire object table and event queue.
 // - `tx` — Shared transmit byte pool.
-// - `state` — Core state owning the surface pool.
-// - `call` — Request metadata targeting the `wl_surface`.
-// - `buffer_id` — Client-supplied `wl_buffer` object ID (`0` detaches any buffer).
-fn validate_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, buffer_id: u32) {
-  // if surface handle is stale, do nothing
+// - `state` — Owner of surfaces and SHM buffers.
+// - `call` — Request targeting the surface.
+// - `req` — Buffer ID and version 1 displacement.
+fn stage_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: wl::SurfaceAttach) {
   guard is_live(state.surfaces, call.handle);
 
-  if buffer_id == 0 { return; }
+  let slot = call.handle.slot;
+  if req.buffer == 0 {
+    state.surfaces[slot].attachment = Attachment {
+      kind: AttachmentKind.Detach,
+      ..
+    };
 
-  // no buffer global is advertised yet, so any nonzero buffer id is invalid
-  post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown wl_buffer");
+    return;
+  }
+
+  let buffer, ok = resolve_object(srv, state, call.client_slot, req.buffer, ObjectKind.Buffer);
+  guard ok else {
+    post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown wl_buffer");
+    return;
+  }
+
+  let xdg_handle = state.surfaces[slot].xdg_surface;
+  if is_live(state.xdg_surfaces, xdg_handle) {
+    let shell .= state.xdg_surfaces[xdg_handle.slot];
+    guard shell.acked_configure.serial != 0 else {
+      wire::post_error(
+        srv,
+        tx,
+        call.client_slot,
+        shell.object_id,
+        xdg::SURFACE_ERROR_UNCONFIGURED_BUFFER,
+        "buffer attached before initial configure acknowledgement",
+      );
+      return;
+    }
+  }
+
+  state.surfaces[slot].attachment = Attachment {
+    kind: AttachmentKind.Replace,
+    buffer: buffer,
+    x: req.x,
+    y: req.y,
+  };
 }
 
 // Captures the region value at request time, including the distinct null defaults.
@@ -126,8 +173,10 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
   guard is_live(state.surfaces, call.handle);
 
   var snapshot = RegionValue {};
+
   if region_id != 0 {
     let handle, ok = resolve_object(srv, state, call.client_slot, region_id, ObjectKind.Region);
+
     guard ok else {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "invalid wl_region");
       return;
@@ -140,6 +189,7 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
   }
 
   let surface .= state.surfaces[call.handle.slot];
+
   if call.opcode == wl::SURFACE_REQ_SET_INPUT_REGION {
     move_region(surface.pending.input, snapshot);
     surface.pending.default_input = region_id == 0;
@@ -232,7 +282,7 @@ fn dispatch_surface(
       // if attach payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      validate_attach(srv, tx, state, call, req.buffer);
+      stage_attach(srv, tx, state, call, req);
     },
     wl::SURFACE_REQ_DAMAGE => {
       let req, ok = wl::decode_surface_damage(reader);

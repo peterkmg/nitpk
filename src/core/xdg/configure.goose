@@ -9,7 +9,7 @@ struct XdgConfigure {
   fullscreen: bool = false,
 }
 
-// Clears geometry and configure history on role destruction or slot reuse.
+// Clears geometry and configure history on unmap, role destruction or slot reuse.
 //
 // **Parameters**
 //
@@ -21,6 +21,7 @@ fn reset_role_state(xdg_surface: XdgSurface&) {
   xdg_surface.configure_head = 0;
   xdg_surface.acked_configure = XdgConfigure {};
   xdg_surface.current_configure = XdgConfigure {};
+  xdg_surface.geometry_changed = false;
   xdg_surface.pending_geometry = Rect {};
   xdg_surface.current_geometry = Rect {};
 }

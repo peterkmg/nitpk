@@ -5,6 +5,7 @@ import binary;
 
 import native.linux;
 import src.proto.wayland;
+import src.proto.xdg_shell;
 import src.wire.client;
 import src.wire.codec;
 import src.wire.objects;
@@ -25,6 +26,8 @@ root struct Peer {
   released_buffers: u32[>..] = [],
   registry_id: u32 = 0,
   shm_id: u32 = 0,
+  xdg_id: u32 = 0,
+  configure_serial: u32 = 0,
   has_error: bool = false,
   error_id: u32 = 0,
   error_code: u32 = 0,
@@ -87,6 +90,7 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
     linux::close_fd(peer_fd);
     wire::deactivate_client(srv.clients[slot]);
     srv.free_clients.push(slot);
+
     return false;
   }
 
@@ -105,8 +109,13 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
   p.slot = slot;
   p.peer_fd = peer_fd;
   p.next_id = 2;
+  p.registry_id = 0;
+  p.shm_id = 0;
+  p.xdg_id = 0;
+
   p.rx_buf.clear();
   clear_events(p);
+
   return true;
 }
 
@@ -134,6 +143,7 @@ fn close_fd(p: Peer&) {
 fn drain(p: Peer&) -> i64 {
   var total: i64 = 0;
   var chunk: u8[4096] = [0; 4096];
+
   loop {
     let n = linux::socket_read(p.peer_fd, chunk);
     if n <= 0 { break; }
@@ -147,6 +157,7 @@ fn drain(p: Peer&) -> i64 {
     let word = binary::u32le(p.rx_buf, off + 4);
     let size = (word >> 16) as i64;
     let op = word as! u16;
+
     if size < wire::HEADER_BYTES || p.rx_buf.len - off < size { break; }
 
     if id == wire::DISPLAY_ID {
@@ -161,20 +172,27 @@ fn drain(p: Peer&) -> i64 {
       p.global_names.push(binary::u32le(p.rx_buf, off + 8));
     } else if p.shm_id != 0 && id == p.shm_id && op == wl::SHM_EVT_FORMAT && size == 12 {
       p.shm_formats.push(binary::u32le(p.rx_buf, off + 8));
+    } else if p.xdg_id != 0 && id == p.xdg_id && op == xdg::SURFACE_EVT_CONFIGURE && size == 12 {
+      p.configure_serial = binary::u32le(p.rx_buf, off + 8);
     } else if op == wl::BUFFER_EVT_RELEASE && size == 8 {
       p.released_buffers.push(id);
     } else if op == wl::CALLBACK_EVT_DONE && size == 12 {
       p.done_ids.push(id);
       p.done_times.push(binary::u32le(p.rx_buf, off + 8));
     }
+
     off += size;
   }
 
   if off > 0 {
     let remaining = p.rx_buf.len - off;
-    if remaining > 0 { p.rx_buf[..remaining].move_from(p.rx_buf[off..]); }
+    if remaining > 0 {
+      p.rx_buf[..remaining].move_from(p.rx_buf[off..]);
+    }
+
     p.rx_buf.resize(remaining, 0);
   }
+
   return total;
 }
 
@@ -190,6 +208,7 @@ fn clear_events(p: Peer&) {
   p.global_names.clear();
   p.shm_formats.clear();
   p.released_buffers.clear();
+  p.configure_serial = 0;
   p.has_error = false;
   p.error_id = 0;
   p.error_code = 0;
@@ -215,6 +234,7 @@ fn send_bind_surface(p: Peer&) -> u32, u32, bool {
   wl_req::req_registry_bind(req, reg, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, comp);
   wl_req::req_compositor_create_surface(req, comp, surf);
   wl_req::req_display_sync(req, wire::DISPLAY_ID, sync_cb);
+
   return surf, sync_cb, linux::socket_write(p.peer_fd, req);
 }
 
@@ -230,7 +250,9 @@ fn send_bind_surface(p: Peer&) -> u32, u32, bool {
 fn send_sync(p: Peer&) -> u32, bool {
   let scb = alloc_id(p);
   var req: u8[>..] = [];
+
   wl_req::req_display_sync(req, wire::DISPLAY_ID, scb);
+
   return scb, linux::socket_write(p.peer_fd, req);
 }
 
@@ -248,6 +270,7 @@ fn send_sync_burst(p: Peer&) -> bool {
   for _ in 64 {
     wl_req::req_display_sync(batch, wire::DISPLAY_ID, alloc_id(p));
   }
+
   return linux::socket_write(p.peer_fd, batch);
 }
 
@@ -265,14 +288,17 @@ fn send_two_frames_and_sync(p: Peer&, surf: u32) -> u32, u32, u32 {
   let cb1 = alloc_id(p);
   let cb2 = alloc_id(p);
   let sync1 = alloc_id(p);
+
   var req: u8[>..] = [];
   wl_req::req_surface_frame(req, surf, cb1);
   wl_req::req_surface_frame(req, surf, cb2);
   wl_req::req_surface_commit(req, surf);
   wl_req::req_display_sync(req, wire::DISPLAY_ID, sync1);
+
   if !linux::socket_write(p.peer_fd, req) {
     return 0, 0, 0;
   }
+
   return cb1, cb2, sync1;
 }
 
@@ -289,7 +315,9 @@ fn send_two_frames_and_sync(p: Peer&, surf: u32) -> u32, u32, u32 {
 fn send_frame_commit(p: Peer&, surf: u32) -> u32, bool {
   let cb = alloc_id(p);
   var req: u8[>..] = [];
+
   wl_req::req_surface_frame(req, surf, cb);
   wl_req::req_surface_commit(req, surf);
+
   return cb, linux::socket_write(p.peer_fd, req);
 }

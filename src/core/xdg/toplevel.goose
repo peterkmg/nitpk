@@ -80,6 +80,48 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   }
 }
 
+// Checks mapping independently of output visibility.
+//
+// **Parameters**
+//
+// - `state` — Owner of the role, surface and image pools.
+// - `handle` — Toplevel to inspect.
+//
+// **Returns**
+//
+// `true` for a live role with committed content.
+// `false` for a stale or unmapped role.
+fn is_toplevel_mapped(state: State&, handle: Handle) -> bool {
+  guard is_live(state.toplevels, handle) else { return false; }
+  let shell = state.toplevels[handle.slot].xdg_surface;
+  guard is_live(state.xdg_surfaces, shell) else { return false; }
+  let surface = state.xdg_surfaces[shell.slot].surface;
+  return is_live(state.surfaces, surface) && is_live(state.shm_images, state.surfaces[surface.slot].image);
+}
+
+// Discards role attributes and moves direct children to their next ancestor.
+//
+// **Parameters**
+//
+// - `state` — Owner of the role and surface pools.
+// - `handle` — Live toplevel being unmapped or destroyed.
+fn unmap_toplevel(state: State&, handle: Handle) {
+  let parent = state.toplevels[handle.slot].parent;
+  for &child in state.toplevels {
+    if child.active && same_handle(child.parent, handle) {
+      child.parent = parent;
+    }
+  }
+
+  let top .= state.toplevels[handle.slot];
+  top.parent = Handle {};
+  top.pending_limits = SizeLimits {};
+  top.current_limits = SizeLimits {};
+  top.requested_maximized = false;
+  top.requested_fullscreen = false;
+  reset_role_state(state.xdg_surfaces[top.xdg_surface.slot]);
+}
+
 // Destroys an `xdg_toplevel`, resets its `xdg_surface` configure state, reparents direct child
 // toplevels to its parent per xdg-shell spec, and removes its wire object entry.
 //
@@ -94,20 +136,13 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
   guard is_live(state.toplevels, call.handle);
 
   let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
-  let grandparent = state.toplevels[call.handle.slot].parent;
 
   if is_live(state.xdg_surfaces, xdg_handle)
     && same_handle(state.xdg_surfaces[xdg_handle.slot].toplevel, call.handle)
   {
+    unmap_toplevel(state, call.handle);
+    clear_surface_content(state, state.xdg_surfaces[xdg_handle.slot].surface);
     state.xdg_surfaces[xdg_handle.slot].toplevel = Handle {};
-    reset_role_state(state.xdg_surfaces[xdg_handle.slot]);
-  }
-
-  // reparent direct children to the destroyed toplevel's parent per xdg-shell spec
-  for &child in state.toplevels {
-    if child.active && same_handle(child.parent, call.handle) {
-      child.parent = grandparent;
-    }
   }
 
   release_slot(state.toplevels, state.free_toplevels, state.live_toplevels, call.handle);
@@ -293,7 +328,12 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
     cursor = state.toplevels[cursor.slot].parent;
   }
 
-  state.toplevels[call.handle.slot].parent = parent_handle;
+  // an unmapped parent acts as null, even if it maps again later
+  state.toplevels[call.handle.slot].parent = if is_toplevel_mapped(state, parent_handle) {
+    parent_handle
+  } else {
+    Handle {}
+  };
 }
 
 // Decodes and executes state-toggle and metadata requests on an `xdg_toplevel`.

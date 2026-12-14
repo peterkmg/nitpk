@@ -22,6 +22,8 @@ import tests.common.proto.xdg_shell_client;
 // Object role tracked by `Session` for unambiguous decoding of emitted server events.
 enum TrackKind {
   Callback,
+  Shm,
+  Buffer,
   XdgSurface,
   Toplevel,
   Popup,
@@ -78,6 +80,7 @@ root struct Session {
   error_id: u32 = 0,
   error_code: u32 = 0,
   deleted_ids: u32[>..] = [],
+  released_buffers: u32[>..] = [],
   done_callbacks: u32[>..] = [],
   done_timestamps: u32[>..] = [],
   globals: GlobalEvent[>..] = [],
@@ -155,6 +158,7 @@ fn clear_events(s: Session&) {
   s.error_id = 0;
   s.error_code = 0;
   s.deleted_ids.clear();
+  s.released_buffers.clear();
   s.done_callbacks.clear();
   s.done_timestamps.clear();
   s.globals.clear();

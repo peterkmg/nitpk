@@ -230,6 +230,7 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
   if is_live(state.xdg_surfaces, xdg_handle)
     && same_handle(state.xdg_surfaces[xdg_handle.slot].popup, call.handle)
   {
+    clear_surface_content(state, state.xdg_surfaces[xdg_handle.slot].surface);
     state.xdg_surfaces[xdg_handle.slot].popup = Handle {};
     reset_role_state(state.xdg_surfaces[xdg_handle.slot]);
   }

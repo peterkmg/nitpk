@@ -12,6 +12,7 @@ import src.wire.server;
 import tests.common.harness;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
+import tests.common.shm;
 
 fn test_toplevel_configure_ack_destroy_lifecycle(t: goosetest::Test&) {
   var srv = wire::Server {};
@@ -215,12 +216,16 @@ fn test_toplevel_parent_cycles_and_reparent(t: goosetest::Test&) {
   var tx = slice_pool<u8> {};
   var state = core::State {};
 
+  var pixels = slice_pool<u8> {};
+  state.pixels .= pixels;
+  srv.allow_client_fds = true;
+
   // valid chain A -> B -> C, destroying middle B reparents C to A, then A -> C must reject cycle
   var s0 = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s0);
-  let a = harness::create_toplevel(s0);
-  let b = harness::create_toplevel(s0);
-  let c = harness::create_toplevel(s0);
+  let a = shm_util::map_toplevel(t, srv, rx, tx, state, s0);
+  let b = shm_util::map_toplevel(t, srv, rx, tx, state, s0);
+  let c = shm_util::map_toplevel(t, srv, rx, tx, state, s0);
   xdg_req::req_toplevel_set_parent(s0.req, b.role_id, a.role_id);
   xdg_req::req_toplevel_set_parent(s0.req, c.role_id, b.role_id);
   xdg_req::req_toplevel_destroy(s0.req, b.role_id);

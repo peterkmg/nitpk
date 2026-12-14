@@ -31,7 +31,12 @@ fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
 //
 // `true` if the surface is live and visible, `false` otherwise.
 fn is_surface_visible(state: State&, surface: Handle) -> bool {
-  is_live(state.surfaces, surface) && state.surfaces[surface.slot].visible
+  guard is_live(state.surfaces, surface) else { return false; }
+
+  let target .= state.surfaces[surface.slot];
+  if target.role == SurfaceRole.None { return target.visible; }
+
+  return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
 }
 
 // Unlinks one live batch from its surface in constant time, including out-of-order cancellation.
@@ -363,7 +368,7 @@ fn complete_frame_batch(
     return FrameDelivery.Stale;
   }
 
-  if !state.surfaces[surface.slot].visible || is_set(state.frame_batches[batch.slot].prev) {
+  if !is_surface_visible(state, surface) || is_set(state.frame_batches[batch.slot].prev) {
     state.frame_batches[batch.slot].detached = false;
     state.frame_batches[batch.slot].ready = true;
     return FrameDelivery.Held;

@@ -80,6 +80,11 @@ struct Surface {
   xdg_surface: Handle = Handle {},
   role: SurfaceRole = SurfaceRole.None,
   commit_seq: u64 = 0,
+  attachment: Attachment = Attachment {},
+  image: Handle = Handle {},
+  // version 1 displacement for this revision only
+  offset_x: i32 = 0,
+  offset_y: i32 = 0,
   pending: SurfaceRegions = SurfaceRegions {},
   current: SurfaceRegions = SurfaceRegions {},
   input_changed: bool = false,
@@ -143,6 +148,7 @@ struct XdgSurface {
   configure_head: i64 = 0,
   acked_configure: XdgConfigure = XdgConfigure {},
   current_configure: XdgConfigure = XdgConfigure {},
+  geometry_changed: bool = false,
   pending_geometry: Rect = Rect {},
   current_geometry: Rect = Rect {},
 }

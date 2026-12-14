@@ -31,6 +31,7 @@ fn release_surface(
   notify_client: bool,
 ) {
   guard is_live(state.surfaces, handle);
+  clear_surface_content(state, handle);
   retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
 
   let surface .= state.surfaces[handle.slot];
@@ -61,7 +62,136 @@ fn apply_surface_regions(surface: Surface&) {
   move_region(surface.current.damage, surface.pending.damage);
 }
 
-// Publishes a single revision after validating size limits and admitting callbacks.
+// Drops the surface's image reference and discards any uncommitted attachment.
+//
+// **Parameters**
+//
+// - `state` — Owner of the surface and private images.
+// - `handle` — Surface whose content is being discarded.
+fn clear_surface_content(state: State&, handle: Handle) {
+  guard is_live(state.surfaces, handle);
+
+  let surface .= state.surfaces[handle.slot];
+  let image = surface.image;
+
+  surface.image = Handle {};
+  surface.attachment = Attachment {};
+  surface.offset_x = 0;
+  surface.offset_y = 0;
+
+  release_shm_image(state, image);
+}
+
+// Computes the effective xdg geometry before publication, including the first content bounds.
+//
+// **Parameters**
+//
+// - `shell` — Role state with pending geometry.
+// - `image` — Candidate content dimensions.
+// - `first` — Whether this commit supplies the first image since role creation or unmap.
+//
+// **Returns**
+//
+// Effective geometry, with zero extent if the requested rectangle misses the surface.
+fn effective_geometry(shell: XdgSurface&, image: Size, first: bool) -> Rect {
+  let rect = shell.pending_geometry;
+  if rect.width == 0 {
+    return make_rect(0, 0, image.width, image.height);
+  }
+
+  if !first && !shell.geometry_changed {
+    return shell.current_geometry;
+  }
+
+  let left = max(0, rect.x);
+  let top = max(0, rect.y);
+  let right = min(image.width as i64, (rect.x as i64) + rect.width);
+  let bottom = min(image.height as i64, (rect.y as i64) + rect.height);
+  if right <= left || bottom <= top { return Rect {}; }
+
+  return make_rect(left, top, (right - left) as i32, (bottom - top) as i32);
+}
+
+// Validates the final limits and geometry together before any callbacks or state are published.
+//
+// **Parameters**
+//
+// - `srv` — Server receiving protocol errors.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Owner of the surface and role pools.
+// - `call` — Commit request.
+// - `kind` — Content change after resolving the pending buffer generation.
+//
+// **Returns**
+//
+// Effective geometry and `true` for a valid revision.
+// Empty geometry and `false` after a fatal size error.
+fn validate_commit(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  kind: AttachmentKind,
+) -> Rect, bool {
+  let surface .= state.surfaces[call.handle.slot];
+  guard is_live(state.xdg_surfaces, surface.xdg_surface) else { return Rect {}, true; }
+
+  let shell .= state.xdg_surfaces[surface.xdg_surface.slot];
+
+  if is_live(state.toplevels, shell.toplevel) {
+    let top .= state.toplevels[shell.toplevel.slot];
+    let limits = top.pending_limits;
+
+    if (limits.maximum.width > 0 && limits.minimum.width > limits.maximum.width)
+      || (limits.maximum.height > 0 && limits.minimum.height > limits.maximum.height)
+    {
+      wire::post_error(
+        srv,
+        tx,
+        call.client_slot,
+        top.object_id,
+        xdg::TOPLEVEL_ERROR_INVALID_SIZE,
+        "minimum size exceeds maximum size",
+      );
+
+      return Rect {}, false;
+    }
+  }
+
+  // reject invalid geometry before allocating or reading a potentially slow backing
+  var size = Size {};
+  if kind == AttachmentKind.Replace {
+    let buffer .= state.shm_buffers[surface.attachment.buffer.slot];
+
+    size.width = buffer.width;
+    size.height = buffer.height;
+  } else if kind == AttachmentKind.Unchanged && is_live(state.shm_images, surface.image) {
+    let image .= state.shm_images[surface.image.slot];
+
+    size.width = image.width;
+    size.height = image.height;
+  } else {
+    return shell.pending_geometry, true;
+  }
+
+  let geometry = effective_geometry(shell, size, !is_set(surface.image));
+  guard geometry.width > 0 && geometry.height > 0 else {
+    wire::post_error(
+      srv,
+      tx,
+      call.client_slot,
+      shell.object_id,
+      xdg::SURFACE_ERROR_INVALID_SIZE,
+      "window geometry outside surface",
+    );
+
+    return Rect {}, false;
+  }
+
+  return geometry, true;
+}
+
+// Publishes a complete revision and releases the client source after the last read.
 //
 // **Parameters**
 //
@@ -71,59 +201,78 @@ fn apply_surface_regions(surface: Surface&) {
 // - `call` — Commit request targeting the surface.
 fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   guard is_live(state.surfaces, call.handle);
-
   let slot = call.handle.slot;
-  let xdg_handle = state.surfaces[slot].xdg_surface;
-  let has_xdg_surface = is_live(state.xdg_surfaces, xdg_handle);
+  let attachment = state.surfaces[slot].attachment;
+  let prev = state.surfaces[slot].image;
 
-  var toplevel_handle = Handle {};
-
-  if has_xdg_surface {
-    toplevel_handle = state.xdg_surfaces[xdg_handle.slot].toplevel;
+  // a destroyed pending source is ignored, even if its wire ID and slot have been reused
+  var kind = attachment.kind;
+  if kind == AttachmentKind.Replace && !is_live(state.shm_buffers, attachment.buffer) {
+    kind = AttachmentKind.Unchanged;
   }
 
-  // check the final pair together so clients can change both bounds in either order
-  let has_toplevel = is_live(state.toplevels, toplevel_handle);
-  if has_toplevel {
-    let toplevel .= state.toplevels[toplevel_handle.slot];
-    let limits = toplevel.pending_limits;
-    if (limits.maximum.width > 0 && limits.minimum.width > limits.maximum.width)
-      || (limits.maximum.height > 0 && limits.minimum.height > limits.maximum.height)
-    {
-      wire::post_error(
-        srv,
-        tx,
-        call.client_slot,
-        toplevel.object_id,
-        xdg::TOPLEVEL_ERROR_INVALID_SIZE,
-        "minimum size exceeds maximum size",
-      );
+  let geometry, valid = validate_commit(srv, tx, state, call, kind);
+  guard valid;
 
+  let replace = kind == AttachmentKind.Replace;
+  var image = if kind == AttachmentKind.Detach { Handle {} } else { prev };
+  if replace {
+    let next_image, status = copy_shm_buffer(state, attachment.buffer, srv.clients[call.client_slot].gen);
+
+    guard status == ShmCopyStatus.Ok else {
+      post_shm_copy_error(srv, tx, state, attachment.buffer, status);
       return;
     }
+
+    image = next_image;
   }
 
-  guard commit_frame_callbacks(srv, tx, state, call);
-
-  // nothing below can fail before the complete revision is published
-  if has_toplevel {
-    let toplevel .= state.toplevels[toplevel_handle.slot];
-    toplevel.current_limits = toplevel.pending_limits;
-  }
-
-  if has_xdg_surface {
-    let xdg_surface .= state.xdg_surfaces[xdg_handle.slot];
-    xdg_surface.current_geometry = xdg_surface.pending_geometry;
-    xdg_surface.current_configure = xdg_surface.acked_configure;
-  }
-
-  apply_surface_regions(state.surfaces[slot]);
-  state.surfaces[slot].commit_seq += 1;
-
-  // roleless commits must not suppress the first configure after role construction
-  if has_xdg_surface && !state.xdg_surfaces[xdg_handle.slot].initial_commit_done {
-    if emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
-      state.xdg_surfaces[xdg_handle.slot].initial_commit_done = true;
+  guard commit_frame_callbacks(srv, tx, state, call) else {
+    if replace {
+      release_shm_image(state, image);
     }
+
+    return;
+  }
+
+  // no fallible operation remains before publication
+  let surface .= state.surfaces[slot];
+  surface.attachment = Attachment {};
+  surface.offset_x = if replace { attachment.x } else { 0 };
+  surface.offset_y = if replace { attachment.y } else { 0 };
+  surface.image = image;
+
+  apply_surface_regions(surface);
+
+  surface.commit_seq += 1;
+
+  if kind != AttachmentKind.Unchanged {
+    release_shm_image(state, prev);
+  }
+
+  let xdg_handle = surface.xdg_surface;
+  if is_live(state.xdg_surfaces, xdg_handle) {
+    let shell .= state.xdg_surfaces[xdg_handle.slot];
+    if is_live(state.toplevels, shell.toplevel) {
+      if kind == AttachmentKind.Detach && is_set(prev) {
+        unmap_toplevel(state, shell.toplevel);
+        return;
+      }
+
+      let top .= state.toplevels[shell.toplevel.slot];
+      top.current_limits = top.pending_limits;
+    }
+
+    shell.current_geometry = geometry;
+    shell.geometry_changed = false;
+    shell.current_configure = shell.acked_configure;
+
+    if !shell.initial_commit_done && emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
+      shell.initial_commit_done = true;
+    }
+  }
+
+  if replace {
+    send_shm_buffer_release(srv, tx, state, attachment.buffer);
   }
 }

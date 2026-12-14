@@ -17,7 +17,9 @@ import src.wire.client;
 import src.wire.codec;
 import src.wire.objects;
 import src.wire.server;
+import tests.common.harness;
 import tests.common.proto.wayland_client;
+import tests.common.proto.xdg_shell_client;
 import tests.common.socket_peer;
 
 // Probes the lowest currently unused kernel file descriptor number via a temporary pipe.
@@ -261,4 +263,83 @@ fn teardown_server(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&,
   }
 
   wire::close_server(srv);
+}
+
+// Stages a v1 SHM binding and a real backing FD in the in-process wire harness.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Server receiving the duplicated descriptor.
+// - `s` — Open client session.
+// - `fd` — Borrowed backing file with at least 64 bytes.
+//
+// **Returns**
+//
+// Newly allocated pool object ID.
+fn stage_pool(t: goosetest::Test&, srv: wire::Server&, s: harness::Session&, fd: i32) -> u32 {
+  let shm = harness::alloc_id(s);
+  let pool = harness::alloc_id(s);
+  harness::track(s, shm, harness::TrackKind.Shm);
+  t.assert_true(wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_SHM, wl::SHM_INTERFACE, 1, shm));
+  let owned = linux::dup_fd_cloexec(fd, 0);
+  t.assert_true(wl_req::req_shm_create_pool(s.req, srv.clients[s.slot].recv_fds, shm, pool, owned, 64));
+  return pool;
+}
+
+// Stages a 2×2 buffer and tracks release events, including reuse of a destroyed ID.
+//
+// **Parameters**
+//
+// - `s` — Client staging the request.
+// - `pool` — SHM pool with at least 64 bytes.
+// - `format` — XRGB8888 or premultiplied ARGB8888.
+// - `reuse` — Retired ID to reuse or zero for a fresh ID.
+//
+// **Returns**
+//
+// Buffer object ID.
+fn stage_buffer(s: harness::Session&, pool: u32, format: u32, reuse: u32 = 0) -> u32 {
+  let id = if reuse == 0 { harness::alloc_id(s) } else { reuse };
+  harness::track(s, id, harness::TrackKind.Buffer);
+  wl_req::req_shm_pool_create_buffer(s.req, pool, id, 0, 2, 2, 8, format);
+  return id;
+}
+
+// Maps a toplevel through the initial configure and a real SHM commit.
+//
+// **Parameters**
+//
+// - `t` — Test context for assertions.
+// - `srv` — Server accepting SHM requests.
+// - `rx` — Receive byte pool.
+// - `tx` — Transmit byte pool.
+// - `state` — Protocol state borrowing private pixel storage.
+// - `s` — Open client session.
+//
+// **Returns**
+//
+// Mapped surface and role IDs.
+fn map_toplevel(
+  t: goosetest::Test&,
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  s: harness::Session&,
+) -> harness::SurfaceIds {
+  let fd, _ = make_backing_file(t, 64, false);
+  defer linux::close_fd(fd);
+  let pool = stage_pool(t, srv, s, fd);
+  let buffer = stage_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
+  let ids, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
+  xdg_req::req_surface_ack_configure(s.req, ids.xdg_id, serial);
+  wl_req::req_surface_attach(s.req, ids.wl_id, buffer, 0, 0);
+  wl_req::req_surface_commit(s.req, ids.wl_id);
+  t.assert_true(harness::flush(srv, rx, tx, state, s));
+  t.assert_false(s.has_error);
+  let role, ok = core::resolve_object(srv, state, s.slot, ids.role_id, core::ObjectKind.XdgToplevel);
+  t.assert_true(ok);
+  t.assert_true(core::is_toplevel_mapped(state, role));
+  return ids;
 }
