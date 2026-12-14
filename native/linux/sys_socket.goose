@@ -142,7 +142,7 @@ fn socket_write(fd: i32, src: const u8[:]) -> bool {
 // `true` on success, `false` on failure.
 fn shut_write(fd: i32) -> bool { shutdown(fd, 1) == 0 }
 
-// Receives bytes and any `SCM_RIGHTS` descriptors without blocking, retrying on `EINTR`.
+// Receives bytes and any `SCM_RIGHTS` descriptors with caller-selected `recvmsg` flags, retrying on `EINTR`.
 //
 // **Parameters**
 //
@@ -150,18 +150,19 @@ fn shut_write(fd: i32) -> bool { shutdown(fd, 1) == 0 }
 // - `buf` — Destination byte buffer.
 // - `fds_out` — Destination buffer for received descriptors.
 // - `nfds` — Number of descriptors returned in `fds_out`.
+// - `flags` — Flags passed to `recvmsg` (always includes `MSG_CMSG_CLOEXEC`).
 //
 // **Returns**
 //
 // Number of bytes read, or `0` at EOF or when `buf` is empty.
 // `-1` on `EAGAIN` backpressure.
-// `-2` on a fatal error. The caller closes any returned descriptors and the connection.
-fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
+// `-2` on a fatal error or truncated `SCM_RIGHTS`. The caller closes any returned descriptors.
+fn recv_msg_flags(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&, flags: i32) -> i32 {
   nfds = 0;
   if buf.len == 0 { return 0; }
 
   var unused: i32 = -1;
-  const flags = MSG_DONTWAIT | MSG_CMSG_CLOEXEC;
+  let recv_flags = flags | MSG_CMSG_CLOEXEC;
 
   loop {
     var rights = ReceivedRights {
@@ -170,9 +171,9 @@ fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
     };
 
     let n = if fds_out.len == 0 {
-      recv_rights(fd, buf[0], buf.len as u64, unused, rights, flags)
+      recv_rights(fd, buf[0], buf.len as u64, unused, rights, recv_flags)
     } else {
-      recv_rights(fd, buf[0], buf.len as u64, fds_out[0], rights, flags)
+      recv_rights(fd, buf[0], buf.len as u64, fds_out[0], rights, recv_flags)
     };
 
     if n < 0 {
@@ -191,6 +192,80 @@ fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
   }
 }
 
+// Receives bytes and any `SCM_RIGHTS` descriptors without blocking, retrying on `EINTR`.
+//
+// **Parameters**
+//
+// - `fd` — Connected socket to read from.
+// - `buf` — Destination byte buffer.
+// - `fds_out` — Destination buffer for received descriptors.
+// - `nfds` — Number of descriptors returned in `fds_out`.
+//
+// **Returns**
+//
+// Number of bytes read, or `0` at EOF or when `buf` is empty.
+// `-1` on `EAGAIN` backpressure.
+// `-2` on a fatal error. The caller closes any returned descriptors and the connection.
+fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
+  recv_msg_flags(fd, buf, fds_out, nfds, MSG_DONTWAIT)
+}
+
+// Receives bytes and any `SCM_RIGHTS` descriptors using the socket's configured blocking mode.
+//
+// **Parameters**
+//
+// - `fd` — Connected socket to read from.
+// - `buf` — Destination byte buffer.
+// - `fds_out` — Destination buffer for received descriptors.
+// - `nfds` — Number of descriptors returned in `fds_out`.
+//
+// **Returns**
+//
+// Number of bytes read, or `0` at EOF or when `buf` is empty.
+// `-1` on `EAGAIN` backpressure for a nonblocking socket.
+// `-2` on a fatal error or truncated `SCM_RIGHTS`. The caller closes any returned descriptors.
+fn socket_recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
+  recv_msg_flags(fd, buf, fds_out, nfds, 0)
+}
+
+// Sends bytes and optional descriptors with caller-selected `sendmsg` flags, retrying on `EINTR`.
+//
+// **Parameters**
+//
+// - `fd` — Connected socket.
+// - `buf` — Payload bytes.
+// - `fds` — Borrowed descriptors to pass with the first byte.
+// - `flags` — Flags passed to `send`/`sendmsg` (always includes `MSG_NOSIGNAL`).
+//
+// **Returns**
+//
+// Number of bytes sent, or `0` for an empty payload.
+// `-1` on `EAGAIN` backpressure.
+// `-2` for excess descriptors or a fatal send error.
+fn send_msg_flags(fd: i32, buf: const u8[:], fds: const i32[:], flags: i32) -> i32 {
+  guard fds.len <= MAX_CMSG_FDS else { return -2; }
+
+  if buf.len == 0 { return 0; }
+
+  let send_flags = flags | MSG_NOSIGNAL;
+
+  loop {
+    let n = if fds.len == 0 {
+      send(fd, buf[0], buf.len as u64, send_flags)
+    } else {
+      send_rights(fd, buf[0], buf.len as u64, fds[0], fds.len, send_flags)
+    };
+
+    if n < 0 {
+      let code = errno();
+      if code == EINTR { continue; }
+      return if code == EAGAIN { -1 } else { -2 };
+    }
+
+    return n as i32;
+  }
+}
+
 // Sends bytes and optional descriptors without blocking, retrying on `EINTR`.
 // After a partial send, retry only the remaining bytes.
 //
@@ -206,25 +281,23 @@ fn recv_msg(fd: i32, buf: u8[:], fds_out: i32[:], nfds: i32&) -> i32 {
 // `-1` on `EAGAIN` backpressure.
 // `-2` for excess descriptors or a fatal send error.
 fn send_msg(fd: i32, buf: const u8[:], fds: const i32[:]) -> i32 {
-  guard fds.len <= MAX_CMSG_FDS else { return -2; }
+  send_msg_flags(fd, buf, fds, MSG_DONTWAIT)
+}
 
-  if buf.len == 0 { return 0; }
-
-  const flags = MSG_DONTWAIT | MSG_NOSIGNAL;
-
-  loop {
-    let n = if fds.len == 0 {
-      send(fd, buf[0], buf.len as u64, flags)
-    } else {
-      send_rights(fd, buf[0], buf.len as u64, fds[0], fds.len, flags)
-    };
-
-    if n < 0 {
-      let code = errno();
-      if code == EINTR { continue; }
-      return if code == EAGAIN { -1 } else { -2 };
-    }
-
-    return n as i32;
-  }
+// Sends bytes and optional descriptors using the socket's configured blocking mode.
+// After a partial send, retry only the remaining bytes.
+//
+// **Parameters**
+//
+// - `fd` — Connected socket.
+// - `buf` — Payload bytes.
+// - `fds` — Borrowed descriptors to pass with the first byte.
+//
+// **Returns**
+//
+// Number of bytes sent, or `0` for an empty payload.
+// `-1` on `EAGAIN` backpressure for a nonblocking socket.
+// `-2` for excess descriptors or a fatal send error.
+fn socket_send_msg(fd: i32, buf: const u8[:], fds: const i32[:]) -> i32 {
+  send_msg_flags(fd, buf, fds, 0)
 }

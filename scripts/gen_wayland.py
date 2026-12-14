@@ -157,6 +157,7 @@ def emit_or_check(out_path: Path, text: str, check: bool = False) -> bool:
 def append_message_arg_writes(
     lines: list[str], args: list[ET.Element], context: str
 ) -> None:
+    fd_names: list[str] = []
     for arg in args:
         kind = arg.attrib["type"]
         if kind not in VALID_ARG_TYPES:
@@ -179,9 +180,24 @@ def append_message_arg_writes(
         elif kind == "array":
             lines.append(f"    wire::write_array(out, {name});")
         elif kind == "fd":
-            lines.append(
-                f"    guard io::push_fd(out_fds, {name}) else {{ out.resize(start, 0); return false; }}"
-            )
+            fd_names.append(name)
+
+    if not fd_names:
+        lines.append("    wire::finish_msg(out, start)")
+        return
+
+    fd_checks = " && ".join(f"{name} >= 0" for name in fd_names)
+    fd_slice = ", ".join(fd_names)
+    lines.append(
+        f"    guard wire::finish_msg(out, start) && {fd_checks} && io::fd_count(out_fds) + {len(fd_names)} <= io::FD_QUEUE_CAP else {{"
+    )
+    lines.append("        out.resize(start, 0);")
+    lines.append(f"        io::close_fds([{fd_slice}]);")
+    lines.append("        return false;")
+    lines.append("    }")
+    for name in fd_names:
+        lines.append(f"    let _ = io::push_fd(out_fds, {name});")
+    lines.append("    return true;")
 
 
 def render_protocol(
@@ -257,6 +273,35 @@ def render_protocol(
 
         lines.append("")
 
+        active_requests = [
+            (opcode, req, parse_since(req, f"{raw_name}.{req.attrib['name']}"))
+            for opcode, req in enumerate(requests)
+            if parse_since(req, f"{raw_name}.{req.attrib['name']}") <= max_ver
+        ]
+        if active_requests:
+            spec_name = f"{short}_request_spec"
+            register_symbol(seen, spec_name, raw_name)
+            lines.append(
+                f"fn {spec_name}(opcode: u16, version: u32) -> wire::RequestSpec {{"
+            )
+            lines.append("    match opcode {")
+            for _, req, since in active_requests:
+                req_u = upper(req.attrib["name"])
+                n_fds = sum(
+                    1 for a in req.findall("arg") if a.attrib.get("type") == "fd"
+                )
+                lines.append(f"        {short_u}_REQ_{req_u} => if version >= {since} {{")
+                lines.append(
+                    f"            wire::RequestSpec {{ valid: true, since: {since}, fds: {n_fds} }}"
+                )
+                lines.append("        } else {")
+                lines.append("            wire::RequestSpec {}")
+                lines.append("        },")
+            lines.append("        _ => wire::RequestSpec {},")
+            lines.append("    }")
+            lines.append("}")
+            lines.append("")
+
         # Request structs & decoders
         for req in requests:
             req_name = req.attrib["name"]
@@ -276,6 +321,9 @@ def render_protocol(
             fd_args = [a for a in args if a.attrib.get("type") == "fd"]
             non_fd_args = [a for a in args if a.attrib.get("type") != "fd"]
             n_fds = len(fd_args)
+            status_type = "wire::DecodeStatus" if n_fds > 0 else "bool"
+            bad_status = "wire::DecodeStatus.BadPayload" if n_fds > 0 else "false"
+            ok_status = "wire::DecodeStatus.Ok" if n_fds > 0 else "true"
 
             struct_name = f"{short_p}{pascal(req_name)}"
             register_symbol(seen, struct_name, ctx)
@@ -292,7 +340,7 @@ def render_protocol(
             if n_fds > 0:
                 dec_params.append("fds: io::FdQueue&")
             lines.append(
-                f"fn {dec_name}({', '.join(dec_params)}) -> {struct_name}, bool {{"
+                f"fn {dec_name}({', '.join(dec_params)}) -> {struct_name}, {status_type} {{"
             )
             fd_names = {safe_ident(a.attrib["name"]) for a in fd_args}
             zero_inits = []
@@ -315,46 +363,50 @@ def render_protocol(
                 allow_null = arg.attrib.get("allow-null") == "true"
                 if kind == "new_id" and "interface" not in arg.attrib:
                     lines.append(f"    let interface_name, ok_{ok_idx} = wire::read_string(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                     lines.append(f"    let version, ok_{ok_idx} = binary::read_u32le(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                     lines.append(f"    let {name}, ok_{ok_idx} = binary::read_u32le(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                 elif kind in ("uint", "object", "new_id"):
                     lines.append(f"    let {name}, ok_{ok_idx} = binary::read_u32le(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                 elif kind in ("int", "fixed"):
                     lines.append(f"    let {name}, ok_{ok_idx} = binary::read_i32le(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                 elif kind == "string":
                     if allow_null:
                         lines.append(f"    let {name}, ok_{ok_idx} = wire::read_opt_string(r);")
                     else:
                         lines.append(f"    let {name}, ok_{ok_idx} = wire::read_string(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
                 elif kind == "array":
                     lines.append(f"    let {name}, ok_{ok_idx} = wire::read_array(r);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, {bad_status}; }}")
                     ok_idx += 1
 
-            lines.append("    guard r.pos == r.data.len else { return empty, false; }")
+            lines.append(f"    guard r.pos == r.data.len else {{ return empty, {bad_status}; }}")
 
             if n_fds > 0:
-                lines.append(f"    guard io::fd_count(fds) >= {n_fds} else {{ return empty, false; }}")
+                lines.append(
+                    f"    guard io::fd_count(fds) >= {n_fds} else {{ return empty, wire::DecodeStatus.NeedFds; }}"
+                )
                 for arg in fd_args:
                     name = safe_ident(arg.attrib["name"])
                     lines.append(f"    let {name}, ok_{ok_idx} = io::pop_fd(fds);")
-                    lines.append(f"    guard ok_{ok_idx} else {{ return empty, false; }}")
+                    lines.append(
+                        f"    guard ok_{ok_idx} else {{ return empty, wire::DecodeStatus.NeedFds; }}"
+                    )
                     ok_idx += 1
 
             field_names = ", ".join(n for n, _ in fields)
-            lines.append(f"    return {struct_name} {{ {field_names} }}, true;")
+            lines.append(f"    return {struct_name} {{ {field_names} }}, {ok_status};")
             lines.append("}")
             lines.append("")
 
@@ -380,7 +432,6 @@ def render_protocol(
             lines.append(f"fn {send_name}({', '.join(params)}) -> bool {{")
             lines.append(f"    let start = wire::begin_msg(out, obj_id, {short_u}_EVT_{upper(evt_name)});")
             append_message_arg_writes(lines, args, ctx)
-            lines.append("    wire::finish_msg(out, start)")
             lines.append("}")
             lines.append("")
 
@@ -433,7 +484,6 @@ def render_client_requests(
                 f"    let start = wire::begin_msg(out, obj_id, {proto_namespace}::{short_u}_REQ_{upper(req_name)});"
             )
             append_message_arg_writes(lines, args, ctx)
-            lines.append("    wire::finish_msg(out, start)")
             lines.append("}")
             lines.append("")
 
@@ -450,6 +500,7 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_registry": 1,
         "wl_callback": 1,
         "wl_compositor": 1,
+        "wl_shm": 1,
         "wl_surface": 1,
         "wl_region": 1,
     }

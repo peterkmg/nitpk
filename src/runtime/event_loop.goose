@@ -53,11 +53,12 @@ fn tick(
 // - `state` — Core protocol entity state.
 // - `rt` — Runtime scheduler owning pacing deadlines, completions and counters.
 // - `events` — Reusable scratch array for `linux::epoll_wait`.
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
 //
 // **Returns**
 //
 // `true` if the iteration succeeded, `false` on fatal `epoll_wait` failure.
-fn step(
+fn step<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -102,7 +103,7 @@ fn step(
             slot: slot,
             gen: wire::tag_gen(ev.tag),
             flags: ev.events,
-          });
+          }, DrainRequests);
         }
       },
     }
@@ -110,7 +111,7 @@ fn step(
 
   let pending_buffered = srv.buffered_mask & ~serviced;
   if srv.running && pending_buffered != 0 {
-    drain_buffered_clients(srv, rx, tx, state, pending_buffered);
+    drain_buffered_clients(srv, rx, tx, state, pending_buffered, DrainRequests);
   }
 
   if srv.running {
@@ -149,7 +150,7 @@ fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core
 
   while srv.running {
     // if epoll_wait failed fatally, stop the event loop
-    guard step(srv, rx, tx, state, rt, events) else { return false; }
+    guard step(srv, rx, tx, state, rt, events, core::drain_requests) else { return false; }
   }
 
   return true;

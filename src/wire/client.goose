@@ -357,12 +357,13 @@ fn flush_client(epfd: i32, tx: slice_pool<u8>&, slot: i32, c: Client&) -> bool {
 //
 // - `rx` — Shared receive byte pool.
 // - `c` — Client socket and receive span to read into.
+// - `allow_fds` — When `false`, rejects and closes any incoming `SCM_RIGHTS` descriptors.
 //
 // **Returns**
 //
 // `ReadStatus` indicating whether bytes arrived, the socket would block, the buffer is full,
 // the peer reached EOF, or a fatal or policy error occurred.
-fn read_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
+fn read_chunk(rx: slice_pool<u8>&, c: Client&, allow_fds: bool = ALLOW_CLIENT_FDS) -> ReadStatus {
   const assert RECV_BUF_CAP >= MAX_MSG_BYTES, "client receive buffer must fit a maximum Wayland frame";
 
   if c.recv.cap - c.recv.tail < READ_CHUNK_CAP {
@@ -404,14 +405,20 @@ fn read_chunk(rx: slice_pool<u8>&, c: Client&) -> ReadStatus {
   }
 
   // if unexpected SCM_RIGHTS fds arrive while disabled, close them and return Err
-  guard ALLOW_CLIENT_FDS || nfds <= 0 else {
+  guard allow_fds || nfds <= 0 else {
+    io::close_fds(fds[..nfds]);
+    return ReadStatus.Err;
+  }
+
+  // check FD queue capacity atomically before committing received bytes or descriptors
+  guard nfds <= 0 || io::fd_count(c.recv_fds) + nfds <= io::FD_QUEUE_CAP else {
     io::close_fds(fds[..nfds]);
     return ReadStatus.Err;
   }
 
   c.recv.tail += n;
   for i in nfds as i64 {
-    // if client fd queue overflows, close remaining received fds and return Err
+    // if pushing an individual fd unexpectedly fails, close remaining fds and return Err
     guard io::push_fd(c.recv_fds, fds[i]) else {
       io::close_fds(fds[i + 1..nfds]);
       return ReadStatus.Err;

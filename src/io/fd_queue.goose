@@ -1,8 +1,6 @@
 // Bounded FIFO queue of Unix file descriptors passed via SCM_RIGHTS.
 namespace io;
 
-import native.linux;
-
 const FD_QUEUE_CAP: i64 = 32;
 
 // Bounded FIFO of Unix file descriptors passed via SCM_RIGHTS.
@@ -54,6 +52,9 @@ fn compact_fd_queue(q: FdQueue&) {
 // `false` if the queue was full and `fd` was closed.
 fn push_fd(q: FdQueue&, fd: i32) -> bool {
   const assert FD_QUEUE_CAP <= linux::MAX_CMSG_FDS, "FdQueue capacity cannot exceed CMSG batch limit";
+
+  // reject negative sentinel descriptors before touching the queue
+  guard fd >= 0 else { return false; }
 
   // compact consumed front slots lazily only when the backing array hits capacity
   if q.head > 0 && q.fds.len == FD_QUEUE_CAP {

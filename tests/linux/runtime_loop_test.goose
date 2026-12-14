@@ -41,7 +41,7 @@ fn step_loop(
     tag: 0,
     events: 0
   }; 32];
-  return runtime::step(srv, rx, tx, state, rt, events);
+  return runtime::step(srv, rx, tx, state, rt, events, core::drain_requests);
 }
 
 // Drives `step_loop` until `srv.buffered_mask` is cleared or the loop fails.

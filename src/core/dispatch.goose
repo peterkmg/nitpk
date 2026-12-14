@@ -149,44 +149,56 @@ fn dispatch_registry(
   return DispatchResult.Ok;
 }
 
-// Resolves `hdr.object_id` in the wire table and routes `payload` to its interface dispatcher,
-// posting `wl_display.invalid_object` if the object ID is unknown or already destroyed.
+// Resolves the generated request signature metadata for `obj` at `(opcode, version)`.
+//
+// **Parameters**
+//
+// - `obj` — Bound wire object variant.
+// - `opcode` — Incoming Wayland request opcode.
+// - `version` — Negotiated bound interface version for `obj`.
+//
+// **Returns**
+//
+// Validated `wire::RequestSpec` (`valid == false` if the opcode is unsupported at `version`).
+fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSpec {
+  match obj {
+    Display => wl::display_request_spec(opcode, version),
+    Registry => wl::registry_request_spec(opcode, version),
+    Callback => wire::RequestSpec {},
+    Compositor => wl::compositor_request_spec(opcode, version),
+    Surface _ => wl::surface_request_spec(opcode, version),
+    Region _ => wl::region_request_spec(opcode, version),
+    XdgWmBase _ => xdg::wm_base_request_spec(opcode, version),
+    XdgPositioner _ => xdg::positioner_request_spec(opcode, version),
+    XdgSurface _ => xdg::surface_request_spec(opcode, version),
+    XdgToplevel _ => xdg::toplevel_request_spec(opcode, version),
+    XdgPopup _ => xdg::popup_request_spec(opcode, version),
+  }
+}
+
+// Routes a validated request to its bound interface dispatcher with the resolved entity handle.
 //
 // **Parameters**
 //
 // - `srv` — Wire server owning the object table.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
-// - `client_slot` — Requesting client slot index.
-// - `hdr` — Decoded 8-byte Wayland message header.
-// - `payload` — Zero-copy request argument bytes following `hdr`.
-fn dispatch_request(
+// - `entry` — Bound wire object entry.
+// - `call` — Request metadata populated with the resolved handle before dispatch.
+// - `reader` — Payload reader positioned at the request arguments.
+//
+// **Returns**
+//
+// `DispatchResult` from the target interface dispatcher.
+fn dispatch_object(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
   state: State&,
-  client_slot: i32,
-  hdr: wire::Header,
-  payload: const u8[:],
-) {
-  let entry = wire::lookup_object(srv, client_slot, hdr.object_id);
-
-  // if object id is unknown or destroyed, post invalid_object error
-  guard entry else {
-    wire::post_error(srv, tx, client_slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown object id");
-    return;
-  }
-
-  var call = Call {
-    client_slot: client_slot,
-    obj_id: hdr.object_id,
-    opcode: hdr.opcode,
-    version: entry.version,
-    handle: Handle {},
-  };
-
-  var reader = binary::reader(payload);
-
-  let result = match entry.obj {
+  entry: wire::ObjectEntry,
+  call: Call&,
+  reader: binary::Reader&,
+) -> DispatchResult {
+  match entry.obj {
     Display => dispatch_display(srv, tx, call, reader),
     Registry => dispatch_registry(srv, tx, state, call, reader),
     Callback => DispatchResult.BadOpcode,
@@ -219,12 +231,67 @@ fn dispatch_request(
       call.handle = make_handle(popup.slot, popup.gen);
       dispatch_popup(srv, tx, state, call, reader)
     },
+  }
+}
+
+// Resolves `hdr.object_id` in the wire table, validates the opcode against the object's bound
+// version before decoding arguments, and routes `payload` to its interface dispatcher.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning the object table.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core protocol entity state.
+// - `client_slot` — Requesting client slot index.
+// - `hdr` — Decoded 8-byte Wayland message header.
+// - `payload` — Zero-copy request argument bytes following `hdr`.
+//
+// **Returns**
+//
+// `wire::FrameDispatch.NeedFds` if required ancillary FDs have not yet arrived.
+// `wire::FrameDispatch.Consumed` if the frame was dispatched or rejected with a protocol error.
+fn dispatch_request(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  client_slot: i32,
+  hdr: wire::Header,
+  payload: const u8[:],
+) -> wire::FrameDispatch {
+  let entry = wire::lookup_object(srv, client_slot, hdr.object_id);
+
+  // if object id is unknown or destroyed, post invalid_object error
+  guard entry else {
+    wire::post_error(srv, tx, client_slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown object id");
+    return wire::FrameDispatch.Consumed;
+  }
+
+  var call = Call {
+    client_slot: client_slot,
+    obj_id: hdr.object_id,
+    opcode: hdr.opcode,
+    version: entry.version,
+    handle: Handle {},
   };
 
-  match result {
-    Ok => {},
-    BadArgs => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "malformed request payload"),
-    BadOpcode => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface"),
+  // validate opcode against the object's bound version before decoding bytes or consuming FDs
+  guard request_spec(entry.obj, hdr.opcode, entry.version).valid else {
+    post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface");
+    return wire::FrameDispatch.Consumed;
+  }
+
+  var reader = binary::reader(payload);
+  match dispatch_object(srv, tx, state, entry, call, reader) {
+    Ok => wire::FrameDispatch.Consumed,
+    NeedFds => wire::FrameDispatch.NeedFds,
+    BadArgs => {
+      post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "malformed request payload");
+      wire::FrameDispatch.Consumed
+    },
+    BadOpcode => {
+      post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface");
+      wire::FrameDispatch.Consumed
+    },
   }
 }
 
@@ -249,46 +316,15 @@ fn drain_requests(
   state: State&,
   client_slot: i32,
 ) -> bool {
-  var processed: i64 = 0;
-  while processed < MAX_REQUESTS_PER_DRAIN {
-    if srv.clients[client_slot].closing {
-      return false;
-    }
-
-    let view = wire::recv_view(rx, srv.clients[client_slot]);
-    match wire::peek_msg(view) {
-      Incomplete => {
-        return false;
-      },
-      Malformed => {
-        wire::post_error(
-          srv,
-          tx,
-          client_slot,
-          wire::DISPLAY_ID,
-          wl::DISPLAY_ERROR_INVALID_METHOD,
-          "invalid wire header",
-        );
-
-        return false;
-      },
-      Complete message => {
-        let msg_len = message.header.size as i64;
-
-        // borrow payload zero-copy from rx while dispatch mutates tx, state, and srv
-        dispatch_request(srv, tx, state, client_slot, message.header, view[wire::HEADER_BYTES..msg_len]);
-        wire::consume_recv(srv.clients[client_slot], msg_len);
-        processed += 1;
-      },
-    }
-  }
-
-  if srv.clients[client_slot].closing { return false; }
-
-  return match wire::peek_msg(wire::recv_view(rx, srv.clients[client_slot])) {
-    Incomplete => false,
-    _ => true,
+  let drained = wire::drain_frames(srv, rx, tx, client_slot, MAX_REQUESTS_PER_DRAIN) {
+    wire_srv,
+    wire_tx,
+    slot,
+    hdr,
+    payload => dispatch_request(wire_srv, wire_tx, state, slot, hdr, payload)
   };
+
+  return drained == wire::DrainResult.MoreBuffered;
 }
 
 // Releases all core protocol entities owned by a disconnecting client in `O(client objects)`

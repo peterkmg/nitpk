@@ -17,6 +17,48 @@ const WM_BASE_REQ_GET_XDG_SURFACE: u16 = 2;
 const WM_BASE_REQ_PONG: u16 = 3;
 const WM_BASE_EVT_PING: u16 = 0;
 
+fn wm_base_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    WM_BASE_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    WM_BASE_REQ_CREATE_POSITIONER => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    WM_BASE_REQ_GET_XDG_SURFACE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    WM_BASE_REQ_PONG => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
 fn decode_wm_base_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
 }
@@ -116,6 +158,75 @@ const POSITIONER_REQ_SET_ANCHOR: u16 = 3;
 const POSITIONER_REQ_SET_GRAVITY: u16 = 4;
 const POSITIONER_REQ_SET_CONSTRAINT_ADJUSTMENT: u16 = 5;
 const POSITIONER_REQ_SET_OFFSET: u16 = 6;
+
+fn positioner_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    POSITIONER_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_SIZE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_ANCHOR_RECT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_ANCHOR => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_GRAVITY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_CONSTRAINT_ADJUSTMENT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POSITIONER_REQ_SET_OFFSET => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 fn decode_positioner_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
@@ -258,6 +369,57 @@ const SURFACE_REQ_SET_WINDOW_GEOMETRY: u16 = 3;
 const SURFACE_REQ_ACK_CONFIGURE: u16 = 4;
 const SURFACE_EVT_CONFIGURE: u16 = 0;
 
+fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SURFACE_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_GET_TOPLEVEL => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_GET_POPUP => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_SET_WINDOW_GEOMETRY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_ACK_CONFIGURE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
 fn decode_surface_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
 }
@@ -396,6 +558,138 @@ const TOPLEVEL_REQ_UNSET_FULLSCREEN: u16 = 12;
 const TOPLEVEL_REQ_SET_MINIMIZED: u16 = 13;
 const TOPLEVEL_EVT_CONFIGURE: u16 = 0;
 const TOPLEVEL_EVT_CLOSE: u16 = 1;
+
+fn toplevel_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    TOPLEVEL_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_PARENT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_TITLE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_APP_ID => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SHOW_WINDOW_MENU => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_MOVE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_RESIZE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_MAX_SIZE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_MIN_SIZE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_MAXIMIZED => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_UNSET_MAXIMIZED => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_FULLSCREEN => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_UNSET_FULLSCREEN => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    TOPLEVEL_REQ_SET_MINIMIZED => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 fn decode_toplevel_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
@@ -622,6 +916,30 @@ const POPUP_REQ_DESTROY: u16 = 0;
 const POPUP_REQ_GRAB: u16 = 1;
 const POPUP_EVT_CONFIGURE: u16 = 0;
 const POPUP_EVT_POPUP_DONE: u16 = 1;
+
+fn popup_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    POPUP_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POPUP_REQ_GRAB => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 fn decode_popup_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)

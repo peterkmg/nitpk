@@ -17,6 +17,7 @@ struct Handle {
 // Outcome of interface-level request decoding and dispatch, handled centrally by `dispatch_request`.
 enum DispatchResult {
   Ok,
+  NeedFds,
   BadArgs,
   BadOpcode,
 }

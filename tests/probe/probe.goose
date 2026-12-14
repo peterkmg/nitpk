@@ -2,6 +2,7 @@
 // Usage: probe [configure|transport]
 
 import codec from "../../src/wire";
+import fd_queue from "../../src/io";
 import linux from "../../native";
 import probe_client from "../probe_client";
 import proto from "../../src/proto";
@@ -219,6 +220,34 @@ fn test_live_frame_pacing_and_quiet_reader() -> bool {
   return client::roundtrip(quiet) && quiet.frame_done_ids.len == 3;
 }
 
+fn test_unexpected_fd_rejected_and_recovered() -> bool {
+  var bad = client::Client {};
+  guard client::connect(bad) else { return false; }
+  defer client::disconnect(bad);
+
+  var pipe: i32[2] = [-1; 2];
+  guard linux::pipe2(pipe[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC) == 0 else { return false; }
+  defer linux::close_fd(pipe[0]);
+
+  let cb = client::allocate_id(bad);
+  wl_req::req_display_sync(bad.tx, wire::DISPLAY_ID, cb);
+  guard io::push_fd(bad.tx_fds, pipe[1]) else { return false; }
+  guard client::flush_once(bad) == client::FlushStatus.Flushed else { return false; }
+
+  // server must reject unexpected SCM_RIGHTS under default policy and close the connection
+  guard !client::roundtrip(bad) else { return false; }
+
+  // server must also have closed its received copy of pipe[1] so pipe[0] reaches EOF
+  var eof_buf: u8[1] = [0; 1];
+  guard linux::read(pipe[0], eof_buf[0], 1) == 0 else { return false; }
+
+  // a subsequent healthy client must still complete a clean roundtrip
+  var good = client::Client {};
+  guard client::connect(good) else { return false; }
+  defer client::disconnect(good);
+  return client::roundtrip(good);
+}
+
 fn run_transport() {
   check_case("abrupt disconnect before initial commit", test_abrupt_before_commit());
   check_case("abrupt disconnect after initial commit", test_abrupt_after_commit());
@@ -230,7 +259,8 @@ fn run_transport() {
     "paced frame callbacks flushed to quiet reader alongside busy peer",
     test_live_frame_pacing_and_quiet_reader(),
   );
-  print("PASS: 7 nitpk live transport and pacing checks");
+  check_case("unexpected SCM_RIGHTS fd rejected without leak", test_unexpected_fd_rejected_and_recovered());
+  print("PASS: 8 nitpk live transport and pacing checks");
 }
 
 fn main() {

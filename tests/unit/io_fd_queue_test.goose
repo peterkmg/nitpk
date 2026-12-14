@@ -24,6 +24,7 @@ fn test_fifo_order_and_empty_reset(t: goosetest::Test&) {
 
   let _, ok_empty = io::pop_fd(q);
   t.assert_false(ok_empty);
+  t.assert_false(io::push_fd(q, -1));
   t.assert_eq(0, io::fd_count(q));
 
   let r0, w0 = make_pipe(t);

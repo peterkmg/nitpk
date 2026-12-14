@@ -29,13 +29,14 @@ enum InputDrain {
 // - `tx` — Shared transmit byte pool for generated reply events.
 // - `state` — Core Wayland protocol entity state.
 // - `ev` — Validated client event carrying the slot and epoll readiness flags.
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
 //
 // **Returns**
 //
 // `InputDrain.Disconnected` if the client was torn down.
 // `InputDrain.Buffered` if another turn is needed to dispatch buffered requests.
 // `InputDrain.Drained` if the next request needs more input.
-fn drain_client_input(
+fn drain_client_input<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -46,7 +47,7 @@ fn drain_client_input(
 
   // service the previous read first so a burst cannot grow the receive pool on every revisit
   if (srv.buffered_mask & wire::slot_bit(slot)) != 0 {
-    if core::drain_requests(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
+    if DrainRequests(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
     if srv.clients[slot].closing { return InputDrain.Drained; }
   }
 
@@ -54,7 +55,7 @@ fn drain_client_input(
   guard readable && !srv.clients[slot].read_eof else { return InputDrain.Drained; }
 
   for _ in MAX_READ_ROUNDS {
-    match wire::read_chunk(rx, srv.clients[slot]) {
+    match wire::read_chunk(rx, srv.clients[slot], srv.allow_client_fds) {
       Err,
       BufferFull => {
         // a full span with no dispatchable frame cannot make further progress
@@ -71,7 +72,7 @@ fn drain_client_input(
         break;
       },
       Read => {
-        if core::drain_requests(srv, rx, tx, state, slot) {
+        if DrainRequests(srv, rx, tx, state, slot) {
           return InputDrain.Buffered;
         }
         if srv.clients[slot].closing { break; }
@@ -144,7 +145,8 @@ fn finish_client_turn(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core Wayland protocol entity state.
 // - `ev` — Client slot, expected generation counter, and epoll event flags.
-fn handle_client_event(
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
+fn handle_client_event<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -168,7 +170,7 @@ fn handle_client_event(
   }
 
   if !srv.clients[ev.slot].closing {
-    match drain_client_input(srv, rx, tx, state, ev) {
+    match drain_client_input(srv, rx, tx, state, ev, DrainRequests) {
       Disconnected => { return; },
       Buffered => { srv.buffered_mask = srv.buffered_mask | bit; },
       Drained => { srv.buffered_mask = srv.buffered_mask & ~bit; },
@@ -190,7 +192,8 @@ fn handle_client_event(
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core Wayland protocol entity state.
 // - `pending_mask` — Bitmask of buffered client slots eligible for a revisit in this step.
-fn drain_buffered_clients(
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
+fn drain_buffered_clients<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -208,7 +211,7 @@ fn drain_buffered_clients(
       slot: slot as i32,
       gen: srv.clients[slot].gen,
       ..
-    });
+    }, DrainRequests);
   }
 }
 

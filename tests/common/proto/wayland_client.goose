@@ -38,6 +38,20 @@ fn req_compositor_create_region(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_shm client requests (up to v1)
+fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u32, fd: i32, size: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SHM_REQ_CREATE_POOL);
+  binary::write_u32le(out, id);
+  binary::write_i32le(out, size);
+  guard wire::finish_msg(out, start) && fd >= 0 && io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP else {
+    out.resize(start, 0);
+    io::close_fds([fd]);
+    return false;
+  }
+  let _ = io::push_fd(out_fds, fd);
+  return true;
+}
+
 // wl_surface client requests (up to v1)
 fn req_surface_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_DESTROY);

@@ -26,9 +26,18 @@ SAMPLE_XML = """\
       <arg name="id" type="new_id"/>
     </request>
     <request name="v2_only" since="2"/>
+    <request name="v2_pair" since="2">
+      <arg name="first" type="fd"/>
+      <arg name="second" type="fd"/>
+      <arg name="tag" type="uint"/>
+    </request>
     <event name="offer">
       <arg name="fd" type="fd"/>
       <arg name="mime" type="string"/>
+    </event>
+    <event name="offer_pair" since="2">
+      <arg name="first" type="fd"/>
+      <arg name="second" type="fd"/>
     </event>
   </interface>
 </protocol>
@@ -51,13 +60,36 @@ class GenWaylandTests(unittest.TestCase):
 
             # Uses io::FdQueue / io::fd_count / io::pop_fd / io::push_fd (never wire::FdQueue).
             self.assertIn("fds: io::FdQueue&", server)
-            self.assertIn("guard io::fd_count(fds) >= 1", server)
+            self.assertIn("-> DemoCreatePool, wire::DecodeStatus", server)
+            self.assertIn("return empty, wire::DecodeStatus.BadPayload;", server)
+            self.assertIn(
+                "guard io::fd_count(fds) >= 1 else { return empty, wire::DecodeStatus.NeedFds; }",
+                server,
+            )
             self.assertIn("io::pop_fd(fds)", server)
+            self.assertIn("wire::DecodeStatus.Ok", server)
             self.assertIn("out_fds: io::FdQueue&", server)
-            self.assertIn("guard io::push_fd(out_fds, fd)", server)
+            self.assertIn("io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP", server)
+            self.assertIn("io::close_fds([fd]);", server)
+            self.assertIn("io::push_fd(out_fds, fd)", server)
             self.assertNotIn("wire::FdQueue", server)
             self.assertNotIn("wire::pop_fd", server)
             self.assertNotIn("wire::push_fd", server)
+
+            # Byte validation precedes FD count checks and popping.
+            self.assertLess(
+                server.index("guard r.pos == r.data.len else { return empty, wire::DecodeStatus.BadPayload; }"),
+                server.index("guard io::fd_count(fds) >= 1"),
+            )
+            self.assertLess(
+                server.index("guard io::fd_count(fds) >= 1"),
+                server.index("io::pop_fd(fds)"),
+            )
+
+            # Emits version-aware request signature metadata.
+            self.assertIn("fn demo_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", server)
+            self.assertIn("wire::RequestSpec { valid: true, since: 1, fds: 1 }", server)
+            self.assertIn("wire::RequestSpec { valid: true, since: 1, fds: 0 }", server)
 
             # Escapes Goose keyword 'type' -> 'type_val' and uses OptStr for allow-null string.
             self.assertIn("type_val: wire::OptStr", server)
@@ -68,14 +100,64 @@ class GenWaylandTests(unittest.TestCase):
             self.assertIn("interface_name: const u8[:]", server)
             self.assertIn("wire::write_string(out, interface_name);", client)
 
-            # Respects max_ver=1 (omits v2_only request and since="2" enum entry).
+            # Respects max_ver=1 (omits v2 requests, v2 events and since="2" enum entry).
             self.assertNotIn("DEMO_REQ_V2_ONLY", server)
+            self.assertNotIn("DEMO_REQ_V2_PAIR", server)
+            self.assertNotIn("DEMO_EVT_OFFER_PAIR", server)
             self.assertNotIn("DEMO_ERROR_LATER", server)
             self.assertNotIn("req_demo_v2_only", client)
+            self.assertNotIn("req_demo_v2_pair", client)
 
-            # Client request encoder uses io::push_fd for FD arguments.
+            # Client request encoder checks framing and capacity atomically before pushing FDs.
             self.assertIn("fn req_demo_create_pool(out: u8[>..]&, out_fds: io::FdQueue&", client)
-            self.assertIn("guard io::push_fd(out_fds, fd)", client)
+            self.assertIn("wire::finish_msg(out, start) && fd >= 0 && io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP", client)
+            self.assertIn("io::close_fds([fd]);", client)
+            self.assertIn("io::push_fd(out_fds, fd)", client)
+
+    def test_multiversion_and_multi_fd_codegen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            xml = self._write_xml(tmp, SAMPLE_XML)
+            server = gen_wayland.render_protocol(xml, "wl", "wl_", {"wl_demo": 2})
+            client = gen_wayland.render_client_requests(
+                xml, "wl_req", "wl", "wl_", {"wl_demo": 2}
+            )
+
+            self.assertIn("DEMO_REQ_V2_PAIR_SINCE: u32 = 2;", server)
+            self.assertIn("DEMO_REQ_V2_PAIR => if version >= 2 {", server)
+            self.assertIn("wire::RequestSpec { valid: true, since: 2, fds: 2 }", server)
+            self.assertIn(
+                "guard io::fd_count(fds) >= 2 else { return empty, wire::DecodeStatus.NeedFds; }",
+                server,
+            )
+            self.assertLess(
+                server.index("let first, ok_1 = io::pop_fd(fds);"),
+                server.index("let second, ok_2 = io::pop_fd(fds);"),
+            )
+            self.assertIn(
+                "wire::finish_msg(out, start) && first >= 0 && second >= 0 && io::fd_count(out_fds) + 2 <= io::FD_QUEUE_CAP",
+                server,
+            )
+            self.assertIn("io::close_fds([first, second]);", server)
+            self.assertIn(
+                "wire::finish_msg(out, start) && first >= 0 && second >= 0 && io::fd_count(out_fds) + 2 <= io::FD_QUEUE_CAP",
+                client,
+            )
+            self.assertIn("io::close_fds([first, second]);", client)
+
+    def test_wl_shm_v1_generation_and_deterministic_check(self) -> None:
+        wl_xml = Path("/usr/share/wayland/wayland.xml")
+        srv_a = gen_wayland.render_protocol(wl_xml, "wl", "wl_", {"wl_shm": 1})
+        srv_b = gen_wayland.render_protocol(wl_xml, "wl", "wl_", {"wl_shm": 1})
+        cli_a = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", {"wl_shm": 1})
+        cli_b = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", {"wl_shm": 1})
+        self.assertEqual(srv_a, srv_b)
+        self.assertEqual(cli_a, cli_b)
+        self.assertIn("const SHM_REQ_CREATE_POOL: u16 = 0;", srv_a)
+        self.assertNotIn("SHM_REQ_RELEASE", srv_a)
+        self.assertIn("fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", srv_a)
+        self.assertIn("fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePool, wire::DecodeStatus", srv_a)
+        self.assertIn("fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u32, fd: i32, size: i32) -> bool", cli_a)
+        self.assertEqual([], gen_wayland.generate_all(check=True))
 
     def test_rejects_missing_interface(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,9 +5,13 @@ import binary;
 import slice_pool;
 
 import goosetest;
+import native.linux;
+import src.io.fd_queue;
+import src.proto.wayland;
 import src.wire.client;
 import src.wire.codec;
 import src.wire.server;
+import tests.common.proto.wayland_client;
 
 fn test_peek_msg_states(t: goosetest::Test&) {
   // fewer than 8 bytes -> Incomplete
@@ -203,5 +207,87 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_eq(1_000_000 + wire::CLOSE_TIMEOUT_NS, first_deadline);
   wire::arm_close_deadline(c, 9_000_000);
   t.assert_eq(first_deadline, c.close_deadline_ns);
+}
 
+fn test_shm_request_spec_and_decode_status(t: goosetest::Test&) {
+  let v1 = wl::shm_request_spec(wl::SHM_REQ_CREATE_POOL, 1);
+  t.assert_true(v1.valid);
+  t.assert_eq(1, v1.since);
+  t.assert_eq(1, v1.fds);
+
+  t.assert_false(wl::shm_request_spec(wl::SHM_REQ_CREATE_POOL, 0).valid);
+  t.assert_false(wl::shm_request_spec(1, 1).valid);
+
+  var fds = io::FdQueue {};
+  defer io::close_fd_queue(fds);
+
+  // truncated byte payload with 0 FDs must return BadPayload, not NeedFds
+  var short_body: u8[>..] = [];
+  binary::write_u32le(short_body, 10);
+  var short_reader = binary::reader(short_body);
+  let _, short_status = wl::decode_shm_create_pool(short_reader, fds);
+  t.assert_true(short_status == wire::DecodeStatus.BadPayload);
+
+  // valid byte payload with 0 FDs returns NeedFds
+  var good_body: u8[>..] = [];
+  binary::write_u32le(good_body, 10);
+  binary::write_i32le(good_body, 4096);
+  var need_reader = binary::reader(good_body);
+  let _, need_status = wl::decode_shm_create_pool(need_reader, fds);
+  t.assert_true(need_status == wire::DecodeStatus.NeedFds);
+
+  // trailing garbage with 1 FD queued must return BadPayload without popping the FD
+  var pipe_ends: i32[2] = [-1; 2];
+  t.assert_eq(0, linux::pipe2(pipe_ends[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
+  defer linux::close_fd(pipe_ends[0]);
+  t.assert_true(io::push_fd(fds, pipe_ends[1]));
+
+  var trailing_body: u8[>..] = [];
+  trailing_body.append(good_body);
+  binary::write_u32le(trailing_body, 0xDEADBEEF);
+  var trailing_reader = binary::reader(trailing_body);
+  let _, trailing_status = wl::decode_shm_create_pool(trailing_reader, fds);
+  t.assert_true(trailing_status == wire::DecodeStatus.BadPayload);
+  t.assert_eq(1, io::fd_count(fds));
+
+  // valid byte payload with 1 FD queued decodes and pops the FD cleanly
+  var ok_reader = binary::reader(good_body);
+  let decoded, ok_status = wl::decode_shm_create_pool(ok_reader, fds);
+  t.assert_true(ok_status == wire::DecodeStatus.Ok);
+  t.assert_eq(10, decoded.id);
+  t.assert_eq(4096, decoded.size);
+  t.assert_eq(pipe_ends[1], decoded.fd);
+  t.assert_eq(0, io::fd_count(fds));
+  linux::close_fd(decoded.fd);
+}
+
+fn test_req_shm_create_pool_rollback_on_fd_failure(t: goosetest::Test&) {
+  var out: u8[>..] = [];
+  var out_fds = io::FdQueue {};
+  defer io::close_fd_queue(out_fds);
+
+  // negative FD fails and rolls back staged bytes cleanly
+  t.assert_false(wl_req::req_shm_create_pool(out, out_fds, 3, 4, -1, 4096));
+  t.assert_eq(0, out.len);
+  t.assert_eq(0, io::fd_count(out_fds));
+
+  // fill the FD queue to capacity
+  for _ in io::FD_QUEUE_CAP {
+    var filler: i32[2] = [-1; 2];
+    t.assert_eq(0, linux::pipe2(filler[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
+    linux::close_fd(filler[0]);
+    t.assert_true(io::push_fd(out_fds, filler[1]));
+  }
+
+  // overflowing FD rolls back bytes and closes the rejected write end immediately
+  var overflow_pipe: i32[2] = [-1; 2];
+  t.assert_eq(0, linux::pipe2(overflow_pipe[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
+  defer linux::close_fd(overflow_pipe[0]);
+
+  t.assert_false(wl_req::req_shm_create_pool(out, out_fds, 3, 4, overflow_pipe[1], 4096));
+  t.assert_eq(0, out.len);
+  t.assert_eq(io::FD_QUEUE_CAP, io::fd_count(out_fds));
+
+  var eof_byte: u8[1] = [0; 1];
+  t.assert_eq(0, linux::read(overflow_pipe[0], eof_byte[0], 1));
 }

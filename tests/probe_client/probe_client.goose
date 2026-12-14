@@ -1,16 +1,29 @@
 // Minimal live-socket Wayland client shared by cross-compositor and transport probes.
 namespace probe_client;
 
-import codec from "../../src/wire";
-import linux from "../../native";
-import proto from "../../src/proto";
-import test_proto from "../common/proto";
-
 import binary;
 import os;
 import std;
 
 import .shell;
+
+// Outcome of attempting to flush staged client bytes and `SCM_RIGHTS` descriptors.
+enum FlushStatus {
+  Flushed,
+  WouldBlock,
+  Err,
+}
+
+// Outcome of one receive call into a probe client's byte and FD buffers.
+enum RecvStatus {
+  Read,
+  WouldBlock,
+  BufferFull,
+  Eof,
+  Err,
+}
+
+const CLIENT_RECV_CAP: i64 = 65536;
 
 // Live Unix-socket Wayland client state for cross-compositor and transport probes.
 root struct Client {
@@ -31,7 +44,10 @@ root struct Client {
   error_code: u32 = 0,
   surfaces: Surface[>..] = [],
   tx: u8[>..] = [],
-  payload: u8[>..] = [],
+  tx_fds: io::FdQueue = io::FdQueue {},
+  rx: u8[>..] = [],
+  rx_head: i64 = 0,
+  rx_fds: io::FdQueue = io::FdQueue {},
 }
 
 // Tracked xdg-toplevel surface state for live probe handshakes.
@@ -107,7 +123,7 @@ fn connect(c: Client&) -> bool {
   return true;
 }
 
-// Closes the client socket descriptor and marks the client disconnected.
+// Closes the client socket and any queued descriptors, resetting buffered transport state.
 //
 // **Parameters**
 //
@@ -115,6 +131,11 @@ fn connect(c: Client&) -> bool {
 fn disconnect(c: Client&) {
   linux::close_fd(c.fd);
   c.fd = -1;
+  io::close_fd_queue(c.tx_fds);
+  io::close_fd_queue(c.rx_fds);
+  c.tx.clear();
+  c.rx.clear();
+  c.rx_head = 0;
 }
 
 // Allocates the next client-side Wayland object ID.
@@ -132,28 +153,118 @@ fn allocate_id(c: Client&) -> u32 {
   return id;
 }
 
-// Reads exactly `out.len` bytes from `fd`, returning `false` on EOF or error.
+// Flushes queued request bytes and `SCM_RIGHTS` descriptors, handling short writes cleanly.
+// Closes `c.tx_fds` once the first byte carrying them is accepted by the kernel.
 //
 // **Parameters**
 //
-// - `fd` — Connected socket.
-// - `out` — Destination to fill.
+// - `c` — Live probe client whose outbound bytes and descriptors are flushed.
 //
 // **Returns**
 //
-// `true` for a full buffer, `false` on EOF or error.
-fn read_exact(fd: i32, out: u8[:]) -> bool {
-  var off: i64 = 0;
-  while off < out.len {
-    let n = linux::socket_read(fd, out[off..]);
+// `FlushStatus.Flushed` when all staged bytes and descriptors have been sent.
+// `FlushStatus.WouldBlock` on `EAGAIN` with unsent bytes (and unsent FDs if 0 bytes went out) preserved.
+// `FlushStatus.Err` on fatal socket error or descriptors queued without payload bytes.
+fn flush_once(c: Client&) -> FlushStatus {
+  if c.tx.len == 0 {
+    // AF_UNIX SOCK_STREAM cannot deliver SCM_RIGHTS without at least one payload byte
+    guard io::fd_count(c.tx_fds) == 0 else {
+      io::close_fd_queue(c.tx_fds);
+      return FlushStatus.Err;
+    }
 
-    // if socket hit EOF or read error before filling out, fail
-    guard n > 0 else { return false; }
+    return FlushStatus.Flushed;
+  }
+
+  var off: i64 = 0;
+  while off < c.tx.len {
+    let fds = c.tx_fds.fds[c.tx_fds.head..c.tx_fds.fds.len];
+    let n = linux::socket_send_msg(c.fd, c.tx[off..], fds);
+    if n == -1 {
+      if off > 0 {
+        let remain = c.tx.len - off;
+        c.tx[..remain].move_from(c.tx[off..]);
+        c.tx.resize(remain, 0);
+      }
+
+      return FlushStatus.WouldBlock;
+    }
+
+    // if socket send failed fatally, preserve remaining bytes and report error
+    guard n > 0 else {
+      if off > 0 {
+        let remain = c.tx.len - off;
+        c.tx[..remain].move_from(c.tx[off..]);
+        c.tx.resize(remain, 0);
+      }
+
+      return FlushStatus.Err;
+    }
+
+    if fds.len > 0 {
+      io::close_fd_queue(c.tx_fds);
+    }
 
     off += n;
   }
 
-  return true;
+  c.tx.clear();
+  return FlushStatus.Flushed;
+}
+
+// Reads one chunk of event bytes and any `SCM_RIGHTS` descriptors into `c.rx` and `c.rx_fds`.
+// Closes all received descriptors on EOF, truncation, overflow, or fatal socket error.
+//
+// **Parameters**
+//
+// - `c` — Live probe client to read into.
+//
+// **Returns**
+//
+// `RecvStatus` describing whether bytes arrived, would block, hit buffer limit, EOF, or error.
+fn read_chunk(c: Client&) -> RecvStatus {
+  if c.rx_head > 0 {
+    let remain = c.rx.len - c.rx_head;
+    if remain > 0 {
+      c.rx[..remain].move_from(c.rx[c.rx_head..]);
+    }
+    c.rx.resize(remain, 0);
+    c.rx_head = 0;
+  }
+
+  let space = CLIENT_RECV_CAP - c.rx.len;
+  guard space > 0 else { return RecvStatus.BufferFull; }
+
+  var chunk: u8[4096] = [0; 4096];
+  let want = min(space, chunk.len);
+  var fds: i32[32] = [-1; 32];
+  var nfds: i32 = 0;
+  let n = linux::socket_recv_msg(c.fd, chunk[..want], fds, nfds);
+  if n == -1 { return RecvStatus.WouldBlock; }
+  if n == 0 {
+    io::close_fds(fds[..nfds]);
+    return RecvStatus.Eof;
+  }
+
+  guard n > 0 else {
+    io::close_fds(fds[..nfds]);
+    return RecvStatus.Err;
+  }
+
+  guard nfds <= 0 || io::fd_count(c.rx_fds) + nfds <= io::FD_QUEUE_CAP else {
+    io::close_fds(fds[..nfds]);
+    return RecvStatus.Err;
+  }
+
+  c.rx.append(chunk[..n]);
+  for i in nfds as i64 {
+    guard io::push_fd(c.rx_fds, fds[i]) else {
+      io::close_fds(fds[i + 1..nfds]);
+      return RecvStatus.Err;
+    }
+  }
+
+  return RecvStatus.Read;
 }
 
 // Handles an incoming `wl_display` event (`error` or `delete_id`).
@@ -231,42 +342,19 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
   return true;
 }
 
-// Flushes queued requests, reads one Wayland event frame, and dispatches it.
+// Dispatches one decoded Wayland event payload to the matching object handler on `c`.
 //
 // **Parameters**
 //
 // - `c` — Live probe client.
+// - `id` — Target object ID.
+// - `op` — Event opcode.
+// - `r` — Reader over the event payload bytes.
 //
 // **Returns**
 //
-// `true` if the event was handled, `false` on transport or protocol failure.
-fn dispatch(c: Client&) -> bool {
-  if c.tx.len > 0 {
-    // if flushing queued requests fails, abort dispatch
-    guard linux::socket_write(c.fd, c.tx) else { return false; }
-
-    c.tx.clear();
-  }
-
-  var head: u8[8] = [0; 8];
-
-  // if socket closes before reading frame header, fail dispatch
-  guard read_exact(c.fd, head) else { return false; }
-
-  let id = binary::u32le(head, 0);
-  let word = binary::u32le(head, 4);
-  let size = (word >> 16) as i64;
-  let op = word as! u16;
-
-  // if header length is undersized or not 4-byte aligned, fail dispatch
-  guard size >= wire::HEADER_BYTES && (size & 3) == 0 else { return false; }
-
-  c.payload.resize(size - wire::HEADER_BYTES, 0);
-
-  // if socket closes before reading frame payload, fail dispatch
-  guard read_exact(c.fd, c.payload) else { return false; }
-
-  var r = binary::reader(c.payload);
+// `true` if the event was recognized and handled, `false` on error or malformed payload.
+fn dispatch_event(c: Client&, id: u32, op: u16, r: binary::Reader&) -> bool {
   if id == wire::DISPLAY_ID {
     return display_event(c, op, r);
   }
@@ -293,6 +381,47 @@ fn dispatch(c: Client&) -> bool {
   }
 
   return shell_event(c, id, op, r);
+}
+
+// Flushes queued requests and FDs, reads until one complete Wayland event frame is buffered,
+// and dispatches it.
+//
+// **Parameters**
+//
+// - `c` — Live probe client.
+//
+// **Returns**
+//
+// `true` if the event was handled, `false` on transport or protocol failure.
+fn dispatch(c: Client&) -> bool {
+  // if flushing queued requests fails, abort dispatch
+  guard flush_once(c) == FlushStatus.Flushed else { return false; }
+
+  loop {
+    match wire::peek_msg(c.rx[c.rx_head..]) {
+      Incomplete => {
+        // if socket closes or errors before a complete frame arrives, fail dispatch
+        guard read_chunk(c) == RecvStatus.Read else { return false; }
+      },
+      Malformed => { return false; },
+      Complete message => {
+        let msg_len = message.header.size as i64;
+        let body_start = c.rx_head + wire::HEADER_BYTES;
+        let body_end = c.rx_head + msg_len;
+        var frame: u8[>..] = [];
+        frame.append(c.rx[body_start..body_end]);
+
+        c.rx_head = body_end;
+        if c.rx_head == c.rx.len {
+          c.rx.clear();
+          c.rx_head = 0;
+        }
+
+        var r = binary::reader(frame);
+        return dispatch_event(c, message.header.object_id, message.header.opcode, r);
+      },
+    }
+  }
 }
 
 // Performs a `wl_display.sync` roundtrip and returns `true` when the callback completes cleanly.

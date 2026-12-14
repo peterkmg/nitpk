@@ -24,6 +24,33 @@ enum PeekResult {
   },
 }
 
+// Outcome of decoding a Wayland request's bytes and required ancillary file descriptors.
+enum DecodeStatus {
+  Ok,
+  NeedFds,
+  BadPayload,
+}
+
+// Generated request signature metadata validated against an object's bound version.
+struct RequestSpec {
+  valid: bool = false,
+  since: u32 = 0,
+  fds: i64 = 0,
+}
+
+// Outcome of attempting to dispatch the head wire frame in a client receive buffer.
+enum FrameDispatch {
+  Consumed,
+  NeedFds,
+}
+
+// Outcome of draining one client's buffered Wayland frames.
+enum DrainResult {
+  Done,
+  WaitingFds,
+  MoreBuffered,
+}
+
 // Distinguishes a Wayland null string (length 0) from an empty string ("" with length 1).
 struct OptStr {
   data: const u8[:] = ""[..0],

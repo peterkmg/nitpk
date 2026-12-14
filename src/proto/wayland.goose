@@ -13,9 +13,34 @@ const DISPLAY_REQ_GET_REGISTRY: u16 = 1;
 const DISPLAY_EVT_ERROR: u16 = 0;
 const DISPLAY_EVT_DELETE_ID: u16 = 1;
 
+fn display_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    DISPLAY_REQ_SYNC => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DISPLAY_REQ_GET_REGISTRY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
 struct DisplaySync {
   callback: u32
 }
+
 fn decode_display_sync(r: binary::Reader&) -> DisplaySync, bool {
   let empty = DisplaySync {
     callback: 0
@@ -64,6 +89,21 @@ const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_REQ_BIND: u16 = 0;
 const REGISTRY_EVT_GLOBAL: u16 = 0;
 const REGISTRY_EVT_GLOBAL_REMOVE: u16 = 1;
+
+fn registry_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    REGISTRY_REQ_BIND => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 struct RegistryBind {
   name: u32,
@@ -127,6 +167,30 @@ const COMPOSITOR_VERSION: u32 = 1;
 const COMPOSITOR_REQ_CREATE_SURFACE: u16 = 0;
 const COMPOSITOR_REQ_CREATE_REGION: u16 = 1;
 
+fn compositor_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    COMPOSITOR_REQ_CREATE_SURFACE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    COMPOSITOR_REQ_CREATE_REGION => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
 struct CompositorCreateSurface {
   id: u32
 }
@@ -159,6 +223,211 @@ fn decode_compositor_create_region(r: binary::Reader&) -> CompositorCreateRegion
   }, true;
 }
 
+// wl_shm (implemented up to v1)
+const SHM_INTERFACE = "wl_shm";
+const SHM_VERSION: u32 = 1;
+const SHM_ERROR_INVALID_FORMAT: u32 = 0;
+const SHM_ERROR_INVALID_STRIDE: u32 = 1;
+const SHM_ERROR_INVALID_FD: u32 = 2;
+const SHM_FORMAT_ARGB8888: u32 = 0;
+const SHM_FORMAT_XRGB8888: u32 = 1;
+const SHM_FORMAT_C8: u32 = 538982467;
+const SHM_FORMAT_RGB332: u32 = 943867730;
+const SHM_FORMAT_BGR233: u32 = 944916290;
+const SHM_FORMAT_XRGB4444: u32 = 842093144;
+const SHM_FORMAT_XBGR4444: u32 = 842089048;
+const SHM_FORMAT_RGBX4444: u32 = 842094674;
+const SHM_FORMAT_BGRX4444: u32 = 842094658;
+const SHM_FORMAT_ARGB4444: u32 = 842093121;
+const SHM_FORMAT_ABGR4444: u32 = 842089025;
+const SHM_FORMAT_RGBA4444: u32 = 842088786;
+const SHM_FORMAT_BGRA4444: u32 = 842088770;
+const SHM_FORMAT_XRGB1555: u32 = 892424792;
+const SHM_FORMAT_XBGR1555: u32 = 892420696;
+const SHM_FORMAT_RGBX5551: u32 = 892426322;
+const SHM_FORMAT_BGRX5551: u32 = 892426306;
+const SHM_FORMAT_ARGB1555: u32 = 892424769;
+const SHM_FORMAT_ABGR1555: u32 = 892420673;
+const SHM_FORMAT_RGBA5551: u32 = 892420434;
+const SHM_FORMAT_BGRA5551: u32 = 892420418;
+const SHM_FORMAT_RGB565: u32 = 909199186;
+const SHM_FORMAT_BGR565: u32 = 909199170;
+const SHM_FORMAT_RGB888: u32 = 875710290;
+const SHM_FORMAT_BGR888: u32 = 875710274;
+const SHM_FORMAT_XBGR8888: u32 = 875709016;
+const SHM_FORMAT_RGBX8888: u32 = 875714642;
+const SHM_FORMAT_BGRX8888: u32 = 875714626;
+const SHM_FORMAT_ABGR8888: u32 = 875708993;
+const SHM_FORMAT_RGBA8888: u32 = 875708754;
+const SHM_FORMAT_BGRA8888: u32 = 875708738;
+const SHM_FORMAT_XRGB2101010: u32 = 808669784;
+const SHM_FORMAT_XBGR2101010: u32 = 808665688;
+const SHM_FORMAT_RGBX1010102: u32 = 808671314;
+const SHM_FORMAT_BGRX1010102: u32 = 808671298;
+const SHM_FORMAT_ARGB2101010: u32 = 808669761;
+const SHM_FORMAT_ABGR2101010: u32 = 808665665;
+const SHM_FORMAT_RGBA1010102: u32 = 808665426;
+const SHM_FORMAT_BGRA1010102: u32 = 808665410;
+const SHM_FORMAT_YUYV: u32 = 1448695129;
+const SHM_FORMAT_YVYU: u32 = 1431918169;
+const SHM_FORMAT_UYVY: u32 = 1498831189;
+const SHM_FORMAT_VYUY: u32 = 1498765654;
+const SHM_FORMAT_AYUV: u32 = 1448433985;
+const SHM_FORMAT_NV12: u32 = 842094158;
+const SHM_FORMAT_NV21: u32 = 825382478;
+const SHM_FORMAT_NV16: u32 = 909203022;
+const SHM_FORMAT_NV61: u32 = 825644622;
+const SHM_FORMAT_YUV410: u32 = 961959257;
+const SHM_FORMAT_YVU410: u32 = 961893977;
+const SHM_FORMAT_YUV411: u32 = 825316697;
+const SHM_FORMAT_YVU411: u32 = 825316953;
+const SHM_FORMAT_YUV420: u32 = 842093913;
+const SHM_FORMAT_YVU420: u32 = 842094169;
+const SHM_FORMAT_YUV422: u32 = 909202777;
+const SHM_FORMAT_YVU422: u32 = 909203033;
+const SHM_FORMAT_YUV444: u32 = 875713881;
+const SHM_FORMAT_YVU444: u32 = 875714137;
+const SHM_FORMAT_R8: u32 = 538982482;
+const SHM_FORMAT_R16: u32 = 540422482;
+const SHM_FORMAT_RG88: u32 = 943212370;
+const SHM_FORMAT_GR88: u32 = 943215175;
+const SHM_FORMAT_RG1616: u32 = 842221394;
+const SHM_FORMAT_GR1616: u32 = 842224199;
+const SHM_FORMAT_XRGB16161616F: u32 = 1211388504;
+const SHM_FORMAT_XBGR16161616F: u32 = 1211384408;
+const SHM_FORMAT_ARGB16161616F: u32 = 1211388481;
+const SHM_FORMAT_ABGR16161616F: u32 = 1211384385;
+const SHM_FORMAT_XYUV8888: u32 = 1448434008;
+const SHM_FORMAT_VUY888: u32 = 875713878;
+const SHM_FORMAT_VUY101010: u32 = 808670550;
+const SHM_FORMAT_Y210: u32 = 808530521;
+const SHM_FORMAT_Y212: u32 = 842084953;
+const SHM_FORMAT_Y216: u32 = 909193817;
+const SHM_FORMAT_Y410: u32 = 808531033;
+const SHM_FORMAT_Y412: u32 = 842085465;
+const SHM_FORMAT_Y416: u32 = 909194329;
+const SHM_FORMAT_XVYU2101010: u32 = 808670808;
+const SHM_FORMAT_XVYU12_16161616: u32 = 909334104;
+const SHM_FORMAT_XVYU16161616: u32 = 942954072;
+const SHM_FORMAT_Y0L0: u32 = 810299481;
+const SHM_FORMAT_X0L0: u32 = 810299480;
+const SHM_FORMAT_Y0L2: u32 = 843853913;
+const SHM_FORMAT_X0L2: u32 = 843853912;
+const SHM_FORMAT_YUV420_8BIT: u32 = 942691673;
+const SHM_FORMAT_YUV420_10BIT: u32 = 808539481;
+const SHM_FORMAT_XRGB8888_A8: u32 = 943805016;
+const SHM_FORMAT_XBGR8888_A8: u32 = 943800920;
+const SHM_FORMAT_RGBX8888_A8: u32 = 943806546;
+const SHM_FORMAT_BGRX8888_A8: u32 = 943806530;
+const SHM_FORMAT_RGB888_A8: u32 = 943798354;
+const SHM_FORMAT_BGR888_A8: u32 = 943798338;
+const SHM_FORMAT_RGB565_A8: u32 = 943797586;
+const SHM_FORMAT_BGR565_A8: u32 = 943797570;
+const SHM_FORMAT_NV24: u32 = 875714126;
+const SHM_FORMAT_NV42: u32 = 842290766;
+const SHM_FORMAT_P210: u32 = 808530512;
+const SHM_FORMAT_P010: u32 = 808530000;
+const SHM_FORMAT_P012: u32 = 842084432;
+const SHM_FORMAT_P016: u32 = 909193296;
+const SHM_FORMAT_AXBXGXRX106106106106: u32 = 808534593;
+const SHM_FORMAT_NV15: u32 = 892425806;
+const SHM_FORMAT_Q410: u32 = 808531025;
+const SHM_FORMAT_Q401: u32 = 825242705;
+const SHM_FORMAT_XRGB16161616: u32 = 942953048;
+const SHM_FORMAT_XBGR16161616: u32 = 942948952;
+const SHM_FORMAT_ARGB16161616: u32 = 942953025;
+const SHM_FORMAT_ABGR16161616: u32 = 942948929;
+const SHM_FORMAT_C1: u32 = 538980675;
+const SHM_FORMAT_C2: u32 = 538980931;
+const SHM_FORMAT_C4: u32 = 538981443;
+const SHM_FORMAT_D1: u32 = 538980676;
+const SHM_FORMAT_D2: u32 = 538980932;
+const SHM_FORMAT_D4: u32 = 538981444;
+const SHM_FORMAT_D8: u32 = 538982468;
+const SHM_FORMAT_R1: u32 = 538980690;
+const SHM_FORMAT_R2: u32 = 538980946;
+const SHM_FORMAT_R4: u32 = 538981458;
+const SHM_FORMAT_R10: u32 = 540029266;
+const SHM_FORMAT_R12: u32 = 540160338;
+const SHM_FORMAT_AVUY8888: u32 = 1498764865;
+const SHM_FORMAT_XVUY8888: u32 = 1498764888;
+const SHM_FORMAT_P030: u32 = 808661072;
+const SHM_FORMAT_RGB161616: u32 = 942950226;
+const SHM_FORMAT_BGR161616: u32 = 942950210;
+const SHM_FORMAT_R16F: u32 = 1210064978;
+const SHM_FORMAT_GR1616F: u32 = 1210077767;
+const SHM_FORMAT_BGR161616F: u32 = 1213351746;
+const SHM_FORMAT_R32F: u32 = 1176510546;
+const SHM_FORMAT_GR3232F: u32 = 1176523335;
+const SHM_FORMAT_BGR323232F: u32 = 1179797314;
+const SHM_FORMAT_ABGR32323232F: u32 = 1178092097;
+const SHM_FORMAT_NV20: u32 = 808605262;
+const SHM_FORMAT_NV30: u32 = 808670798;
+const SHM_FORMAT_S010: u32 = 808530003;
+const SHM_FORMAT_S210: u32 = 808530515;
+const SHM_FORMAT_S410: u32 = 808531027;
+const SHM_FORMAT_S012: u32 = 842084435;
+const SHM_FORMAT_S212: u32 = 842084947;
+const SHM_FORMAT_S412: u32 = 842085459;
+const SHM_FORMAT_S016: u32 = 909193299;
+const SHM_FORMAT_S216: u32 = 909193811;
+const SHM_FORMAT_S416: u32 = 909194323;
+const SHM_FORMAT_XVUY2101010: u32 = 808671576;
+const SHM_FORMAT_P230: u32 = 808661584;
+const SHM_FORMAT_T430: u32 = 808662100;
+const SHM_FORMAT_Y8: u32 = 1497715271;
+const SHM_FORMAT_XYYY2101010: u32 = 876695641;
+const SHM_REQ_CREATE_POOL: u16 = 0;
+const SHM_EVT_FORMAT: u16 = 0;
+
+fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SHM_REQ_CREATE_POOL => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 1
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct ShmCreatePool {
+  id: u32,
+  fd: i32,
+  size: i32
+}
+
+fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePool, wire::DecodeStatus {
+  let empty = ShmCreatePool {
+    id: 0,
+    fd: -1,
+    size: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, wire::DecodeStatus.BadPayload; }
+  let size, ok_1 = binary::read_i32le(r);
+  guard ok_1 else { return empty, wire::DecodeStatus.BadPayload; }
+  guard r.pos == r.data.len else { return empty, wire::DecodeStatus.BadPayload; }
+  guard io::fd_count(fds) >= 1 else { return empty, wire::DecodeStatus.NeedFds; }
+  let fd, ok_2 = io::pop_fd(fds);
+  guard ok_2 else { return empty, wire::DecodeStatus.NeedFds; }
+  return ShmCreatePool {
+    id,
+    fd,
+    size
+  }, wire::DecodeStatus.Ok;
+}
+
+fn send_shm_format(out: u8[>..]&, obj_id: u32, format: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, SHM_EVT_FORMAT);
+  binary::write_u32le(out, format);
+  wire::finish_msg(out, start)
+}
+
 // wl_surface (implemented up to v1)
 const SURFACE_INTERFACE = "wl_surface";
 const SURFACE_VERSION: u32 = 1;
@@ -177,6 +446,75 @@ const SURFACE_REQ_SET_INPUT_REGION: u16 = 5;
 const SURFACE_REQ_COMMIT: u16 = 6;
 const SURFACE_EVT_ENTER: u16 = 0;
 const SURFACE_EVT_LEAVE: u16 = 1;
+
+fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SURFACE_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_ATTACH => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_DAMAGE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_FRAME => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_SET_OPAQUE_REGION => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_SET_INPUT_REGION => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_COMMIT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 fn decode_surface_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
@@ -309,6 +647,39 @@ const REGION_VERSION: u32 = 1;
 const REGION_REQ_DESTROY: u16 = 0;
 const REGION_REQ_ADD: u16 = 1;
 const REGION_REQ_SUBTRACT: u16 = 2;
+
+fn region_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    REGION_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    REGION_REQ_ADD => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    REGION_REQ_SUBTRACT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
 
 fn decode_region_destroy(r: binary::Reader&) -> bool {
   wire::expect_empty(r)

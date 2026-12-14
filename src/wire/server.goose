@@ -6,6 +6,7 @@ import slice_pool;
 
 import .client;
 import .codec;
+import .drain;
 import .objects;
 import .socket_name;
 import src.io.fd_queue;
@@ -32,6 +33,7 @@ root struct Server {
   owns_lock: bool = false,
   owns_socket: bool = false,
   running: bool = false,
+  allow_client_fds: bool = ALLOW_CLIENT_FDS,
   manual_clock: bool = false,
   manual_now_ns: i64 = 0,
   socket_path: u8[..256] = [],

@@ -319,3 +319,28 @@ fn test_frame_callback_overflow_rejected(t: goosetest::Test&) {
   harness::assert_error(t, srv, s, surf, wl::DISPLAY_ERROR_NO_MEMORY);
   harness::close_session(t, srv, rx, tx, state, s);
 }
+
+fn test_bound_version_gate_rejects_unsupported_op(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var state = core::State {};
+  var s = harness::Session {};
+  harness::open_session(t, srv, rx, tx, state, s);
+  defer core::disconnect_client(srv, rx, tx, state, s.slot);
+
+  let surf = harness::alloc_id(s);
+  wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  harness::clear_events(s);
+
+  // lower bound version below request since (v1) to verify core::dispatch_request enforces request_spec
+  let entry = srv.objects.get(wire::object_key(s.slot, surf));
+  t.assert_true(entry != null);
+  if entry { entry.version = 0; }
+
+  wl_req::req_surface_commit(s.req, surf);
+  t.assert_true(harness::flush(srv, rx, tx, state, s));
+  harness::assert_error(t, srv, s, surf, wl::DISPLAY_ERROR_INVALID_METHOD);
+  harness::close_session(t, srv, rx, tx, state, s);
+}
