@@ -81,6 +81,12 @@ fn damage_surface(
   }
 }
 
+// Sampled image limits sent once before the child server can hand off content.
+struct Limits {
+  width: u32 = 0,
+  height: u32 = 0,
+}
+
 // A single worker message owns its cloned damage and packed replacement pixels.
 // Surface and image handles are comparison keys only on the receiving thread.
 struct Update {

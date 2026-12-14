@@ -8,6 +8,7 @@ import native.linux;
 import native.vulkan.vulkan;
 import src.core.dispatch;
 import src.core.state;
+import src.log.log;
 import src.proto.wayland;
 import src.render.offscreen;
 import src.runtime.event_loop;
@@ -21,6 +22,14 @@ import tests.vulkan.target_test;
 
 namespace vk = vulkan;
 
+// Test-only holder pairing the runtime loop with concrete offscreen state outside runtime.
+struct OffscreenLoop {
+  rt: runtime::Loop&? = null,
+  device: render::Device&? = null,
+  out: render::Offscreen = render::Offscreen {},
+  surface: core::Handle = core::Handle {},
+}
+
 // Executes one real poll and dispatch turn, including offscreen submission and retirement.
 //
 // **Parameters**
@@ -30,16 +39,97 @@ namespace vk = vulkan;
 // - `rx` — Receive storage.
 // - `tx` — Transmit storage.
 // - `state` — Protocol state.
-// - `rt` — Scheduler retained across turns.
+// - `harness` — Runtime scheduler and offscreen state owned by the test.
 fn step(
-  t: goosetest::Test&, srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&,
-  state: core::State&, rt: runtime::Loop&,
+  t: goosetest::Test&,
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  harness: OffscreenLoop&,
 ) {
+  let rt = harness.rt;
+  let device = harness.device;
+  guard rt else {
+    t.assert_true(false);
+    return;
+  }
+  guard device else {
+    t.assert_true(false);
+    return;
+  }
+
   var events: linux::PollEvent[8] = [linux::PollEvent {
     tag: 0,
     events: 0
   }; 8];
-  t.assert_true(runtime::step(srv, rx, tx, state, rt, events, core::drain_requests));
+  let ok = runtime::step_with_output(srv, rx, tx, state, rt, events, core::drain_requests) {
+    s,
+    st,
+    loop_rt => render::service_offscreen(
+      device,
+      st,
+      harness.out,
+      harness.surface,
+      wire::now_ns(s),
+      loop_rt.recheck_ns,
+      vk::submit,
+    )
+  };
+  t.assert_true(ok);
+}
+
+// Executes one poll and dispatch turn whose offscreen queue submission fails.
+//
+// **Parameters**
+//
+// - `srv` — Server with live epoll descriptor.
+// - `rx` — Receive storage.
+// - `tx` — Transmit storage.
+// - `state` — Protocol state.
+// - `harness` — Runtime scheduler and offscreen state owned by the test.
+//
+// **Returns**
+//
+// `false` when the rejected submission propagates out of `runtime::step_with_output`.
+fn step_rejected(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  harness: OffscreenLoop&,
+) -> bool {
+  let rt = harness.rt;
+  let device = harness.device;
+  guard rt else { return true; }
+  guard device else { return true; }
+
+  var events: linux::PollEvent[8] = [linux::PollEvent {
+    tag: 0,
+    events: 0
+  }; 8];
+
+  let level = log::get_level();
+  defer log::set_level(level);
+  log::set_level(log::Level.Off);
+
+  return runtime::step_with_output(srv, rx, tx, state, rt, events, core::drain_requests) {
+    s,
+    st,
+    loop_rt => render::service_offscreen(
+      device,
+      st,
+      harness.out,
+      harness.surface,
+      wire::now_ns(s),
+      loop_rt.recheck_ns,
+    ) {
+      queue,
+      cmd,
+      fence,
+      signal => -1 as i32
+    }
+  };
 }
 
 // Writes distinct BGRX rows and requests a replacement from the same buffer.
@@ -102,10 +192,13 @@ fn test_disconnect_with_two_unsignaled_fences(t: goosetest::Test&) {
   var device = render::Device {};
   t.assert_true(render::open_device(device, 0, 0, true));
   defer render::close_device(device);
+
   var rt = runtime::Loop {};
-  rt.device .= device;
-  t.assert_true(render::open_offscreen(device, rt.output, 4, 4));
-  defer render::close_offscreen(device, state, rt.output);
+  var harness = OffscreenLoop {};
+  harness.rt .= rt;
+  harness.device .= device;
+  t.assert_true(render::open_offscreen(device, harness.out, 4, 4));
+  defer render::close_offscreen(device, state, harness.out);
 
   // hold the whole queue until both sockets have closed, regardless of GPU speed
   var gate: vk::Semaphore = 0;
@@ -122,36 +215,104 @@ fn test_disconnect_with_two_unsignaled_fences(t: goosetest::Test&) {
     vk::wait_fence(device.handle, fence, vk::WAIT_FOREVER);
   }
 
-  exercise_peers(t, srv, rx, tx, state, rt);
+  exercise_peers(t, srv, rx, tx, state, harness);
 
   for id in 2 {
-    let result = render::retire_submission(device, state, rt.output, id as u64 + 1, 0);
+    let result = render::retire_submission(device, state, harness.out, id as u64 + 1, 0);
     t.assert_eq(render::Retirement.Pending, result);
   }
 
   // even a timeout without progress must rearm the check with no client FDs
   let due = rt.recheck_ns;
   t.assert_true(due > 0);
-  step(t, srv, rx, tx, state, rt);
+  step(t, srv, rx, tx, state, harness);
   t.assert_true(rt.recheck_ns > due);
-  t.assert_eq(0, rt.output.retired);
+  t.assert_eq(0, harness.out.retired);
   t.assert_eq(128, state.shm.total_copy_bytes);
   t.assert_eq(vk::SUCCESS, vk::signal_timeline(device.handle, gate, 1));
   signaled = true;
 
   for _ in 1000 {
-    if rt.output.retired == 2 { break; }
+    if harness.out.retired == 2 { break; }
     let timeout = runtime::poll_timeout_ms(srv, state, rt);
     t.assert_true(timeout >= 0 && timeout <= 1);
-    step(t, srv, rx, tx, state, rt);
+    step(t, srv, rx, tx, state, harness);
   }
 
-  t.assert_eq(2, rt.output.retired);
+  t.assert_eq(2, harness.out.retired);
   t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_eq(0, state.shm.total_copy_bytes);
   t.assert_eq(0, core::object_count(state));
   t.assert_eq(0, rt.stats.idle_wakeups);
-  check_targets(t, device, rt.output);
+  check_targets(t, device, harness.out);
+}
+
+fn test_failed_submit_propagates_through_runtime(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  shm_util::init_server(t, srv, true);
+  defer shm_util::teardown_server(srv, rx, tx, state);
+
+  var device = render::Device {};
+  t.assert_true(render::open_device(device));
+  defer render::close_device(device);
+
+  var rt = runtime::Loop {};
+  var harness = OffscreenLoop {};
+  harness.rt .= rt;
+  harness.device .= device;
+  t.assert_true(render::open_offscreen(device, harness.out, 4, 4));
+  defer render::close_offscreen(device, state, harness.out);
+
+  var owner = socket_peer::Peer {};
+  defer socket_peer::close_fd(owner);
+  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  defer linux::close_fd(fd);
+
+  let _ = shm_util::attach_and_bind_shm(t, srv, rx, tx, state, owner);
+  let surface_id, buffer = shm_util::send_initial_commit(t, owner, fd, wl::SHM_FORMAT_XRGB8888);
+  step(t, srv, rx, tx, state, harness);
+  let _ = socket_peer::drain(owner);
+  t.assert_ne(0, owner.configure_serial);
+
+  harness.surface = core::make_handle(0, state.surfaces[0].gen);
+  paint(t, owner, fd, surface_id, buffer, 0);
+  t.assert_false(step_rejected(srv, rx, tx, state, harness));
+  t.assert_eq(1, harness.out.latched);
+  t.assert_eq(0, harness.out.submitted);
+  t.assert_eq(0, harness.out.last.commit);
+  t.assert_eq(0, rt.recheck_ns);
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
+  t.assert_eq(64, state.shm.total_copy_bytes);
+  for &sample in harness.out.samples {
+    t.assert_eq(0, sample.readers);
+    t.assert_eq(0, sample.texture.image);
+  }
+
+  // the failed submission left the revision eligible for the next normal step
+  let sync, sent = socket_peer::send_sync(owner);
+  t.assert_true(sent);
+  step(t, srv, rx, tx, state, harness);
+  let _ = socket_peer::drain(owner);
+  t.assert_eq(sync, owner.done_ids[0]);
+  t.assert_eq(1, harness.out.submitted);
+  t.assert_true(rt.recheck_ns > 0);
+
+  socket_peer::close_fd(owner);
+  for _ in 1000 {
+    if harness.out.retired == 1 && srv.live_clients == 0 { break; }
+    step(t, srv, rx, tx, state, harness);
+  }
+
+  t.assert_eq(1, harness.out.retired);
+  t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
+  t.assert_eq(0, state.shm.total_copy_bytes);
+  t.assert_eq(0, core::object_count(state));
+  t.assert_eq(0, rt.stats.idle_wakeups);
 }
 
 // Reuses the first client's slot and checks unrelated round trips with both slots full.
@@ -163,10 +324,14 @@ fn test_disconnect_with_two_unsignaled_fences(t: goosetest::Test&) {
 // - `rx` — Receive storage.
 // - `tx` — Transmit storage.
 // - `state` — Protocol state.
-// - `rt` — Offscreen scheduler with a held queue.
+// - `harness` — Runtime scheduler and offscreen state with a held queue.
 fn exercise_peers(
-  t: goosetest::Test&, srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&,
-  state: core::State&, rt: runtime::Loop&,
+  t: goosetest::Test&,
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  harness: OffscreenLoop&,
 ) {
   var owner = socket_peer::Peer {};
   var peer = socket_peer::Peer {};
@@ -176,21 +341,21 @@ fn exercise_peers(
   defer linux::close_fd(fd);
 
   let _ = shm_util::attach_and_bind_shm(t, srv, rx, tx, state, owner);
-  let surface, buffer = shm_util::send_initial_commit(t, owner, fd, wl::SHM_FORMAT_XRGB8888);
-  step(t, srv, rx, tx, state, rt);
+  let surface_id, buffer = shm_util::send_initial_commit(t, owner, fd, wl::SHM_FORMAT_XRGB8888);
+  step(t, srv, rx, tx, state, harness);
   let _ = socket_peer::drain(owner);
   t.assert_ne(0, owner.configure_serial);
-  rt.surface = core::make_handle(0, state.surfaces[0].gen);
+  harness.surface = core::make_handle(0, state.surfaces[0].gen);
   t.assert_true(socket_peer::attach(srv, peer));
 
   for turn in 2 {
-    paint(t, owner, fd, surface, buffer, turn);
-    step(t, srv, rx, tx, state, rt);
+    paint(t, owner, fd, surface_id, buffer, turn);
+    step(t, srv, rx, tx, state, harness);
     let _ = socket_peer::drain(owner);
 
     t.assert_eq(turn + 1, owner.released_buffers.len);
     t.assert_eq(buffer, owner.released_buffers[turn]);
-    let frame = rt.output.slots[turn].pending;
+    let frame = harness.out.slots[turn].pending;
     t.assert_eq((turn + 2) as u64, frame.snapshot.commit);
     t.assert_eq((turn + 1) as u64, frame.latch);
     t.assert_eq(frame.latch, frame.id);
@@ -202,7 +367,7 @@ fn exercise_peers(
   let slot = owner.slot;
   let gen = srv.clients[slot].gen;
   socket_peer::close_fd(owner);
-  step(t, srv, rx, tx, state, rt);
+  step(t, srv, rx, tx, state, harness);
   t.assert_eq(1, srv.live_clients);
   t.assert_eq(0, state.shm.live_fds);
   t.assert_eq(2, state.live_shm_images);
@@ -212,15 +377,15 @@ fn exercise_peers(
   t.assert_ne(gen, srv.clients[slot].gen);
   let sync, ok = socket_peer::send_sync(peer);
   t.assert_true(ok);
-  step(t, srv, rx, tx, state, rt);
+  step(t, srv, rx, tx, state, harness);
   let _ = socket_peer::drain(peer);
   t.assert_eq(sync, peer.done_ids[0]);
   t.assert_eq(0, socket_peer::drain(owner));
 
   socket_peer::close_fd(owner);
   socket_peer::close_fd(peer);
-  step(t, srv, rx, tx, state, rt);
+  step(t, srv, rx, tx, state, harness);
   t.assert_eq(0, srv.live_clients);
-  t.assert_eq(2, rt.output.submitted);
+  t.assert_eq(2, harness.out.submitted);
   t.assert_eq(128, state.shm.total_copied_bytes);
 }

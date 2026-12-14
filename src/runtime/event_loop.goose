@@ -3,53 +3,7 @@ namespace runtime;
 
 import .client_io;
 import .scheduler;
-import native.vulkan.vulkan;
 import src.log.log;
-import src.render.offscreen;
-
-namespace vk = vulkan;
-
-// Checks outstanding fences at most once per millisecond and submits the latest eligible revision.
-//
-// **Parameters**
-//
-// - `srv` — Server providing the monotonic clock.
-// - `state` — Committed images and retained submission references.
-// - `rt` — Scheduler with optional offscreen output.
-//
-// **Returns**
-//
-// `true` for normal progress, backpressure or no work.
-// `false` on a driver or submission failure.
-fn service_output(srv: wire::Server&, state: core::State&, rt: Loop&) -> bool {
-  let device = rt.device;
-  guard device else { return true; }
-
-  let now = wire::now_ns(srv);
-  let out .= rt.output;
-
-  if rt.recheck_ns != 0 && now >= rt.recheck_ns {
-    for i in render::FRAME_SLOTS {
-      let id = out.slots[i].pending.id;
-      if id == 0 { continue; }
-
-      let result = render::retire_submission(device, state, out, id, 0);
-      guard result != render::Retirement.Failed else { return false; }
-    }
-
-    rt.recheck_ns = 0;
-  }
-
-  let result = render::redraw(device, state, out, rt.surface, vk::submit);
-  guard result != render::Redraw.Failed else { return false; }
-
-  // client traffic must never push back an already armed check
-  if out.submitted != out.retired && rt.recheck_ns == 0 {
-    rt.recheck_ns = wire::deadline_after(wire::now_ns(srv), NS_PER_MS);
-  }
-
-  return true;
-}
 
 // Runs due repaints and completions, flushes sockets and expires close deadlines without polling.
 // Uses the server clock in both the event loop and manual-clock tests.
@@ -89,7 +43,8 @@ fn tick(
 
 // Executes one full `epoll_wait` iteration of the runtime loop: waits up to the earliest
 // deadline, dispatches ready FDs, drains buffered frames, runs due repaints and completions,
-// flushes deferred outbound traffic, and expires stalled closing clients.
+// flushes deferred outbound traffic, expires stalled closing clients, hands off nested scenes,
+// and invokes the caller's optional output servicing hook.
 //
 // **Parameters**
 //
@@ -100,11 +55,13 @@ fn tick(
 // - `rt` — Runtime scheduler owning pacing deadlines, completions and counters.
 // - `events` — Reusable scratch array for `linux::epoll_wait`.
 // - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
+// - `ServiceOutput` — Compile-time output servicing callback invoked after `send_scene`.
 //
 // **Returns**
 //
-// `true` if the iteration succeeded, `false` on fatal polling or rendering failure.
-fn step<DrainRequests>(
+// `true` if the iteration succeeded.
+// `false` on fatal polling, nested channel, or output servicing failure.
+fn step_with_output<DrainRequests, ServiceOutput>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
@@ -164,13 +121,44 @@ fn step<DrainRequests>(
     let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
     guard send_scene(srv, tx, state, rt.link) else { return false; }
-    guard service_output(srv, state, rt) else { return false; }
+    guard ServiceOutput(srv, state, rt) else { return false; }
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;
     }
   }
 
   return true;
+}
+
+// Executes one full `epoll_wait` iteration of the runtime loop without an in-thread output hook.
+//
+// **Parameters**
+//
+// - `srv` — Open wire server owning epoll, signalfd, listen socket, and client table.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core protocol entity state.
+// - `rt` — Runtime scheduler owning pacing deadlines, completions and counters.
+// - `events` — Reusable scratch array for `linux::epoll_wait`.
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
+//
+// **Returns**
+//
+// `true` if the iteration succeeded.
+// `false` on fatal polling or nested channel failure.
+fn step<DrainRequests>(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  rt: Loop&,
+  events: linux::PollEvent[:],
+) -> bool {
+  return step_with_output(srv, rx, tx, state, rt, events, DrainRequests) {
+    s,
+    st,
+    loop_rt => true
+  };
 }
 
 // Runs the compositor epoll event loop until a shutdown signal or parent worker exit,
@@ -188,7 +176,7 @@ fn step<DrainRequests>(
 // **Returns**
 //
 // `true` on shutdown. The caller collects the parent worker result separately.
-// `false` on fatal polling or rendering failure.
+// `false` on fatal polling or nested channel failure.
 fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&, control: i32) -> bool {
   var rt = Loop {};
   rt.link.control = control;

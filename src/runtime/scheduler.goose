@@ -4,7 +4,6 @@ namespace runtime;
 import std;
 
 import .nested;
-import src.render.offscreen;
 
 const DEFAULT_FRAME_INTERVAL_NS: i64 = 16_666_667;
 const MAX_COMPLETIONS: i64 = 128;
@@ -52,11 +51,8 @@ root struct Loop {
   next_completion_id: u64 = 1,
   completions: Completion[>..] = [],
   stats: Stats = Stats {},
-  // the controlled offscreen backend borrows a device until its last submission drains
-  device: render::Device&? = null,
-  output: render::Offscreen = render::Offscreen {},
-  surface: core::Handle = core::Handle {},
   link: Handoff = Handoff {},
+  // optional neutral deadline for out-of-band output retirement checks
   recheck_ns: i64 = 0,
 }
 

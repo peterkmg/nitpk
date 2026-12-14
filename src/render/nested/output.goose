@@ -23,12 +23,6 @@ struct WorkerResult {
   success: bool,
 }
 
-// Sampled image limits sent once before the child server can hand off content.
-struct Limits {
-  width: u32 = 0,
-  height: u32 = 0,
-}
-
 // Consumes the single signaled update after the previous submission retires.
 //
 // **Parameters**
@@ -138,7 +132,7 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
 
         if initial {
           let pipeline .= presenter.scene.pipeline;
-          guard qput(Limits { width: pipeline.max_width, height: pipeline.max_height }) else { return false; }
+          guard qput(scene::Limits { width: pipeline.max_width, height: pipeline.max_height }) else { return false; }
           initial = false;
         }
 
@@ -246,10 +240,18 @@ fn stop(output: Output&) -> bool {
   output.interrupt = -1;
   thread_wait(output.worker);
 
-  // shutdown can win the race with a queued update or initial credit
-  var pending, found = qpoll<scene::Update>();
-  if found { core::clear_region(pending.damage); }
-  let _, _ = qpoll<Limits>();
+  // shutdown can win the race with queued updates or an unread initial credit
+  loop {
+    var pending, found = qpoll<scene::Update>();
+    if !found { break; }
+
+    core::clear_region(pending.damage);
+  }
+
+  loop {
+    let _, found = qpoll<scene::Limits>();
+    if !found { break; }
+  }
 
   return if finished { result.success } else { qget<WorkerResult>().success };
 }

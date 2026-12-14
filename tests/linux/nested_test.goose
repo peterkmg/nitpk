@@ -7,7 +7,6 @@ import goosetest;
 import native.linux;
 import src.core.dispatch;
 import src.core.state;
-import src.render.nested.output;
 import src.runtime.nested;
 import src.scene.latch;
 import src.wire.server;
@@ -34,7 +33,7 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   var link = runtime::Handoff {};
   link.control = pair[0];
   link.repaint.restricted = true;
-  t.assert_true(qput(nested::Limits {
+  t.assert_true(qput(scene::Limits {
     width: 2,
     height: 2
   }));
@@ -98,7 +97,7 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
 
   var link = runtime::Handoff {};
   link.ready = true;
-  link.limits = nested::Limits {
+  link.limits = scene::Limits {
     width: 1,
     height: 2
   };

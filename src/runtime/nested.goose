@@ -3,14 +3,13 @@ namespace runtime;
 
 import os;
 
-import src.render.nested.output;
 import src.scene.latch;
 
 // A credit covers one update. The worker returns it after queueing presentation.
 struct Handoff {
   control: i32 = -1,
   ready: bool = false,
-  limits: nested::Limits = nested::Limits {},
+  limits: scene::Limits = scene::Limits {},
   last: scene::Snapshot = scene::Snapshot {},
   repaint: core::Repaint = core::Repaint {},
 }
@@ -30,14 +29,16 @@ fn accept_credit(link: Handoff&) -> bool {
   guard linux::socket_read(link.control, signal) == 1 && !link.ready else { return false; }
 
   if link.limits.width == 0 {
-    let limits, found = qpoll<nested::Limits>();
+    let limits, found = qpoll<scene::Limits>();
     guard found else { return false; }
+
     link.limits = limits;
   }
 
   link.ready = true;
   link.repaint.surface = link.last.surface;
   link.repaint.commit = link.last.commit;
+
   return true;
 }
 

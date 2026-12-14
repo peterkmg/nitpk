@@ -4,7 +4,10 @@ namespace parent_test;
 import goosetest;
 import native.linux;
 import native.wayland.wayland_client;
+import src.core.geometry;
 import src.render.nested.output;
+import src.scene.latch;
+import src.wire.server;
 
 fn test_parent_retry_cancels_read_before_sync_reply(t: goosetest::Test&) {
   var pair: i32[2] = [-1; 2];
@@ -73,4 +76,44 @@ fn test_parent_stop_before_first_configure(t: goosetest::Test&) {
   // a silent parent must not delay shutdown or require a Vulkan device
   linux::close_fd(stop[1]);
   t.assert_true(nested::run_output(display[0], stop[0]));
+}
+
+fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
+  var display: i32[2] = [-1; 2];
+  let flags = linux::SOCK_STREAM | linux::SOCK_CLOEXEC;
+  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, display[0]));
+  defer linux::close_fd(display[1]);
+
+  let epfd = linux::epoll_create();
+  t.assert_true(epfd >= 0);
+  defer linux::close_fd(epfd);
+
+  var output = nested::Output {};
+  t.assert_true(nested::start(output, display[0], epfd, wire::TAG_PARENT));
+
+  qlimit<scene::Update>(2);
+  defer qlimit<scene::Update>(1);
+
+  for turn in 2 {
+    var update = scene::Update {};
+    let x = (turn * 4) as i32;
+    // two disjoint boxes force a heap-backed Pixman region to verify cleanup on shutdown
+    t.assert_true(core::apply_region_rect(update.damage, core::RegionOp.Add, core::make_rect(x, 0, 1, 1)));
+    t.assert_true(core::apply_region_rect(update.damage, core::RegionOp.Add, core::make_rect(x + 2, 0, 1, 1)));
+    t.assert_eq(2, update.damage.rect_count);
+    t.assert_true(qput(update));
+  }
+
+  t.assert_true(qput(scene::Limits {
+    width: 8,
+    height: 8
+  }));
+  t.assert_true(nested::stop(output));
+
+  var leftover, has_update = qpoll<scene::Update>();
+  if has_update { core::clear_region(leftover.damage); }
+  t.assert_false(has_update);
+
+  let _, has_limits = qpoll<scene::Limits>();
+  t.assert_false(has_limits);
 }

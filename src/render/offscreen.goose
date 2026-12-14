@@ -7,6 +7,8 @@ import src.scene.latch;
 namespace vk = vulkan;
 
 const FRAME_SLOTS: i64 = 2;
+const RECHECK_INTERVAL_NS: i64 = 1_000_000;
+const MAX_RECHECK_NS: i64 = 0x7FFFFFFFFFFFFFFF;
 
 // Shared by outstanding draws of the same private image on one graphics queue.
 struct Sample {
@@ -300,6 +302,57 @@ fn retire_submission(device: const Device&, state: core::State&, out: Offscreen&
   }
 
   return Retirement.Stale;
+}
+
+// Checks outstanding fences when due, submits the latest eligible revision, and arms the next check.
+//
+// **Parameters**
+//
+// - `device` — Graphics device owning the offscreen output.
+// - `state` — Committed images and retained submission references.
+// - `out` — Offscreen output owning slots and shared samples.
+// - `surface` — Selected surface generation.
+// - `now` — Current monotonic timestamp in nanoseconds.
+// - `recheck_ns` — Neutral recheck deadline owned by the caller's event loop.
+// - `Submit` — Queue submission operation with the signature of vk::submit.
+//
+// **Returns**
+//
+// `true` for normal progress, backpressure or no work.
+// `false` on a driver or submission failure.
+fn service_offscreen<Submit>(
+  device: const Device&,
+  state: core::State&,
+  out: Offscreen&,
+  surface: core::Handle,
+  now: i64,
+  recheck_ns: i64&,
+) -> bool {
+  if recheck_ns != 0 && now >= recheck_ns {
+    for i in FRAME_SLOTS {
+      let id = out.slots[i].pending.id;
+      if id == 0 { continue; }
+
+      let result = retire_submission(device, state, out, id, 0);
+      guard result != Retirement.Failed else { return false; }
+    }
+
+    recheck_ns = 0;
+  }
+
+  let result = redraw(device, state, out, surface, Submit);
+  guard result != Redraw.Failed else { return false; }
+
+  // client traffic must never push back an already armed check
+  if out.submitted != out.retired && recheck_ns == 0 {
+    recheck_ns = if now > MAX_RECHECK_NS - RECHECK_INTERVAL_NS {
+      MAX_RECHECK_NS
+    } else {
+      now + RECHECK_INTERVAL_NS
+    };
+  }
+
+  return true;
 }
 
 // Drains accepted work before destroying its targets and shared pipeline.
