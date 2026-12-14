@@ -166,7 +166,7 @@ fn replace_swapchain(device: const Device&, out: Presenter&, width: u32, height:
       height: config.height
     };
 
-    let created = vk::create_color_view(handle, image, config.format, target.view);
+    let created = vk::create_color_view(handle, image, config.format, vk::SWIZZLE_IDENTITY, target.view);
     guard check_result("vkCreateImageView", created) else { return false; }
 
     out.targets.push(target);

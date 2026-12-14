@@ -307,12 +307,14 @@ int32_t shim_vk_bind_image_memory(uint64_t device, uint64_t image, uint64_t memo
                            HANDLE(VkDeviceMemory, memory), 0);
 }
 
-int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t format, uint64_t* out)
+int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t format, int32_t alpha,
+                                  uint64_t* out)
 {
   const VkImageViewCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
     .image = HANDLE(VkImage, image),
     .viewType = VK_IMAGE_VIEW_TYPE_2D,
+    .components.a = (VkComponentSwizzle)alpha,
     .format = (VkFormat)format,
     .subresourceRange = color_range,
   };
@@ -822,4 +824,304 @@ int32_t shim_vk_format_count(uint64_t physical, uint64_t surface, uint32_t* coun
 int32_t shim_vk_image_count(uint64_t device, uint64_t chain, uint32_t* count)
 {
   return shim_vk_swapchain_images(device, chain, count, nullptr);
+}
+
+void shim_vk_write_mapped_bytes(uint64_t mapped, uint64_t offset, const uint8_t* data,
+                                uint64_t size)
+{
+  memcpy(DISPATCH(uint8_t*, mapped) + offset, data, size);
+}
+
+int32_t shim_vk_flush_memory(uint64_t device, uint64_t memory)
+{
+  const VkMappedMemoryRange range = {
+    .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+    .memory = HANDLE(VkDeviceMemory, memory),
+    .size = VK_WHOLE_SIZE,
+  };
+  return vkFlushMappedMemoryRanges(DISPATCH(VkDevice, device), 1, &range);
+}
+
+void shim_vk_copy_buffer_to_image(uint64_t cmd, uint64_t buffer, uint64_t image, int32_t layout,
+                                  uint32_t width, uint32_t height)
+{
+  const VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                   .imageExtent = { width, height, 1 } };
+  vkCmdCopyBufferToImage(DISPATCH(VkCommandBuffer, cmd), HANDLE(VkBuffer, buffer),
+                         HANDLE(VkImage, image), (VkImageLayout)layout, 1, &copy);
+}
+
+int32_t shim_vk_create_shader(uint64_t device, const uint8_t* code, uint64_t size, uint64_t* out)
+{
+  // embedded byte strings need not be aligned for SPIR-V words
+  if (!size || size > SIZE_MAX || size % sizeof(uint32_t)) return VK_ERROR_INITIALIZATION_FAILED;
+  uint32_t* words = malloc(size);
+  if (!words) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  memcpy(words, code, size);
+  const VkShaderModuleCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+    .codeSize = size,
+    .pCode = words,
+  };
+  VkShaderModule shader;
+  VkResult status = vkCreateShaderModule(DISPATCH(VkDevice, device), &info, nullptr, &shader);
+  free(words);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(shader);
+  return status;
+}
+
+void shim_vk_destroy_shader(uint64_t device, uint64_t shader)
+{
+  vkDestroyShaderModule(DISPATCH(VkDevice, device), HANDLE(VkShaderModule, shader), nullptr);
+}
+
+int32_t shim_vk_create_sampler(uint64_t device, int32_t filter, int32_t address, uint64_t* out)
+{
+  const VkSamplerCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    .magFilter = (VkFilter)filter,
+    .minFilter = (VkFilter)filter,
+    .addressModeU = (VkSamplerAddressMode)address,
+    .addressModeV = (VkSamplerAddressMode)address,
+    .addressModeW = (VkSamplerAddressMode)address,
+  };
+  VkSampler sampler;
+  VkResult status = vkCreateSampler(DISPATCH(VkDevice, device), &info, nullptr, &sampler);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(sampler);
+  return status;
+}
+
+void shim_vk_destroy_sampler(uint64_t device, uint64_t sampler)
+{
+  vkDestroySampler(DISPATCH(VkDevice, device), HANDLE(VkSampler, sampler), nullptr);
+}
+
+int32_t shim_vk_create_sampler_layout(uint64_t device, uint64_t* out)
+{
+  const VkDescriptorSetLayoutBinding binding = {
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .descriptorCount = 1,
+    .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+  const VkDescriptorSetLayoutCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    .bindingCount = 1,
+    .pBindings = &binding,
+  };
+  VkDescriptorSetLayout layout;
+  VkResult status
+      = vkCreateDescriptorSetLayout(DISPATCH(VkDevice, device), &info, nullptr, &layout);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(layout);
+  return status;
+}
+
+void shim_vk_destroy_set_layout(uint64_t device, uint64_t layout)
+{
+  vkDestroyDescriptorSetLayout(DISPATCH(VkDevice, device), HANDLE(VkDescriptorSetLayout, layout),
+                               nullptr);
+}
+
+int32_t shim_vk_create_sampler_pool(uint64_t device, uint32_t count, uint64_t* out)
+{
+  const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count };
+  const VkDescriptorPoolCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    .maxSets = count,
+    .poolSizeCount = 1,
+    .pPoolSizes = &size,
+  };
+  VkDescriptorPool pool;
+  VkResult status = vkCreateDescriptorPool(DISPATCH(VkDevice, device), &info, nullptr, &pool);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(pool);
+  return status;
+}
+
+void shim_vk_destroy_descriptor_pool(uint64_t device, uint64_t pool)
+{
+  vkDestroyDescriptorPool(DISPATCH(VkDevice, device), HANDLE(VkDescriptorPool, pool), nullptr);
+}
+
+int32_t shim_vk_allocate_set(uint64_t device, uint64_t pool, uint64_t layout, uint64_t* out)
+{
+  const VkDescriptorSetLayout bindings = HANDLE(VkDescriptorSetLayout, layout);
+  const VkDescriptorSetAllocateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    .descriptorPool = HANDLE(VkDescriptorPool, pool),
+    .descriptorSetCount = 1,
+    .pSetLayouts = &bindings,
+  };
+  VkDescriptorSet set;
+  VkResult status = vkAllocateDescriptorSets(DISPATCH(VkDevice, device), &info, &set);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(set);
+  return status;
+}
+
+void shim_vk_write_sampler(uint64_t device, uint64_t descriptor, uint64_t sampler, uint64_t view,
+                           int32_t layout)
+{
+  const VkDescriptorImageInfo image = {
+    .sampler = HANDLE(VkSampler, sampler),
+    .imageView = HANDLE(VkImageView, view),
+    .imageLayout = (VkImageLayout)layout,
+  };
+  const VkWriteDescriptorSet write = {
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .dstSet = HANDLE(VkDescriptorSet, descriptor),
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &image,
+  };
+  vkUpdateDescriptorSets(DISPATCH(VkDevice, device), 1, &write, 0, nullptr);
+}
+
+int32_t shim_vk_create_pipeline_layout(uint64_t device, uint64_t bindings, uint32_t vertex_bytes,
+                                       uint64_t* out)
+{
+  const VkDescriptorSetLayout set = HANDLE(VkDescriptorSetLayout, bindings);
+  const VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, vertex_bytes };
+  const VkPipelineLayoutCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    .setLayoutCount = 1,
+    .pSetLayouts = &set,
+    .pushConstantRangeCount = 1,
+    .pPushConstantRanges = &range,
+  };
+  VkPipelineLayout layout;
+  VkResult status = vkCreatePipelineLayout(DISPATCH(VkDevice, device), &info, nullptr, &layout);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(layout);
+  return status;
+}
+
+void shim_vk_destroy_pipeline_layout(uint64_t device, uint64_t layout)
+{
+  vkDestroyPipelineLayout(DISPATCH(VkDevice, device), HANDLE(VkPipelineLayout, layout), nullptr);
+}
+
+struct shim_vk_color_config {
+  int32_t format, topology, src, dst;
+};
+
+static_assert(sizeof(struct shim_vk_color_config) == 16);
+
+int32_t shim_vk_create_color_pipeline(uint64_t device, uint64_t layout, uint64_t vertex,
+                                      uint64_t fragment, const void* config, uint64_t* out)
+{
+  struct shim_vk_color_config state;
+  memcpy(&state, config, sizeof(state));
+  const VkFormat color = (VkFormat)state.format;
+  const VkPipelineRenderingCreateInfo rendering = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &color,
+  };
+  const VkPipelineShaderStageCreateInfo stages[] = {
+    { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_VERTEX_BIT,
+      .module = HANDLE(VkShaderModule, vertex),
+      .pName = "main" },
+    { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .module = HANDLE(VkShaderModule, fragment),
+      .pName = "main" },
+  };
+  const VkPipelineVertexInputStateCreateInfo input = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+  };
+  const VkPipelineInputAssemblyStateCreateInfo assembly = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+    .topology = (VkPrimitiveTopology)state.topology,
+  };
+  const VkPipelineViewportStateCreateInfo viewport = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+    .viewportCount = 1,
+    .scissorCount = 1,
+  };
+  const VkPipelineRasterizationStateCreateInfo raster = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+    .lineWidth = 1.0f,
+  };
+  const VkPipelineMultisampleStateCreateInfo sampling = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+    .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+  };
+  const VkPipelineColorBlendAttachmentState attachment = {
+    .blendEnable = VK_TRUE,
+    .srcColorBlendFactor = (VkBlendFactor)state.src,
+    .dstColorBlendFactor = (VkBlendFactor)state.dst,
+    .srcAlphaBlendFactor = (VkBlendFactor)state.src,
+    .dstAlphaBlendFactor = (VkBlendFactor)state.dst,
+    .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT
+        | VK_COLOR_COMPONENT_A_BIT,
+  };
+  const VkPipelineColorBlendStateCreateInfo blend = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    .attachmentCount = 1,
+    .pAttachments = &attachment,
+  };
+  const VkDynamicState states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+  const VkPipelineDynamicStateCreateInfo dynamic = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+    .dynamicStateCount = 2,
+    .pDynamicStates = states,
+  };
+  const VkGraphicsPipelineCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    .pNext = &rendering,
+    .stageCount = 2,
+    .pStages = stages,
+    .pVertexInputState = &input,
+    .pInputAssemblyState = &assembly,
+    .pViewportState = &viewport,
+    .pRasterizationState = &raster,
+    .pMultisampleState = &sampling,
+    .pColorBlendState = &blend,
+    .pDynamicState = &dynamic,
+    .layout = HANDLE(VkPipelineLayout, layout),
+  };
+  VkPipeline pipeline;
+  VkResult status = vkCreateGraphicsPipelines(DISPATCH(VkDevice, device), VK_NULL_HANDLE, 1, &info,
+                                              nullptr, &pipeline);
+  if (status == VK_SUCCESS) *out = HANDLE_TOKEN(pipeline);
+  return status;
+}
+
+void shim_vk_destroy_pipeline(uint64_t device, uint64_t pipeline)
+{
+  vkDestroyPipeline(DISPATCH(VkDevice, device), HANDLE(VkPipeline, pipeline), nullptr);
+}
+
+void shim_vk_bind_graphics_pipeline(uint64_t cmd, uint64_t pipeline)
+{
+  vkCmdBindPipeline(DISPATCH(VkCommandBuffer, cmd), VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    HANDLE(VkPipeline, pipeline));
+}
+
+void shim_vk_set_viewport(uint64_t cmd, uint32_t width, uint32_t height)
+{
+  const VkViewport viewport = { .width = (float)width, .height = (float)height, .maxDepth = 1.0f };
+  vkCmdSetViewport(DISPATCH(VkCommandBuffer, cmd), 0, 1, &viewport);
+}
+
+void shim_vk_set_scissor(uint64_t cmd, int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+  const VkRect2D rect = { { x, y }, { width, height } };
+  vkCmdSetScissor(DISPATCH(VkCommandBuffer, cmd), 0, 1, &rect);
+}
+
+void shim_vk_bind_graphics_set(uint64_t cmd, uint64_t layout, uint64_t descriptor)
+{
+  const VkDescriptorSet set = HANDLE(VkDescriptorSet, descriptor);
+  vkCmdBindDescriptorSets(DISPATCH(VkCommandBuffer, cmd), VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          HANDLE(VkPipelineLayout, layout), 0, 1, &set, 0, nullptr);
+}
+
+void shim_vk_push_vertex_constants(uint64_t cmd, uint64_t layout, const float* data, uint32_t size)
+{
+  vkCmdPushConstants(DISPATCH(VkCommandBuffer, cmd), HANDLE(VkPipelineLayout, layout),
+                     VK_SHADER_STAGE_VERTEX_BIT, 0, size, data);
+}
+
+void shim_vk_draw(uint64_t cmd, uint32_t vertices)
+{
+  vkCmdDraw(DISPATCH(VkCommandBuffer, cmd), vertices, 1, 0, 0);
 }

@@ -1,6 +1,7 @@
 // Wire request router, wl_display/wl_registry dispatch, and O(client objects) client teardown.
 namespace core;
 
+import .pixels;
 import .wl.commit;
 import .wl.frame;
 import .wl.region;

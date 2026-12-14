@@ -34,6 +34,7 @@ const STAGE_COLOR_OUTPUT: u64 = 0x400;
 const STAGE_HOST: u64 = 0x4000;
 const STAGE_COPY: u64 = 0x100000000;
 const ACCESS_NONE: u64 = 0;
+const ACCESS_COLOR_READ: u64 = 0x80;
 const ACCESS_COLOR_WRITE: u64 = 0x100;
 const ACCESS_TRANSFER_READ: u64 = 0x800;
 const ACCESS_TRANSFER_WRITE: u64 = 0x1000;
@@ -63,6 +64,11 @@ const UNUSED = Scope {
 const COLOR_WRITE = Scope {
   STAGE_COLOR_OUTPUT,
   ACCESS_COLOR_WRITE
+};
+
+const COLOR_BLEND = Scope {
+  STAGE_COLOR_OUTPUT,
+  ACCESS_COLOR_READ | ACCESS_COLOR_WRITE
 };
 
 const COPY_READ = Scope {
@@ -174,6 +180,7 @@ extern fn create_color_view(
   device: Device,
   image: Image,
   format: i32,
+  alpha: i32,
   view: ImageView&,
 ) -> i32 = "shim_vk_create_color_view";
 
@@ -393,3 +400,99 @@ extern fn present(
   ready: Semaphore,
   fence: Fence,
 ) -> i32 = "shim_vk_present";
+
+// Sampled images and graphics pipelines.
+type Shader = u64;
+type Sampler = u64;
+type SetLayout = u64;
+type DescriptorPool = u64;
+type DescriptorSet = u64;
+type PipelineLayout = u64;
+type Pipeline = u64;
+
+const IMAGE_TRANSFER_DST: u32 = 2;
+const IMAGE_SAMPLED: u32 = 4;
+const BUFFER_TRANSFER_SRC: u32 = 1;
+const LAYOUT_TRANSFER_DST: i32 = 7;
+const LAYOUT_SHADER_READ: i32 = 5;
+const SWIZZLE_IDENTITY: i32 = 0;
+const SWIZZLE_ONE: i32 = 2;
+const FILTER_NEAREST: i32 = 0;
+const ADDRESS_CLAMP_TO_EDGE: i32 = 2;
+const TOPOLOGY_TRIANGLE_STRIP: i32 = 4;
+const BLEND_ONE: i32 = 1;
+const BLEND_ONE_MINUS_SRC_ALPHA: i32 = 7;
+const STAGE_FRAGMENT: u64 = 0x80;
+const ACCESS_SAMPLED_READ: u64 = 0x100000000;
+const SAMPLE_READ = Scope {
+  STAGE_FRAGMENT,
+  ACCESS_SAMPLED_READ
+};
+
+extern fn write_mapped_bytes(mapped: u64, offset: u64, data: const u8&, size: u64) = "shim_vk_write_mapped_bytes";
+
+extern fn flush_memory(device: Device, memory: Memory) -> i32 = "shim_vk_flush_memory";
+
+extern fn copy_buffer_to_image(
+  cmd: CommandBuffer, buffer: Buffer, image: Image, layout: i32, width: u32, height: u32,
+) = "shim_vk_copy_buffer_to_image";
+
+extern fn create_shader(device: Device, code: const u8&, size: u64, out: Shader&) -> i32 = "shim_vk_create_shader";
+
+extern fn destroy_shader(device: Device, shader: Shader) = "shim_vk_destroy_shader";
+
+extern fn create_sampler(device: Device, filter: i32, address: i32, out: Sampler&) -> i32 = "shim_vk_create_sampler";
+
+extern fn destroy_sampler(device: Device, sampler: Sampler) = "shim_vk_destroy_sampler";
+
+extern fn create_sampler_layout(device: Device, out: SetLayout&) -> i32 = "shim_vk_create_sampler_layout";
+
+extern fn destroy_set_layout(device: Device, layout: SetLayout) = "shim_vk_destroy_set_layout";
+
+extern fn create_sampler_pool(device: Device, count: u32, out: DescriptorPool&) -> i32 = "shim_vk_create_sampler_pool";
+
+extern fn destroy_descriptor_pool(device: Device, pool: DescriptorPool) = "shim_vk_destroy_descriptor_pool";
+
+extern fn allocate_set(
+  device: Device, pool: DescriptorPool, layout: SetLayout, out: DescriptorSet&,
+) -> i32 = "shim_vk_allocate_set";
+
+extern fn write_sampler(
+  device: Device, descriptor: DescriptorSet, sampler: Sampler, view: ImageView, layout: i32,
+) = "shim_vk_write_sampler";
+
+extern fn create_pipeline_layout(
+  device: Device, bindings: SetLayout, vertex_bytes: u32, out: PipelineLayout&,
+) -> i32 = "shim_vk_create_pipeline_layout";
+
+extern fn destroy_pipeline_layout(device: Device, layout: PipelineLayout) = "shim_vk_destroy_pipeline_layout";
+
+// Fixed-function state for a single blended color attachment.
+struct ColorConfig {
+  format: i32,
+  topology: i32,
+  src: i32,
+  dst: i32,
+}
+
+extern fn create_color_pipeline(
+  device: Device, layout: PipelineLayout, vertex: Shader, fragment: Shader, config: const ColorConfig&, out: Pipeline&,
+) -> i32 = "shim_vk_create_color_pipeline";
+
+extern fn destroy_pipeline(device: Device, pipeline: Pipeline) = "shim_vk_destroy_pipeline";
+
+extern fn bind_graphics_pipeline(cmd: CommandBuffer, pipeline: Pipeline) = "shim_vk_bind_graphics_pipeline";
+
+extern fn set_viewport(cmd: CommandBuffer, width: u32, height: u32) = "shim_vk_set_viewport";
+
+extern fn set_scissor(cmd: CommandBuffer, x: i32, y: i32, width: u32, height: u32) = "shim_vk_set_scissor";
+
+extern fn bind_graphics_set(
+  cmd: CommandBuffer, layout: PipelineLayout, descriptor: DescriptorSet,
+) = "shim_vk_bind_graphics_set";
+
+extern fn push_vertex_constants(
+  cmd: CommandBuffer, layout: PipelineLayout, data: const f32&, size: u32,
+) = "shim_vk_push_vertex_constants";
+
+extern fn draw(cmd: CommandBuffer, vertices: u32) = "shim_vk_draw";

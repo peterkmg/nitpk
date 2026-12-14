@@ -11,12 +11,6 @@ const DEFAULT_MAX_CLIENT_BACKINGS: i32 = 64;
 const DEFAULT_MAX_SERVER_BACKINGS: i32 = 256;
 const DEFAULT_MAX_SHM_IMAGES: i64 = 256;
 
-// Supported wl_shm v1 pixel formats. ARGB8888 carries premultiplied alpha.
-enum ShmFormat {
-  Argb8888,
-  Xrgb8888,
-}
-
 // Configurable per-client and server-wide byte and object caps for wl_shm resources and copies.
 struct ShmLimits {
   max_pool_bytes: i64 = DEFAULT_MAX_SHM_POOL_BYTES,

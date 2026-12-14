@@ -38,36 +38,62 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
   // the image and framebuffer limits can differ for the same device
   guard width <= device.max_width && height <= device.max_height else { return false; }
 
-  let created = vk::create_color_image(device.handle, TARGET_FORMAT, TARGET_USAGE, width, height, target.image);
-  guard check_result("vkCreateImage", created) else { return false; }
-
-  // the view is created last, so a missing view means initialization failed
   defer if target.view == 0 {
     close_target(device, target);
   }
 
-  var size: u64 = 0;
-  var bits: u32 = 0;
-  vk::image_requirements(device.handle, target.image, size, bits);
+  guard allocate_image(device, OFFSCREEN, width, height, target.image, target.memory) else { return false; }
 
-  let index = find_memory_type(device, bits, vk::MEMORY_DEVICE_LOCAL);
-  guard index >= 0 else {
-    log::error("render", "no compatible device-local memory for color attachment");
-    return false;
-  }
-
-  let allocated = vk::allocate_memory(device.handle, size, index as u32, target.memory);
-  guard check_result("vkAllocateMemory", allocated) else { return false; }
-
-  let bound = vk::bind_image_memory(device.handle, target.image, target.memory);
-  guard check_result("vkBindImageMemory", bound) else { return false; }
-
-  let viewed = vk::create_color_view(device.handle, target.image, TARGET_FORMAT, target.view);
+  let viewed = vk::create_color_view(device.handle, target.image, OFFSCREEN.format, vk::SWIZZLE_IDENTITY, target.view);
   guard check_result("vkCreateImageView", viewed) else { return false; }
 
   target.width = width;
   target.height = height;
   return true;
+}
+
+// Creates an optimal color image and binds device-local memory.
+// The caller owns both output handles even on partial failure.
+//
+// **Parameters**
+//
+// - `device` — Open device.
+// - `spec` — Validated format and usage flags.
+// - `width` — Validated width in pixels.
+// - `height` — Validated height in pixels.
+// - `image` — Empty image handle.
+// - `memory` — Empty allocation handle.
+//
+// **Returns**
+//
+// `true` after binding the image.
+// `false` on creation, memory selection, allocation or binding failure.
+fn allocate_image(
+  device: const Device&,
+  spec: ImageSpec,
+  width: u32,
+  height: u32,
+  image: vk::Image&,
+  memory: vk::Memory&,
+) -> bool {
+  let created = vk::create_color_image(device.handle, spec.format, spec.usage, width, height, image);
+  guard check_result("vkCreateImage", created) else { return false; }
+
+  var size: u64 = 0;
+  var bits: u32 = 0;
+  vk::image_requirements(device.handle, image, size, bits);
+
+  let index = find_memory_type(device, bits, vk::MEMORY_DEVICE_LOCAL);
+  guard index >= 0 else {
+    log::error("render", "no compatible device-local memory for image");
+    return false;
+  }
+
+  let allocated = vk::allocate_memory(device.handle, size, index as u32, memory);
+  guard check_result("vkAllocateMemory", allocated) else { return false; }
+
+  let bound = vk::bind_image_memory(device.handle, image, memory);
+  return check_result("vkBindImageMemory", bound);
 }
 
 // Begins a full redraw after all earlier uses of the target have retired.
@@ -81,7 +107,7 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
 fn begin_redraw(cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&) {
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
 
-  vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_WRITE);
+  vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_BLEND);
   vk::begin_color_rendering(cmd, target.view, target.width, target.height, layout, color);
 }
 
@@ -113,11 +139,14 @@ fn draw_pattern(cmd: vk::CommandBuffer, target: const Target&) {
   let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
   let w = target.width / 7;
   let h = target.height / 5;
+
   begin_redraw(cmd, target, black);
+
   if w != 0 && h != 0 {
     vk::clear_color_rect(cmd, 0, 0, 3 * w, 2 * h, red);
     vk::clear_color_rect(cmd, (4 * w) as i32, h as i32, 2 * w, 2 * h, green);
     vk::clear_color_rect(cmd, w as i32, (3 * h) as i32, 4 * w, h, blue);
   }
+
   vk::end_rendering(cmd);
 }

@@ -7,8 +7,16 @@ import src.log.log;
 
 namespace vk = vulkan;
 
-const TARGET_FORMAT = vk::FORMAT_RGBA8_UNORM;
-const TARGET_USAGE = vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC;
+// Format and usage must match both the capability query and image creation.
+struct ImageSpec {
+  format: i32,
+  usage: u32,
+}
+
+const OFFSCREEN = ImageSpec {
+  format: vk::FORMAT_RGBA8_UNORM,
+  usage: vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC,
+};
 
 // Owns the Vulkan instance and logical device. The queue belongs to the logical device.
 root struct Device {
@@ -211,7 +219,8 @@ fn select_device(device: Device&) -> bool {
     // skip devices that cannot back an optimal-tiled color target with transfer support
     var width: u32 = 0;
     var height: u32 = 0;
-    let limits = vk::image_limits(physical, TARGET_FORMAT, TARGET_USAGE, width, height);
+
+    let limits = vk::image_limits(physical, OFFSCREEN.format, OFFSCREEN.usage, width, height);
     guard limits == vk::SUCCESS else { continue; }
 
     let family = find_graphics_family(physical, device.surface);

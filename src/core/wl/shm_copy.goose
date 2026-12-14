@@ -25,16 +25,6 @@ struct ShmImage {
   ref_count: i32 = 0,
 }
 
-// Borrowed read-only view of a compositor-owned private pixel copy.
-struct PixelView {
-  valid: bool = false,
-  format: ShmFormat = ShmFormat.Xrgb8888,
-  width: i32 = 0,
-  height: i32 = 0,
-  stride: i32 = 0,
-  bytes: const u8[:] = ""[..0],
-}
-
 // Reads `dst.len` bytes starting at `file_offset` via `ReadAt`, retrying short reads and
 // rejecting premature EOF or read errors without exposing partial data.
 //

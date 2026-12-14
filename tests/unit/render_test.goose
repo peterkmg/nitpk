@@ -4,6 +4,7 @@ namespace render_test;
 import goosetest;
 import native.vulkan.vulkan;
 import src.render.swapchain;
+import src.render.texture;
 
 namespace vk = vulkan;
 
@@ -104,4 +105,37 @@ fn test_rejected_present_still_owns_its_wait(t: goosetest::Test&) {
   out.queued = true;
   t.assert_false(render::replace_swapchain(device, out, 700, 500));
   t.assert_true(render::present_pattern(device, out) == render::FrameResult.Failed);
+}
+
+fn test_visible_pixel_span(t: goosetest::Test&) {
+  let bytes: u8[17] = [0; 17];
+  var view = core::PixelView {
+    valid: true,
+    width: 2,
+    height: 2,
+    stride: 9,
+    bytes: bytes[..],
+  };
+
+  t.assert_true(render::has_valid_rows(view));
+  view.bytes = bytes[..16];
+  t.assert_false(render::has_valid_rows(view));
+
+  view.stride = 7;
+  t.assert_false(render::has_valid_rows(view));
+
+  view.stride = 8;
+  view.valid = false;
+  t.assert_false(render::has_valid_rows(view));
+
+  view.valid = true;
+  view.height = 0;
+  t.assert_false(render::has_valid_rows(view));
+
+  view.height = 2147483647;
+  view.stride = 2147483647;
+  t.assert_false(render::has_valid_rows(view));
+
+  view.width = 2147483647;
+  t.assert_false(render::has_valid_rows(view));
 }

@@ -34,7 +34,7 @@ test-nitpk:
     python3 scripts/run-probe.py nitpk
 
 # Run the offscreen integration suite on a Vulkan 1.3 graphics device.
-test-vulkan: _parent-protocol
+test-vulkan: _parent-protocol _shaders
     goosetest test --project . --target vulkan --no-coverage
 
 # Exercise the Wayland swapchain under an isolated Jay virtual output.
@@ -42,11 +42,11 @@ test-nested:
     python3 scripts/run-probe.py nested
 
 # Run the unit, protocol and Linux suites without requiring a GPU.
-test-suites: _parent-protocol
+test-suites: _parent-protocol _shaders
     goosetest test --project . --target nitpk --no-coverage
 
 # Generate goosetest coverage report at coverage/goose.json.
-cov: _parent-protocol
+cov: _parent-protocol _shaders
     goosetest test --project . --target nitpk --coverage-output coverage/goose.json --coverage-strict
 
 # Extra: run the xdg-configure probe against external reference compositors (jay, labwc, Hyprland).
@@ -64,13 +64,19 @@ debug-build: (_build-probe "build/probe" "-g")
 gen-proto:
     python3 scripts/gen_wayland.py
 
+# Embed raw SPIR-V in Goose without a runtime shader compiler.
+_shaders:
+    mkdir -p build
+    glslc --target-env=vulkan1.3 -O src/render/shaders/quad.vert -o build/quad.vert.spv
+    glslc --target-env=vulkan1.3 -O src/render/shaders/quad.frag -o build/quad.frag.spv
+
 # Only the parent proxies need libwayland's interface descriptions.
 _parent-protocol:
     mkdir -p build
     wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell-client.h
     wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell.c
 
-_build-nitpk build *flags: _parent-protocol
+_build-nitpk build *flags: _parent-protocol _shaders
     mkdir -p {{ quote(build) }}
     python3 scripts/gen_wayland.py
     goose build {{ flags }} app.goose -o {{ quote(build) }}/nitpk
