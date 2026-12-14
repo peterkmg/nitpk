@@ -1,20 +1,15 @@
-// Owning protocol entity pools, generation-checked handles, and request call metadata.
+// Owning protocol entity pools, request call metadata, and wire object resolution.
 namespace core;
 
 import slice_pool;
 
-import .geometry;
+import .handle;
+import src.geom.geom;
 
 const MAX_PENDING_FRAME_CBS: i64 = 16;
 const MAX_SURFACE_FRAME_BATCHES: i64 = 16;
 const MAX_FRAME_BATCHES: i64 = 256;
 const MAX_PENDING_CONFIGURES: i64 = 64;
-
-// Generation-checked handle referencing an entity slot in a core::State pool.
-struct Handle {
-  slot: i32 = -1,
-  gen: u32 = 0,
-}
 
 // Outcome of interface-level request decoding and dispatch, handled centrally by `dispatch_request`.
 enum DispatchResult {
@@ -65,9 +60,9 @@ struct CommittedFrameBatch {
 
 // Independently owned surface-local values. Default input covers the entire surface.
 struct SurfaceRegions {
-  input: RegionValue = RegionValue {},
-  opaque: RegionValue = RegionValue {},
-  damage: RegionValue = RegionValue {},
+  input: geom::Region = geom::Region {},
+  opaque: geom::Region = geom::Region {},
+  damage: geom::Region = geom::Region {},
   default_input: bool = true,
 }
 
@@ -102,7 +97,7 @@ struct RegionResource {
   gen: u32 = 0,
   client_slot: i32 = -1,
   object_id: u32 = 0,
-  value: RegionValue = RegionValue {},
+  value: geom::Region = geom::Region {},
 }
 
 // Core xdg_wm_base entity tracking live child xdg_surface count for defunct_surfaces checks.
@@ -122,7 +117,7 @@ struct XdgPositioner {
   object_id: u32 = 0,
   width: i32 = 0,
   height: i32 = 0,
-  anchor_rect: Rect = Rect {},
+  anchor_rect: geom::Rect = geom::Rect {},
   anchor: u32 = 0,
   gravity: u32 = 0,
   constraint_adjustment: u32 = 0,
@@ -149,8 +144,8 @@ struct XdgSurface {
   acked_configure: XdgConfigure = XdgConfigure {},
   current_configure: XdgConfigure = XdgConfigure {},
   geometry_changed: bool = false,
-  pending_geometry: Rect = Rect {},
-  current_geometry: Rect = Rect {},
+  pending_geometry: geom::Rect = geom::Rect {},
+  current_geometry: geom::Rect = geom::Rect {},
 }
 
 // Core xdg_toplevel entity storing parent linkage, size hints, and requested window states.
@@ -175,7 +170,7 @@ struct XdgPopup {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   parent: Handle = Handle {},
-  rect: Rect = Rect {},
+  rect: geom::Rect = geom::Rect {},
 }
 
 // Root owner for all Wayland and xdg-shell protocol entity pools and free-lists.
@@ -234,61 +229,6 @@ struct Call {
   handle: Handle = Handle {},
 }
 
-// Constructs a generation-checked handle from a pool slot index and generation counter.
-//
-// **Parameters**
-//
-// - `slot` — Zero-based entity pool slot index.
-// - `gen` — Non-zero slot generation counter.
-//
-// **Returns**
-//
-// `Handle` containing `(slot, gen)`.
-fn make_handle(slot: i32, gen: u32) -> Handle {
-  Handle {
-    slot: slot,
-    gen: gen
-  }
-}
-
-// Checks for a non-null handle. Use `is_live` to validate it against its pool.
-//
-// **Parameters**
-//
-// - `handle` — Generation-checked entity handle to test.
-//
-// **Returns**
-//
-// `true` if `handle` is non-null, `false` for a default or cleared `Handle`.
-fn is_set(handle: Handle) -> bool { handle.slot >= 0 && handle.gen != 0 }
-
-// Reports whether two handles identify the same non-null slot and generation.
-//
-// **Parameters**
-//
-// - `left` — First handle to compare.
-// - `right` — Second handle to compare.
-//
-// **Returns**
-//
-// `true` if both handles are non-null and match in slot and generation.
-fn same_handle(left: Handle, right: Handle) -> bool {
-  is_set(left) && left.slot == right.slot && left.gen == right.gen
-}
-
-// Advances a pool slot generation counter, wrapping from `0xFFFFFFFF` to `1` so `0` stays reserved.
-//
-// **Parameters**
-//
-// - `gen` — Previous generation counter stored in the recycled slot.
-//
-// **Returns**
-//
-// Next non-zero generation counter.
-fn next_gen(gen: u32) -> u32 {
-  if gen == 0xFFFFFFFF { 1 } else { gen + 1 }
-}
-
 // Allocates the next non-zero Wayland event serial, wrapping from `0xFFFFFFFF` back to `1`.
 //
 // **Parameters**
@@ -327,80 +267,6 @@ fn object_count(state: State&) -> i64 {
     + state.live_shm_pools
     + state.live_shm_buffers
     + state.live_shm_images
-}
-
-// Peeks the exact `Handle` (`slot`, `gen`) that `commit_slot` will populate next without mutating the pool.
-// Callers bind the wire object using this handle first so bind failures need no pool rollback.
-//
-// **Parameters**
-//
-// - `items` — Entity pool backing array.
-// - `free` — Free-list of recycled slot indices for `items`.
-//
-// **Returns**
-//
-// `Handle` for the next slot (`gen = 1` if fresh, or `next_gen` of the top recycled slot).
-fn next_handle<T>(items: T[>..]&, free: i64[>..<]&) -> Handle {
-  if free.len == 0 {
-    return make_handle(items.len as i32, 1);
-  }
-
-  let slot = free[free.len - 1] as i32;
-
-  return make_handle(slot, next_gen(items[slot].gen));
-}
-
-// Commits a new entity into the slot previously peeked by `next_handle` and increments `live`.
-//
-// **Parameters**
-//
-// - `items` — Entity pool backing array.
-// - `free` — Free-list of recycled slot indices for `items`.
-// - `live` — Live entity count incremented after insertion.
-// - `value` — Initialized entity record to store in the slot.
-fn commit_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, value: T) {
-  if free.len > 0 {
-    let slot = free.pop();
-    items[slot] = value;
-  } else {
-    items.push(value);
-  }
-
-  live += 1;
-}
-
-// Checks whether a generation-checked handle points to an active entry in `items`.
-//
-// **Parameters**
-//
-// - `items` — Entity pool backing array.
-// - `handle` — Generation-checked handle to validate.
-//
-// **Returns**
-//
-// `true` for a non-null handle matching an active slot and its generation.
-// `false` for a missing, stale or out-of-range handle.
-fn is_live<T>(items: T[>..]&, handle: Handle) -> bool {
-  is_set(handle) && handle.slot < items.len && items[handle.slot].active && items[handle.slot].gen == handle.gen
-}
-
-// Deactivates a generation-checked entity slot, decrements its live counter, and recycles it.
-// No-ops safely if the slot is out of bounds, already inactive, or has a mismatched generation.
-//
-// **Parameters**
-//
-// - `items` — Entity pool backing array.
-// - `free` — Pool free-list receiving the recycled slot index.
-// - `live` — Live entity count for this pool.
-// - `handle` — Generation-checked handle to release.
-fn release_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, handle: Handle) {
-  // if slot is invalid, inactive, or generation mismatched, ignore release
-  guard is_live(items, handle);
-
-  items[handle.slot].active = false;
-  live -= 1;
-
-  free.push(handle.slot);
 }
 
 // Resolves a client wire object ID against `expected` and verifies its core entity slot is live.

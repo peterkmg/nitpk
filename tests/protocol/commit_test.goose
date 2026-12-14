@@ -6,6 +6,7 @@ import slice_pool;
 import goosetest;
 import src.core.dispatch;
 import src.core.state;
+import src.geom.geom;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.wire.server;
@@ -49,12 +50,12 @@ fn test_region_snapshots_and_damage_delta(t: goosetest::Test&) {
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   t.assert_eq(1, state.surfaces[0].commit_seq);
   t.assert_false(state.surfaces[0].current.default_input);
-  t.assert_true(core::region_contains(state.surfaces[0].current.input, -1, -1));
-  t.assert_false(core::region_contains(state.surfaces[0].current.input, 10, 10));
-  t.assert_true(core::region_contains(state.surfaces[0].current.opaque, 10, 10));
-  t.assert_true(core::region_contains(state.surfaces[0].current.damage, 7, 7));
-  t.assert_false(core::region_contains(state.surfaces[0].current.damage, 20, 20));
-  t.assert_true(core::region_contains(state.surfaces[0].current.damage, 2147483646, 32));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.input, -1, -1));
+  t.assert_false(geom::region_contains(state.surfaces[0].current.input, 10, 10));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.opaque, 10, 10));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.damage, 7, 7));
+  t.assert_false(geom::region_contains(state.surfaces[0].current.damage, 20, 20));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.damage, 2147483646, 32));
   t.assert_eq(0, state.surfaces[0].pending.damage.rect_count);
 
   // a state-only commit preserves both snapshots but has no damage of its own
@@ -62,8 +63,8 @@ fn test_region_snapshots_and_damage_delta(t: goosetest::Test&) {
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   t.assert_eq(2, state.surfaces[0].commit_seq);
   t.assert_eq(0, state.surfaces[0].current.damage.rect_count);
-  t.assert_true(core::region_contains(state.surfaces[0].current.input, 1, 1));
-  t.assert_true(core::region_contains(state.surfaces[0].current.opaque, 10, 10));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.input, 1, 1));
+  t.assert_true(geom::region_contains(state.surfaces[0].current.opaque, 10, 10));
 
   // a recycled region starts empty, distinct from null input
   wl_req::req_compositor_create_region(s.req, s.compositor, reg);
@@ -258,7 +259,7 @@ fn test_region_limit_rejects_later_commit(t: goosetest::Test&) {
   wl_req::req_surface_set_opaque_region(s.req, surf, reg);
   wl_req::req_surface_commit(s.req, surf);
 
-  for i in core::MAX_REGION_RECTS {
+  for i in geom::MAX_REGION_RECTS {
     wl_req::req_region_add(s.req, reg, 2 + i * 2, 0, 1, 1);
   }
 
@@ -270,7 +271,7 @@ fn test_region_limit_rejects_later_commit(t: goosetest::Test&) {
 
   t.assert_eq(1, state.surfaces[0].commit_seq);
   t.assert_false(state.surfaces[0].current.default_input);
-  t.assert_false(core::region_contains(state.surfaces[0].current.input, 2, 0));
-  t.assert_false(core::region_contains(state.surfaces[0].current.opaque, 2, 0));
+  t.assert_false(geom::region_contains(state.surfaces[0].current.input, 2, 0));
+  t.assert_false(geom::region_contains(state.surfaces[0].current.opaque, 2, 0));
   harness::close_session(t, srv, rx, tx, state, s);
 }

@@ -3,7 +3,7 @@ namespace target_test;
 
 import goosetest;
 import native.vulkan;
-import src.core.geometry;
+import src.geom.geom;
 import src.log.log;
 import src.render.texture;
 
@@ -169,6 +169,31 @@ enum Control {
   Existing,
 }
 
+// Scales the asymmetric 7 by 5 readback pattern to a full attachment.
+//
+// **Parameters**
+//
+// - `cmd` — Recording command buffer.
+// - `target` — Acquired or offscreen color attachment.
+fn draw_pattern(cmd: vk::CommandBuffer, target: const render::Target&) {
+  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
+  let red: f32[4] = [1.0, 0.0, 0.0, 0.0];
+  let green: f32[4] = [0.0, 1.0, 0.0, 1.0];
+  let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
+  let w = target.width / 7;
+  let h = target.height / 5;
+
+  render::begin_redraw(cmd, target, black);
+
+  if w != 0 && h != 0 {
+    vk::clear_color_rect(cmd, 0, 0, 3 * w, 2 * h, red);
+    vk::clear_color_rect(cmd, (4 * w) as i32, h as i32, 2 * w, 2 * h, green);
+    vk::clear_color_rect(cmd, w as i32, (3 * h) as i32, 4 * w, h, blue);
+  }
+
+  vk::end_rendering(cmd);
+}
+
 // Records a control frame or leaves the completed target untouched.
 //
 // **Parameters**
@@ -182,7 +207,7 @@ enum Control {
 // Zero textured scene coverage.
 fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: Control) -> render::Coverage {
   if control == Control.Pattern {
-    render::draw_pattern(cmd, target);
+    draw_pattern(cmd, target);
   } else if control == Control.White {
     let white: f32[4] = [1.0, 1.0, 1.0, 1.0];
     render::begin_redraw(cmd, target, white);
@@ -331,8 +356,8 @@ fn test_sampled_shm_layers_and_upload_rollback(t: goosetest::Test&) {
 // - `target` — Reusable five by four attachment.
 // - `layers` — Both prepared textures and their initial uploads.
 fn check_composite(t: goosetest::Test&, device: const render::Device&, target: const render::Target&, layers: Layers&) {
-  let base = core::make_rect(-1, 1, 4, 2);
-  let overlay = core::make_rect(2, 1, 3, 3);
+  let base = geom::rect(-1, 1, 4, 2);
+  let overlay = geom::rect(2, 1, 3, 3);
   layers.quads.push(render::Quad {
     descriptor: layers.back.descriptor,
     bounds: base,

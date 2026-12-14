@@ -7,6 +7,7 @@ import slice_pool;
 import goosetest;
 import src.core.dispatch;
 import src.core.state;
+import src.geom.geom;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.wire.codec;
@@ -33,11 +34,11 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   var saw_wm_base = false;
   for g in s.globals {
     if g.is_compositor {
-      t.assert_eq(wire::GLOBAL_COMPOSITOR, g.name);
+      t.assert_eq(core::GLOBAL_COMPOSITOR, g.name);
       t.assert_eq(wl::COMPOSITOR_VERSION, g.version);
       saw_compositor = true;
     } else if g.is_wm_base {
-      t.assert_eq(wire::GLOBAL_XDG_WM_BASE, g.name);
+      t.assert_eq(core::GLOBAL_XDG_WM_BASE, g.name);
       t.assert_eq(xdg::WM_BASE_VERSION, g.version);
       saw_wm_base = true;
     }
@@ -73,7 +74,7 @@ fn test_registry_bind_rejects_interface_mismatch(t: goosetest::Test&) {
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
   let bad_id = harness::alloc_id(s);
-  wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_COMPOSITOR, xdg::WM_BASE_INTERFACE, 1, bad_id);
+  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_COMPOSITOR, xdg::WM_BASE_INTERFACE, 1, bad_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   harness::assert_error(t, srv, s, s.registry, wl::DISPLAY_ERROR_INVALID_OBJECT);
   harness::close_session(t, srv, rx, tx, state, s);
@@ -89,7 +90,7 @@ fn test_registry_bind_rejects_invalid_versions(t: goosetest::Test&) {
   var s0 = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s0);
   let id0 = harness::alloc_id(s0);
-  wl_req::req_registry_bind(s0.req, s0.registry, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 0, id0);
+  wl_req::req_registry_bind(s0.req, s0.registry, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 0, id0);
   t.assert_true(harness::flush(srv, rx, tx, state, s0));
   harness::assert_error(t, srv, s0, s0.registry, wl::DISPLAY_ERROR_INVALID_OBJECT);
   harness::close_session(t, srv, rx, tx, state, s0);
@@ -98,7 +99,7 @@ fn test_registry_bind_rejects_invalid_versions(t: goosetest::Test&) {
   var s1 = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s1);
   let id1 = harness::alloc_id(s1);
-  wl_req::req_registry_bind(s1.req, s1.registry, wire::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 99, id1);
+  wl_req::req_registry_bind(s1.req, s1.registry, core::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 99, id1);
   t.assert_true(harness::flush(srv, rx, tx, state, s1));
   harness::assert_error(t, srv, s1, s1.registry, wl::DISPLAY_ERROR_INVALID_OBJECT);
   harness::close_session(t, srv, rx, tx, state, s1);
@@ -223,8 +224,8 @@ fn test_malformed_region_requests_preserve_shape(t: goosetest::Test&) {
     harness::assert_error(t, srv, s, region, wl::DISPLAY_ERROR_INVALID_METHOD);
 
     t.assert_eq(1, state.live_regions);
-    t.assert_true(core::region_contains(state.regions[0].value, 7, 7));
-    t.assert_false(core::region_contains(state.regions[0].value, 8, 8));
+    t.assert_true(geom::region_contains(state.regions[0].value, 7, 7));
+    t.assert_false(geom::region_contains(state.regions[0].value, 8, 8));
     harness::close_session(t, srv, rx, tx, state, s);
   }
 }
@@ -267,7 +268,7 @@ fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   t.assert_eq(1, state.live_frame_batches);
 
   harness::clear_events(s);
-  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 42));
+  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 42));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb, s.done_callbacks[0]);

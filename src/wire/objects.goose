@@ -1,9 +1,5 @@
-// Per-client Wayland wire object table and registry global advertisements.
+// Per-client Wayland wire object table.
 namespace wire;
-
-const GLOBAL_COMPOSITOR: u32 = 1;
-const GLOBAL_XDG_WM_BASE: u32 = 2;
-const GLOBAL_SHM: u32 = 3;
 
 // Protocol object binding stored in the server's wire object dictionary.
 enum Object {
@@ -100,7 +96,7 @@ fn bind_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32,
     return false;
   }
 
-  // if client reached MAX_CLIENT_OBJS (also c.owned_ids cap of 1024), post no_memory error and fail
+  // if client reached MAX_CLIENT_OBJS (also client.owned_ids cap of 1024), post no_memory error and fail
   guard srv.clients[client_slot].live_objects < MAX_CLIENT_OBJS else {
     post_error(srv, tx, client_slot, DISPLAY_ID, wl::DISPLAY_ERROR_NO_MEMORY, "client object limit exceeded");
     return false;
@@ -114,14 +110,14 @@ fn bind_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32,
     return false;
   }
 
-  let c .= srv.clients[client_slot];
-  if obj_id == c.next_client_id && c.next_client_id < MAX_CLIENT_ID {
-    c.next_client_id += 1;
+  let client .= srv.clients[client_slot];
+  if obj_id == client.next_client_id && client.next_client_id < MAX_CLIENT_ID {
+    client.next_client_id += 1;
   }
 
-  let owned_idx = c.owned_ids.len as i32;
-  c.owned_ids.push(obj_id);
-  c.live_objects += 1;
+  let owned_idx = client.owned_ids.len as i32;
+  client.owned_ids.push(obj_id);
+  client.live_objects += 1;
 
   srv.objects.insert(key, ObjectEntry {
     obj,
@@ -166,16 +162,16 @@ fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u
   };
 
   if owned_idx >= 0 && srv.objects.remove(key) {
-    let c .= srv.clients[client_slot];
-    if c.live_objects > 0 {
-      c.live_objects -= 1;
+    let client .= srv.clients[client_slot];
+    if client.live_objects > 0 {
+      client.live_objects -= 1;
     }
 
-    // swap-remove from c.owned_ids in O(1) so disconnect stays proportional to live objects
-    if owned_idx < c.owned_ids.len {
-      let last_id = c.owned_ids.pop();
-      if owned_idx < c.owned_ids.len {
-        c.owned_ids[owned_idx] = last_id;
+    // swap-remove from client.owned_ids in O(1) so disconnect stays proportional to live objects
+    if owned_idx < client.owned_ids.len {
+      let last_id = client.owned_ids.pop();
+      if owned_idx < client.owned_ids.len {
+        client.owned_ids[owned_idx] = last_id;
 
         let swapped = srv.objects.get(object_key(client_slot, last_id));
         if swapped {
@@ -189,45 +185,6 @@ fn destroy_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u
     wl::send_display_delete_id(srv.out_buf, DISPLAY_ID, obj_id);
     queue_events(srv, tx, client_slot);
   }
-}
-
-// Advertises the globals supported by this server on a new registry.
-//
-// **Parameters**
-//
-// - `srv` — Server holding the staging buffer and client table.
-// - `tx` — Shared transmit byte pool.
-// - `client_slot` — Client slot owning the registry.
-// - `registry_id` — Newly bound `wl_registry` object ID.
-// - `enable_shm` — Whether the compositor accepts SHM buffers.
-fn advertise_globals(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, registry_id: u32, enable_shm: bool) {
-  wl::send_registry_global(
-    srv.out_buf,
-    registry_id,
-    GLOBAL_COMPOSITOR,
-    wl::COMPOSITOR_INTERFACE,
-    wl::COMPOSITOR_VERSION,
-  );
-
-  wl::send_registry_global(
-    srv.out_buf,
-    registry_id,
-    GLOBAL_XDG_WM_BASE,
-    xdg::WM_BASE_INTERFACE,
-    xdg::WM_BASE_VERSION,
-  );
-
-  if enable_shm {
-    wl::send_registry_global(
-      srv.out_buf,
-      registry_id,
-      GLOBAL_SHM,
-      wl::SHM_INTERFACE,
-      wl::SHM_VERSION,
-    );
-  }
-
-  queue_events(srv, tx, client_slot);
 }
 
 // Returns the total number of live wire objects across all connected clients.

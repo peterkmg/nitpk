@@ -3,6 +3,7 @@ namespace runtime;
 
 import os;
 
+import src.geom.geom;
 import src.scene.latch;
 
 // A credit covers one update. The worker returns it after queueing presentation.
@@ -68,6 +69,7 @@ fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -
       if core::is_surface_visible(state, handle) { return handle; }
     }
   }
+
   return core::Handle {};
 }
 
@@ -110,7 +112,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
       update.bytes.append(pixels.bytes);
     }
 
-    if !core::copy_region(update.damage, state.surfaces[surface.slot].current.damage) {
+    if !geom::copy_region(update.damage, state.surfaces[surface.slot].current.damage) {
       // a missed delta must damage the entire footprint even on the same image
       update.full = true;
     }
@@ -131,7 +133,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
 
   // ownership of the cloned region passes with the message, before the wakeup
   guard qput(update) else {
-    core::clear_region(update.damage);
+    geom::clear_region(update.damage);
     return false;
   }
 

@@ -7,7 +7,8 @@ import goosetest;
 import native.linux;
 import src.core.dispatch;
 import src.core.state;
-import src.runtime.nested;
+import src.geom.geom;
+import src.runtime.handoff;
 import src.scene.latch;
 import src.wire.server;
 import tests.common.harness;
@@ -64,15 +65,15 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   t.assert_eq(1, linux::socket_read(pair[1], signal));
   var old, found = qpoll<scene::Update>();
   t.assert_true(found);
-  defer core::clear_region(old.damage);
+  defer geom::clear_region(old.damage);
   t.assert_eq(16, old.bytes.len);
-  t.assert_true(core::region_contains(old.damage, 0, 0));
+  t.assert_true(geom::region_contains(old.damage, 0, 0));
   t.assert_eq(3, old.snapshot.commit);
 
   t.assert_true(linux::socket_write(pair[1], [1 as u8]));
   t.assert_true(runtime::accept_credit(link));
   t.assert_false(core::has_repaint_batches(srv, state, link.repaint));
-  t.assert_eq(0, core::deliver_visible_batches(srv, tx, state, 10, link.repaint));
+  t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 10, link.repaint));
 
   t.assert_true(runtime::send_scene(srv, tx, state, link));
   let current, queued = qpoll<scene::Update>();
@@ -82,7 +83,7 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   t.assert_eq(old.snapshot.commit, current.snapshot.commit);
   t.assert_true(linux::socket_write(pair[1], [1 as u8]));
   t.assert_true(runtime::accept_credit(link));
-  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 20, link.repaint));
+  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 20, link.repaint));
 }
 
 fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {

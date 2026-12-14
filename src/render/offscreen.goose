@@ -2,6 +2,7 @@
 namespace render;
 
 import .texture;
+import src.geom.geom;
 import src.scene.latch;
 
 namespace vk = vulkan;
@@ -249,7 +250,7 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
     // changes accumulate even on busy images. A rejected submit can only widen a retry.
     let damage .= state.surfaces[surface.slot].current.damage;
     for &other in out.slots {
-      let extent = core::make_rect(0, 0, other.target.width as i32, other.target.height as i32);
+      let extent = geom::rect(0, 0, other.target.width as i32, other.target.height as i32);
       scene::damage_surface(other.target.history, extent, out.last, snapshot, damage);
     }
 

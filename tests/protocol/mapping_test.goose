@@ -228,7 +228,7 @@ fn test_remap_leaves_child_unparented(t: goosetest::Test&) {
   t.assert_false(core::is_set(state.toplevels[1].parent));
   t.assert_eq(0, s.released_buffers.len);
   t.assert_false(core::has_repaint_batches(srv, state));
-  t.assert_eq(0, core::deliver_visible_batches(srv, tx, state, 10));
+  t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 10));
 
   wl_req::req_surface_commit(s.req, parent.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
@@ -240,7 +240,7 @@ fn test_remap_leaves_child_unparented(t: goosetest::Test&) {
 
   t.assert_false(core::is_set(state.toplevels[1].parent));
   t.assert_eq(1, s.released_buffers.len);
-  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 20));
+  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 20));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb, s.done_callbacks[0]);

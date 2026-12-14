@@ -174,7 +174,7 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_false(wire::is_client_tag(wire::TAG_SIGNAL));
   t.assert_false(wire::is_client_tag(wire::TAG_LISTEN));
 
-  let tag = wire::make_client_tag(17, 5);
+  let tag = wire::client_tag(17, 5);
   t.assert_true(wire::is_client_tag(tag));
   t.assert_eq(17, wire::tag_slot(tag));
   t.assert_eq(5, wire::tag_gen(tag));

@@ -281,8 +281,8 @@ fn open_session<C>(
 
   s.compositor = alloc_id(s);
   s.wm_base = alloc_id(s);
-  wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, s.compositor);
-  wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, s.wm_base);
+  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, s.compositor);
+  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, s.wm_base);
   t.assert_true(flush(srv, rx, tx, state, s));
   t.assert_false(s.has_error);
   clear_events(s);

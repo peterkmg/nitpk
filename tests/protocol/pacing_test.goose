@@ -484,7 +484,7 @@ fn test_deliver_compacts_trailing_stale_entries(t: goosetest::Test&) {
   t.assert_true(core::detach_frame_batch(state, tail_bh));
   core::release_frame_batch(state, tail_bh);
 
-  t.assert_eq(1, core::deliver_visible_batches(srv, tx, state, 1032));
+  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 1032));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_eq(1, s.done_callbacks.len);
   t.assert_eq(cb_live, s.done_callbacks[0]);

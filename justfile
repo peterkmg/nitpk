@@ -7,7 +7,7 @@ fmt:
     find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
 lint:
-    goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/render/ src/runtime/ src/wire/ src/core/ native/
+    goosefmt lint src/compositor.goose src/cli/ src/geom/ src/io/ src/log/ src/render/ src/runtime/ src/scene/ src/wire/ src/core/ native/
 
 lint-tests:
     goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/ bench/motion/

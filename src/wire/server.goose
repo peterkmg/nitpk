@@ -1,4 +1,4 @@
-// Wayland Unix-socket server, epoll multiplexer, and client connection lifecycle.
+// Wayland Unix-socket server, epoll multiplexer, clock control, and client slot lifecycle.
 namespace wire;
 
 import dictionary;
@@ -6,13 +6,12 @@ import slice_pool;
 
 import .client;
 import .codec;
-import .drain;
 import .objects;
 import .socket_name;
+import .transport;
 import src.io.fd_queue;
 import src.io.span;
 import src.proto.wayland;
-import src.proto.xdg_shell;
 
 const TAG_SIGNAL: u64 = 1;
 const TAG_LISTEN: u64 = 2;
@@ -171,13 +170,13 @@ fn advance_clock(srv: Server&, delta_ns: i64) {
 //
 // **Parameters**
 //
-// - `g` — Previous generation counter stored in the recycled client slot.
+// - `gen` — Previous generation counter stored in the recycled client slot.
 //
 // **Returns**
 //
 // Next non-zero generation counter.
-fn next_client_gen(g: u32) -> u32 {
-  if g == 0xFFFFFFFF { 1 } else { g + 1 }
+fn next_client_gen(gen: u32) -> u32 {
+  if gen == 0xFFFFFFFF { 1 } else { gen + 1 }
 }
 
 // Accepts queued Wayland client connections without blocking.
@@ -224,7 +223,7 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
     }
 
     // if epoll_ctl rejects the accepted fd, close socket, recycle slot, and keep draining
-    guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, make_client_tag(slot, gen)) else {
+    guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, client_tag(slot, gen)) else {
       linux::close_fd(fd);
       deactivate_client(srv.clients[slot]);
       srv.free_clients.push(slot);
@@ -293,73 +292,6 @@ fn track_close_deadline(srv: Server&, client_slot: i32) {
     arm_close_deadline(srv.clients[client_slot], now_ns(srv));
   }
   srv.close_deadline_mask = srv.close_deadline_mask | slot_bit(client_slot);
-}
-
-// Moves staged outbound event bytes and FDs from `srv.out_buf`/`out_fds` into a client's transmit queue.
-// Drops staged data for already-closing clients, arms close deadline on queue overflow, and always
-// clears `srv.out_buf` and `srv.out_fds` before returning.
-//
-// **Parameters**
-//
-// - `srv` — Server holding the staged outbound buffers and client table.
-// - `tx` — Shared transmit byte pool.
-// - `client_slot` — Destination client slot index.
-fn queue_events(srv: Server&, tx: slice_pool<u8>&, client_slot: i32) {
-  // if nothing is staged to send, return without touching client queues
-  guard srv.out_buf.len > 0 || io::fd_count(srv.out_fds) > 0;
-
-  if !srv.clients[client_slot].closing && !srv.clients[client_slot].peer_hup {
-    // check descriptor capacity before appending bytes that depend on the descriptors
-    let fits = io::fd_count(srv.clients[client_slot].send_fds) + io::fd_count(srv.out_fds) <= io::FD_QUEUE_CAP;
-    if srv.out_buf.len == 0 || !fits || !queue_bytes(tx, srv.clients[client_slot], srv.out_buf) {
-      srv.clients[client_slot].closing = true;
-      track_close_deadline(srv, client_slot);
-    } else if io::fd_count(srv.out_fds) > 0 {
-      io::transfer_fds(srv.clients[client_slot].send_fds, srv.out_fds);
-    }
-
-    request_flush(srv, client_slot);
-  }
-
-  srv.out_buf.clear();
-  io::close_fd_queue(srv.out_fds);
-}
-
-// Emits a fatal `wl_display.error` event, marks the client closing, and starts a bounded flush drain.
-// No-ops if the client is already closing so the first fatal protocol error is preserved.
-//
-// **Parameters**
-//
-// - `srv` — Server holding the staging buffer, epoll FD, and client table.
-// - `tx` — Shared transmit byte pool.
-// - `client_slot` — Offending client slot index.
-// - `target_id` — Wayland object ID associated with the protocol error.
-// - `code` — Interface-specific protocol error code.
-// - `msg` — Human-readable UTF-8 error description.
-fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u32, code: u32, msg: const u8[:]) {
-  // if client is already closing, preserve the first fatal error and return
-  guard !srv.clients[client_slot].closing;
-
-  srv.out_buf.clear();
-  io::close_fd_queue(srv.out_fds);
-  wl::send_display_error(srv.out_buf, DISPLAY_ID, target_id, code, msg);
-
-  let queued = queue_error_bytes(tx, srv.clients[client_slot], srv.out_buf);
-  srv.out_buf.clear();
-  srv.clients[client_slot].closing = true;
-
-  if !queued {
-    // abort the stream if the error cannot follow the last complete frame
-    let client .= srv.clients[client_slot];
-    client.send.head = 0;
-    client.send.tail = 0;
-    io::close_fd_queue(client.send_fds);
-    client.close_deadline_ns = 1;
-  }
-
-  // the runtime owns writes, epoll interest changes and teardown after the final flush
-  track_close_deadline(srv, client_slot);
-  request_flush(srv, client_slot);
 }
 
 // Removes all remaining wire objects for a client in `O(client objects)`, closes its socket and

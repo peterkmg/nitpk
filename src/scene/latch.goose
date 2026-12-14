@@ -4,13 +4,14 @@ namespace scene;
 import .damage;
 import src.core.dispatch;
 import src.core.state;
+import src.geom.geom;
 
 // Immutable identity and placement. Each successful latch owns one private image reference.
 struct Snapshot {
   surface: core::Handle = core::Handle {},
   commit: u64 = 0,
   image: core::Handle = core::Handle {},
-  bounds: core::Rect = core::Rect {},
+  bounds: geom::Rect = geom::Rect {},
 }
 
 // Captures the latest visible revision and pins its pixels independently of the surface.
@@ -34,12 +35,13 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
   }
 
   guard core::retain_shm_image(state, current.image) else { return Snapshot {}; }
+
   let image .= state.shm_images[current.image.slot];
   return Snapshot {
     surface: surface,
     commit: current.commit_seq,
     image: current.image,
-    bounds: core::make_rect(current.offset_x, current.offset_y, image.width, image.height),
+    bounds: geom::rect(current.offset_x, current.offset_y, image.width, image.height),
   };
 }
 
@@ -53,9 +55,10 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
 // - `next` — Newly latched surface.
 // - `damage` — Surface-local delta belonging to the new commit.
 fn damage_surface(
-  history: History&, extent: core::Rect, prev: const Snapshot&, next: const Snapshot&, damage: const core::RegionValue&,
+  history: History&, extent: geom::Rect, prev: const Snapshot&, next: const Snapshot&, damage: const geom::Region&,
 ) {
   guard history.revision != 0;
+
   let old = prev.bounds;
   let bounds = next.bounds;
   let moved = old.x != bounds.x || old.y != bounds.y || old.width != bounds.width || old.height != bounds.height;
@@ -69,15 +72,15 @@ fn damage_surface(
 
   // skipped deltas are unavailable and an unmarked replacement may change every pixel
   if !adjacent || (damage.rect_count == 0 && !core::same_handle(prev.image, next.image)) {
-    accumulate(history, extent, bounds, core::apply_region_rect);
+    damage_rect(history, extent, bounds, geom::apply_region_rect);
     return;
   }
 
   for i in damage.rect_count {
-    var rect = region_rect(damage, i);
-    rect.x = core::clamp_i32((rect.x as i64) + bounds.x);
-    rect.y = core::clamp_i32((rect.y as i64) + bounds.y);
-    accumulate(history, extent, intersect(rect, bounds), core::apply_region_rect);
+    var area = geom::region_rect(damage, i);
+    area.x = geom::clamp_i32((area.x as i64) + bounds.x);
+    area.y = geom::clamp_i32((area.y as i64) + bounds.y);
+    damage_rect(history, extent, geom::intersect(area, bounds), geom::apply_region_rect);
   }
 }
 
@@ -92,7 +95,7 @@ struct Limits {
 struct Update {
   snapshot: Snapshot = Snapshot {},
   full: bool = false,
-  damage: core::RegionValue = core::RegionValue {},
+  damage: geom::Region = geom::Region {},
   format: core::ShmFormat = core::ShmFormat.Xrgb8888,
   bytes: u8[>..] = [],
 }

@@ -39,32 +39,6 @@ fn is_surface_visible(state: State&, surface: Handle) -> bool {
   return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
 }
 
-// Optional output restriction for mapped surfaces. Role-free probes remain independent.
-struct Repaint {
-  restricted: bool = false,
-  surface: Handle = Handle {},
-  commit: u64 = 0,
-}
-
-// Checks visibility and output capacity for this surface revision.
-//
-// **Parameters**
-//
-// - `state` — Surface and image pools.
-// - `surface` — Batch owner.
-// - `repaint` — Latest revision accepted by the selected output.
-//
-// **Returns**
-//
-// `true` for an eligible surface.
-// `false` for stale, hidden or pending content.
-fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
-  guard is_surface_visible(state, surface) else { return false; }
-  let current .= state.surfaces[surface.slot];
-  return !repaint.restricted || current.role == SurfaceRole.None
-    || (same_handle(surface, repaint.surface) && current.commit_seq == repaint.commit);
-}
-
 // Content change requested by the last attach since commit.
 enum AttachmentKind {
   Unchanged,
@@ -146,7 +120,7 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
 }
 
-// Registers a pending `wl_callback` for `wl_surface.frame` for the next commit.
+// Stages a pending `wl_callback` for `wl_surface.frame` until the next commit.
 // Posts `no_memory` if `MAX_PENDING_FRAME_CBS` callbacks are already pending on the surface.
 //
 // **Parameters**
@@ -156,7 +130,7 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // - `state` — Core state owning the surface pool.
 // - `call` — Request metadata targeting the `wl_surface`.
 // - `callback_id` — Newly allocated `wl_callback` object ID from the client.
-fn request_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
+fn stage_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
   // if surface handle is stale, do nothing
   guard is_live(state.surfaces, call.handle);
 
@@ -236,7 +210,7 @@ fn stage_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
 fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, region_id: u32) {
   guard is_live(state.surfaces, call.handle);
 
-  var snapshot = RegionValue {};
+  var snapshot = geom::Region {};
 
   if region_id != 0 {
     let handle, ok = resolve_object(srv, state, call.client_slot, region_id, ObjectKind.Region);
@@ -246,7 +220,7 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
       return;
     }
 
-    guard copy_region(snapshot, state.regions[handle.slot].value) else {
+    guard geom::copy_region(snapshot, state.regions[handle.slot].value) else {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot copy surface region");
       return;
     }
@@ -255,11 +229,11 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
   let surface .= state.surfaces[call.handle.slot];
 
   if call.opcode == wl::SURFACE_REQ_SET_INPUT_REGION {
-    move_region(surface.pending.input, snapshot);
+    geom::move_region(surface.pending.input, snapshot);
     surface.pending.default_input = region_id == 0;
     surface.input_changed = true;
   } else {
-    move_region(surface.pending.opaque, snapshot);
+    geom::move_region(surface.pending.opaque, snapshot);
     surface.opaque_changed = true;
   }
 }
@@ -356,9 +330,9 @@ fn dispatch_surface(
       guard is_live(state.surfaces, call.handle) else { return DispatchResult.Ok; }
 
       let damage .= state.surfaces[call.handle.slot].pending.damage;
-      let rect = make_rect(req.x, req.y, req.width, req.height);
+      let area = geom::rect(req.x, req.y, req.width, req.height);
 
-      if !apply_region_rect(damage, RegionOp.Add, rect) {
+      if !geom::apply_region_rect(damage, geom::RegionOp.Add, area) {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store surface damage");
       }
     },
@@ -368,7 +342,7 @@ fn dispatch_surface(
       // if frame payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      request_frame(srv, tx, state, call, req.callback);
+      stage_frame(srv, tx, state, call, req.callback);
     },
     wl::SURFACE_REQ_SET_OPAQUE_REGION => {
       let req, ok = wl::decode_surface_set_opaque_region(reader);

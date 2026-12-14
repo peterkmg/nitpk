@@ -11,9 +11,9 @@ import src.log.log;
 //
 // - `regions` — Pending or current region values to release.
 fn clear_surface_regions(regions: SurfaceRegions&) {
-  clear_region(regions.input);
-  clear_region(regions.opaque);
-  clear_region(regions.damage);
+  geom::clear_region(regions.input);
+  geom::clear_region(regions.opaque);
+  geom::clear_region(regions.damage);
 }
 
 // Releases pending and committed values before a surface slot can be reused.
@@ -61,18 +61,18 @@ fn release_surface(
 // - `surface` — Surface whose commit has passed validation.
 fn apply_surface_regions(surface: Surface&) {
   if surface.input_changed {
-    move_region(surface.current.input, surface.pending.input);
+    geom::move_region(surface.current.input, surface.pending.input);
     surface.current.default_input = surface.pending.default_input;
     surface.input_changed = false;
   }
 
   if surface.opaque_changed {
-    move_region(surface.current.opaque, surface.pending.opaque);
+    geom::move_region(surface.current.opaque, surface.pending.opaque);
     surface.opaque_changed = false;
   }
 
   // damage is a delta for this revision, even when it is empty
-  move_region(surface.current.damage, surface.pending.damage);
+  geom::move_region(surface.current.damage, surface.pending.damage);
 }
 
 // Drops the surface's image reference and discards any uncommitted attachment.
@@ -106,23 +106,23 @@ fn clear_surface_content(state: State&, handle: Handle) {
 // **Returns**
 //
 // Effective geometry, with zero extent if the requested rectangle misses the surface.
-fn effective_geometry(shell: XdgSurface&, image: Size, first: bool) -> Rect {
-  let rect = shell.pending_geometry;
-  if rect.width == 0 {
-    return make_rect(0, 0, image.width, image.height);
+fn effective_geometry(shell: XdgSurface&, image: geom::Size, first: bool) -> geom::Rect {
+  let area = shell.pending_geometry;
+  if area.width == 0 {
+    return geom::rect(0, 0, image.width, image.height);
   }
 
   if !first && !shell.geometry_changed {
     return shell.current_geometry;
   }
 
-  let left = max(0, rect.x);
-  let top = max(0, rect.y);
-  let right = min(image.width as i64, (rect.x as i64) + rect.width);
-  let bottom = min(image.height as i64, (rect.y as i64) + rect.height);
-  if right <= left || bottom <= top { return Rect {}; }
+  let left = max(0, area.x);
+  let top = max(0, area.y);
+  let right = min(image.width as i64, (area.x as i64) + area.width);
+  let bottom = min(image.height as i64, (area.y as i64) + area.height);
+  if right <= left || bottom <= top { return geom::Rect {}; }
 
-  return make_rect(left, top, (right - left) as i32, (bottom - top) as i32);
+  return geom::rect(left, top, (right - left) as i32, (bottom - top) as i32);
 }
 
 // Validates the final limits and geometry together before any callbacks or state are published.
@@ -145,9 +145,9 @@ fn validate_commit(
   state: State&,
   call: Call,
   kind: AttachmentKind,
-) -> Rect, bool {
+) -> geom::Rect, bool {
   let surface .= state.surfaces[call.handle.slot];
-  guard is_live(state.xdg_surfaces, surface.xdg_surface) else { return Rect {}, true; }
+  guard is_live(state.xdg_surfaces, surface.xdg_surface) else { return geom::Rect {}, true; }
 
   let shell .= state.xdg_surfaces[surface.xdg_surface.slot];
 
@@ -167,12 +167,12 @@ fn validate_commit(
         "minimum size exceeds maximum size",
       );
 
-      return Rect {}, false;
+      return geom::Rect {}, false;
     }
   }
 
   // reject invalid geometry before allocating or reading a potentially slow backing
-  var size = Size {};
+  var size = geom::Size {};
   if kind == AttachmentKind.Replace {
     let buffer .= state.shm_buffers[surface.attachment.buffer.slot];
 
@@ -198,7 +198,7 @@ fn validate_commit(
       "window geometry outside surface",
     );
 
-    return Rect {}, false;
+    return geom::Rect {}, false;
   }
 
   return geometry, true;
@@ -215,7 +215,7 @@ fn validate_commit(
 // - `geometry` — Validated effective window geometry.
 // - `unmap` — Whether this commit detached mapped content.
 fn commit_role(
-  srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, geometry: Rect, unmap: bool,
+  srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, geometry: geom::Rect, unmap: bool,
 ) {
   let xdg_handle = state.surfaces[call.handle.slot].xdg_surface;
   guard is_live(state.xdg_surfaces, xdg_handle);

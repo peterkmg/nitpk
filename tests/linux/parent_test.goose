@@ -4,7 +4,7 @@ namespace parent_test;
 import goosetest;
 import native.linux;
 import native.wayland.wayland_client;
-import src.core.geometry;
+import src.geom.geom;
 import src.render.nested.output;
 import src.scene.latch;
 import src.wire.server;
@@ -98,8 +98,8 @@ fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
     var update = scene::Update {};
     let x = (turn * 4) as i32;
     // two disjoint boxes force a heap-backed Pixman region to verify cleanup on shutdown
-    t.assert_true(core::apply_region_rect(update.damage, core::RegionOp.Add, core::make_rect(x, 0, 1, 1)));
-    t.assert_true(core::apply_region_rect(update.damage, core::RegionOp.Add, core::make_rect(x + 2, 0, 1, 1)));
+    t.assert_true(geom::apply_region_rect(update.damage, geom::RegionOp.Add, geom::rect(x, 0, 1, 1)));
+    t.assert_true(geom::apply_region_rect(update.damage, geom::RegionOp.Add, geom::rect(x + 2, 0, 1, 1)));
     t.assert_eq(2, update.damage.rect_count);
     t.assert_true(qput(update));
   }
@@ -111,7 +111,7 @@ fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
   t.assert_true(nested::stop(output));
 
   var leftover, has_update = qpoll<scene::Update>();
-  if has_update { core::clear_region(leftover.damage); }
+  if has_update { geom::clear_region(leftover.damage); }
   t.assert_false(has_update);
 
   let _, has_limits = qpoll<scene::Limits>();

@@ -128,7 +128,7 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
 
   let positioner .= state.positioners[positioner_handle.slot];
   let popup_x, popup_y = popup_position(positioner);
-  let popup_rect = make_rect(popup_x, popup_y, positioner.width, positioner.height);
+  let popup_rect = geom::rect(popup_x, popup_y, positioner.width, positioner.height);
 
   let handle = next_handle(state.popups, state.free_popups);
 

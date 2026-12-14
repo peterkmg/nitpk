@@ -13,83 +13,83 @@ struct FdQueue {
 //
 // **Parameters**
 //
-// - `q` — File descriptor queue to inspect.
+// - `queue` — File descriptor queue to inspect.
 //
 // **Returns**
 //
-// Number of descriptors still queued in `q`.
-fn fd_count(q: FdQueue&) -> i64 { q.fds.len - q.head }
+// Number of descriptors still queued in `queue`.
+fn fd_count(queue: FdQueue&) -> i64 { queue.fds.len - queue.head }
 
 // Shifts live descriptors down to index 0 when consumed front slots exist.
 //
 // **Parameters**
 //
-// - `q` — File descriptor queue to compact in place.
-fn compact_fd_queue(q: FdQueue&) {
+// - `queue` — File descriptor queue to compact in place.
+fn compact_fd_queue(queue: FdQueue&) {
   // if head is already at 0, nothing to shift
-  guard q.head > 0;
+  guard queue.head > 0;
 
-  let remain = q.fds.len - q.head;
+  let remain = queue.fds.len - queue.head;
   for i in remain {
-    q.fds[i] = q.fds[q.head + i];
+    queue.fds[i] = queue.fds[queue.head + i];
   }
 
-  q.fds.resize(remain, -1);
-  q.head = 0;
+  queue.fds.resize(remain, -1);
+  queue.head = 0;
 }
 
-// Appends an open file descriptor to `q`, compacting consumed front slots lazily when full.
-// Closes `fd` immediately if `q` is already at `FD_QUEUE_CAP` to prevent descriptor leaks.
+// Appends an open file descriptor to `queue`, compacting consumed front slots lazily when full.
+// Closes `fd` immediately if `queue` is already at `FD_QUEUE_CAP` to prevent descriptor leaks.
 //
 // **Parameters**
 //
-// - `q` — Destination file descriptor queue.
-// - `fd` — Open file descriptor whose ownership transfers into `q` (or is closed on overflow).
+// - `queue` — Destination file descriptor queue.
+// - `fd` — Open file descriptor whose ownership transfers into `queue` (or is closed on overflow).
 //
 // **Returns**
 //
 // `true` if `fd` was queued.
 // `false` if the queue was full and `fd` was closed.
-fn push_fd(q: FdQueue&, fd: i32) -> bool {
+fn push_fd(queue: FdQueue&, fd: i32) -> bool {
   const assert FD_QUEUE_CAP <= linux::MAX_CMSG_FDS, "FdQueue capacity cannot exceed CMSG batch limit";
 
   // reject negative sentinel descriptors before touching the queue
   guard fd >= 0 else { return false; }
 
   // compact consumed front slots lazily only when the backing array hits capacity
-  if q.head > 0 && q.fds.len == FD_QUEUE_CAP {
-    compact_fd_queue(q);
+  if queue.head > 0 && queue.fds.len == FD_QUEUE_CAP {
+    compact_fd_queue(queue);
   }
 
   // if queue is full even after compaction, close fd and return false
-  guard q.fds.len < FD_QUEUE_CAP else {
+  guard queue.fds.len < FD_QUEUE_CAP else {
     linux::close_fd(fd);
     return false;
   }
 
-  q.fds.push(fd);
+  queue.fds.push(fd);
   return true;
 }
 
-// Removes and returns the oldest queued file descriptor from `q` in FIFO order.
-// Resets `q`'s backing slice and head cursor to 0 once the final descriptor is popped.
+// Removes and returns the oldest queued file descriptor from `queue` in FIFO order.
+// Resets `queue`'s backing slice and head cursor to 0 once the final descriptor is popped.
 //
 // **Parameters**
 //
-// - `q` — File descriptor queue to pop from.
+// - `queue` — File descriptor queue to pop from.
 //
 // **Returns**
 //
-// Popped descriptor and `true` on success, or `(-1, false)` when `q` is empty.
-fn pop_fd(q: FdQueue&) -> i32, bool {
+// Popped descriptor and `true` on success, or `(-1, false)` when `queue` is empty.
+fn pop_fd(queue: FdQueue&) -> i32, bool {
   // if queue is empty, return -1 and false
-  guard q.head < q.fds.len else { return -1, false; }
+  guard queue.head < queue.fds.len else { return -1, false; }
 
-  let fd = q.fds[q.head];
-  q.head += 1;
-  if q.head == q.fds.len {
-    q.fds.clear();
-    q.head = 0;
+  let fd = queue.fds[queue.head];
+  queue.head += 1;
+  if queue.head == queue.fds.len {
+    queue.fds.clear();
+    queue.head = 0;
   }
 
   return fd, true;
@@ -135,16 +135,16 @@ fn transfer_fds(dst: FdQueue&, src: FdQueue&) -> bool {
   return true;
 }
 
-// Closes every remaining open file descriptor in `q` and resets the queue to empty.
+// Closes every remaining open file descriptor in `queue` and resets the queue to empty.
 //
 // **Parameters**
 //
-// - `q` — File descriptor queue to drain and close.
-fn close_fd_queue(q: FdQueue&) {
-  close_fds(q.fds[q.head..]);
+// - `queue` — File descriptor queue to drain and close.
+fn close_fd_queue(queue: FdQueue&) {
+  close_fds(queue.fds[queue.head..]);
 
-  q.fds.clear();
-  q.head = 0;
+  queue.fds.clear();
+  queue.head = 0;
 }
 
 // Closes every file descriptor in a slice.

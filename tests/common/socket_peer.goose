@@ -4,6 +4,8 @@ namespace socket_peer;
 import binary;
 
 import native.linux;
+import src.core.dispatch;
+import src.core.state;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.wire.client;
@@ -84,7 +86,7 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
     });
   }
 
-  let tag = wire::make_client_tag(slot, gen);
+  let tag = wire::client_tag(slot, gen);
   guard linux::epoll_ctl(srv.epfd, linux::EPOLL_CTL_ADD, server_fd, linux::EPOLLIN, tag) else {
     linux::close_fd(server_fd);
     linux::close_fd(peer_fd);
@@ -231,7 +233,7 @@ fn send_bind_surface(p: Peer&) -> u32, u32, bool {
 
   var req: u8[>..] = [];
   wl_req::req_display_get_registry(req, wire::DISPLAY_ID, reg);
-  wl_req::req_registry_bind(req, reg, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, comp);
+  wl_req::req_registry_bind(req, reg, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, comp);
   wl_req::req_compositor_create_surface(req, comp, surf);
   wl_req::req_display_sync(req, wire::DISPLAY_ID, sync_cb);
 

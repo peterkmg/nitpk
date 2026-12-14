@@ -215,7 +215,7 @@ fn stage_window_geometry(
   }
 
   xdg_surface.geometry_changed = true;
-  xdg_surface.pending_geometry = make_rect(req.x, req.y, req.width, req.height);
+  xdg_surface.pending_geometry = geom::rect(req.x, req.y, req.width, req.height);
 }
 
 // Decodes and executes `xdg_surface` requests (`destroy`, `get_toplevel`, `get_popup`, geometry, `ack_configure`).

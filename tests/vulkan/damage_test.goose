@@ -2,8 +2,8 @@
 namespace oracle_test;
 
 import goosetest;
-import src.core.geometry;
 import src.core.pixels;
+import src.geom.geom;
 import src.render.texture;
 import src.scene.damage;
 import tests.vulkan.target_test;
@@ -49,8 +49,8 @@ fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: ta
   t.assert_true(render::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload));
   t.assert_true(render::prepare_texture(device, layers.pipeline, front, layers.front, layers.front_upload));
 
-  let base = core::make_rect(0, 0, 7, 5);
-  let overlay = core::make_rect(1, 1, 2, 2);
+  let base = geom::rect(0, 0, 7, 5);
+  let overlay = geom::rect(1, 1, 2, 2);
   layers.quads.push(render::Quad {
     descriptor: layers.back.descriptor,
     bounds: base,
@@ -99,7 +99,7 @@ fn compare_frame(
   print("revision=", revision, " image=", index, " since=", target.history.revision, " clear=", partial.cleared,
     "/", full.cleared, " draw=", partial.drawn, "/", full.drawn, " different_bytes=", differences);
   for i in target.history.dirty.rect_count {
-    let box = scene::region_rect(target.history.dirty, i);
+    let box = geom::region_rect(target.history.dirty, i);
     print("  repair ", box.x, ",", box.y, " ", box.width, "x", box.height);
   }
 
@@ -190,11 +190,11 @@ fn test_rotating_damage_matches_full_redraw(t: goosetest::Test&) {
 fn exercise_rotation(t: goosetest::Test&, device: const render::Device&, oracle: Oracle&) {
   let layers .= oracle.layers;
   let targets .= oracle.targets;
-  let extent = core::make_rect(0, 0, 8, 6);
+  let extent = geom::rect(0, 0, 8, 6);
   // revision four changes a visible pixel without submitting any image
   add_marker(layers, targets, extent, 0, 0, 1);
   let prev = layers.quads[1].bounds;
-  let next = core::make_rect(6, 3, 2, 2);
+  let next = geom::rect(6, 3, 2, 2);
   layers.quads[1].bounds = next;
   layers.quads[1].clip = next;
   for &target in targets {
@@ -214,7 +214,7 @@ fn exercise_rotation(t: goosetest::Test&, device: const render::Device&, oracle:
 
   // simulate failure of a region allocation while another box is pending
   add_marker(layers, targets[1..], extent, 2, 0, 1);
-  scene::accumulate(targets[0].history, extent, core::make_rect(2, 0, 1, 1)) {
+  scene::damage_rect(targets[0].history, extent, geom::rect(2, 0, 1, 1)) {
     value,
     op,
     rect => false
@@ -226,7 +226,7 @@ fn exercise_rotation(t: goosetest::Test&, device: const render::Device&, oracle:
   // omit only the old bound on image one. The independent pass must catch the trail.
   layers.quads[1].bounds = prev;
   layers.quads[1].clip = prev;
-  scene::accumulate(targets[1].history, extent, prev, core::apply_region_rect);
+  scene::damage_rect(targets[1].history, extent, prev, geom::apply_region_rect);
   compare_frame(t, device, oracle, 12, 1, true);
   compare_frame(t, device, oracle, 12, 1);
 }
@@ -242,14 +242,14 @@ fn exercise_rotation(t: goosetest::Test&, device: const render::Device&, oracle:
 // - `y` — Pixel row.
 // - `width` — Reported damage width before clipping.
 fn add_marker(
-  layers: target_test::Layers&, targets: render::Target[:], extent: core::Rect, x: i32, y: i32, width: i32,
+  layers: target_test::Layers&, targets: render::Target[:], extent: geom::Rect, x: i32, y: i32, width: i32,
 ) {
   layers.quads.push(render::Quad {
     descriptor: layers.front.descriptor,
-    bounds: core::make_rect(x, y, 2, 2),
-    clip: core::make_rect(x, y, 1, 1),
+    bounds: geom::rect(x, y, 2, 2),
+    clip: geom::rect(x, y, 1, 1),
   });
   for &target in targets {
-    scene::accumulate(target.history, extent, core::make_rect(x, y, width, 1), core::apply_region_rect);
+    scene::damage_rect(target.history, extent, geom::rect(x, y, width, 1), geom::apply_region_rect);
   }
 }

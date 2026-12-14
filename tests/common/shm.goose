@@ -183,7 +183,7 @@ fn send_bind_shm(t: goosetest::Test&, p: socket_peer::Peer&, version: u32) -> u3
 
   var req: u8[>..] = [];
   t.assert_true(wl_req::req_display_get_registry(req, wire::DISPLAY_ID, reg));
-  t.assert_true(wl_req::req_registry_bind(req, reg, wire::GLOBAL_SHM, wl::SHM_INTERFACE, version, shm));
+  t.assert_true(wl_req::req_registry_bind(req, reg, core::GLOBAL_SHM, wl::SHM_INTERFACE, version, shm));
   t.assert_true(wl_req::req_display_sync(req, wire::DISPLAY_ID, sync_cb));
   t.assert_true(linux::socket_write(p.peer_fd, req));
 
@@ -273,8 +273,8 @@ fn send_initial_commit(t: goosetest::Test&, peer: socket_peer::Peer&, fd: i32, f
   var req: u8[>..] = [];
   wl_req::req_shm_pool_create_buffer(req, pool, buffer, 0, 4, 4, 16, format);
   wl_req::req_shm_pool_destroy(req, pool);
-  wl_req::req_registry_bind(req, registry, wire::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, compositor);
-  wl_req::req_registry_bind(req, registry, wire::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, wm);
+  wl_req::req_registry_bind(req, registry, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, compositor);
+  wl_req::req_registry_bind(req, registry, core::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, wm);
   wl_req::req_compositor_create_surface(req, compositor, surface);
   xdg_req::req_wm_base_get_xdg_surface(req, wm, peer.xdg_id, surface);
   xdg_req::req_surface_get_toplevel(req, peer.xdg_id, top);
@@ -319,7 +319,7 @@ fn stage_pool(t: goosetest::Test&, srv: wire::Server&, s: harness::Session&, fd:
   let shm = harness::alloc_id(s);
   let pool = harness::alloc_id(s);
   harness::track(s, shm, harness::TrackKind.Shm);
-  t.assert_true(wl_req::req_registry_bind(s.req, s.registry, wire::GLOBAL_SHM, wl::SHM_INTERFACE, 1, shm));
+  t.assert_true(wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_SHM, wl::SHM_INTERFACE, 1, shm));
   let owned = linux::dup_fd_cloexec(fd, 0);
   t.assert_true(wl_req::req_shm_create_pool(s.req, srv.clients[s.slot].recv_fds, shm, pool, owned, 64));
   return pool;

@@ -4,7 +4,7 @@ namespace core;
 // Role state as sent on the wire. Serial zero means there is no configure.
 struct XdgConfigure {
   serial: u32 = 0,
-  rect: Rect = Rect {},
+  rect: geom::Rect = geom::Rect {},
   maximized: bool = false,
   fullscreen: bool = false,
 }
@@ -22,8 +22,8 @@ fn reset_role_state(xdg_surface: XdgSurface&) {
   xdg_surface.acked_configure = XdgConfigure {};
   xdg_surface.current_configure = XdgConfigure {};
   xdg_surface.geometry_changed = false;
-  xdg_surface.pending_geometry = Rect {};
-  xdg_surface.current_geometry = Rect {};
+  xdg_surface.pending_geometry = geom::Rect {};
+  xdg_surface.current_geometry = geom::Rect {};
 }
 
 // Queues the role state with its serial in emission order, deferring when full.

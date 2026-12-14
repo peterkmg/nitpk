@@ -2,6 +2,7 @@
 namespace nested;
 
 import .window;
+import src.geom.geom;
 import src.render.swapchain;
 import src.scene.latch;
 
@@ -41,7 +42,7 @@ fn receive_scene(control: i32, device: const render::Device&, out: render::Prese
 
   var update, found = qpoll<scene::Update>();
   guard found else { return false; }
-  defer core::clear_region(update.damage);
+  defer geom::clear_region(update.damage);
 
   return render::update_scene(device, out.scene, out.targets, update);
 }
@@ -245,7 +246,7 @@ fn stop(output: Output&) -> bool {
     var pending, found = qpoll<scene::Update>();
     if !found { break; }
 
-    core::clear_region(pending.damage);
+    geom::clear_region(pending.damage);
   }
 
   loop {

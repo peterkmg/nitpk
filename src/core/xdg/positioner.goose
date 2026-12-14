@@ -129,7 +129,7 @@ fn popup_position(positioner: XdgPositioner&) -> i32, i32 {
   let popup_x = anchor_x + gravity_x + positioner.offset_x;
   let popup_y = anchor_y + gravity_y + positioner.offset_y;
 
-  return clamp_i32(popup_x), clamp_i32(popup_y);
+  return geom::clamp_i32(popup_x), geom::clamp_i32(popup_y);
 }
 
 // Updates validated geometry properties (`size` and `anchor_rect`) on an `xdg_positioner`.
@@ -189,7 +189,7 @@ fn dispatch_positioner_geometry(
       }
 
       let positioner .= state.positioners[call.handle.slot];
-      positioner.anchor_rect = make_rect(req.x, req.y, req.width, req.height);
+      positioner.anchor_rect = geom::rect(req.x, req.y, req.width, req.height);
       positioner.has_anchor_rect = true;
     },
     xdg::POSITIONER_REQ_SET_OFFSET => {

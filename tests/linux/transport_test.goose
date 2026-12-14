@@ -73,7 +73,7 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   let epfd = linux::epoll_create();
   t.assert_true(epfd >= 0);
   defer linux::close_fd(epfd);
-  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, socks[0], linux::EPOLLIN, wire::make_client_tag(0, 1)));
+  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, socks[0], linux::EPOLLIN, wire::client_tag(0, 1)));
 
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
@@ -283,7 +283,7 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
   let epfd = linux::epoll_create();
   t.assert_true(epfd >= 0);
   defer linux::close_fd(epfd);
-  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, server_fd, linux::EPOLLIN, wire::make_client_tag(0, 1)));
+  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, server_fd, linux::EPOLLIN, wire::client_tag(0, 1)));
 
   var rx_pool = slice_pool<u8> {};
   var tx_pool = slice_pool<u8> {};

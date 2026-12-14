@@ -144,28 +144,3 @@ fn close_target(device: const Device&, target: Target&) {
   vk::free_memory(device.handle, target.memory);
   target = Target {};
 }
-
-// Scales the asymmetric 7 by 5 readback pattern to a full attachment.
-//
-// **Parameters**
-//
-// - `cmd` — Recording graphics command buffer.
-// - `target` — Acquired or offscreen color attachment.
-fn draw_pattern(cmd: vk::CommandBuffer, target: const Target&) {
-  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
-  let red: f32[4] = [1.0, 0.0, 0.0, 0.0];
-  let green: f32[4] = [0.0, 1.0, 0.0, 1.0];
-  let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
-  let w = target.width / 7;
-  let h = target.height / 5;
-
-  begin_redraw(cmd, target, black);
-
-  if w != 0 && h != 0 {
-    vk::clear_color_rect(cmd, 0, 0, 3 * w, 2 * h, red);
-    vk::clear_color_rect(cmd, (4 * w) as i32, h as i32, 2 * w, 2 * h, green);
-    vk::clear_color_rect(cmd, w as i32, (3 * h) as i32, 4 * w, h, blue);
-  }
-
-  vk::end_rendering(cmd);
-}

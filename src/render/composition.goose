@@ -4,6 +4,7 @@ namespace render;
 import os;
 
 import .texture;
+import src.geom.geom;
 import src.scene.latch;
 
 namespace vk = vulkan;
@@ -87,7 +88,7 @@ fn update_scene(
       continue;
     }
 
-    let extent = core::make_rect(0, 0, target.width as i32, target.height as i32);
+    let extent = geom::rect(0, 0, target.width as i32, target.height as i32);
     scene::damage_surface(target.history, extent, content.current, next, update.damage);
   }
 

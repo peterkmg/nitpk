@@ -53,8 +53,8 @@ fn assert_shm_hidden(t: goosetest::Test&, allow_fds: bool, storage: bool) {
   let _ = socket_peer::drain(peer);
 
   t.assert_eq(2, peer.global_names.len);
-  t.assert_eq(wire::GLOBAL_COMPOSITOR, peer.global_names[0]);
-  t.assert_eq(wire::GLOBAL_XDG_WM_BASE, peer.global_names[1]);
+  t.assert_eq(core::GLOBAL_COMPOSITOR, peer.global_names[0]);
+  t.assert_eq(core::GLOBAL_XDG_WM_BASE, peer.global_names[1]);
   t.assert_true(peer.has_error);
   t.assert_eq(peer.registry_id, peer.error_id);
   t.assert_eq(wl::DISPLAY_ERROR_INVALID_OBJECT, peer.error_code);
@@ -81,7 +81,7 @@ fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
 
   t.assert_false(peer.has_error);
   t.assert_eq(3, peer.global_names.len);
-  t.assert_eq(wire::GLOBAL_SHM, peer.global_names[2]);
+  t.assert_eq(core::GLOBAL_SHM, peer.global_names[2]);
   t.assert_eq(2, peer.shm_formats.len);
   t.assert_eq(wl::SHM_FORMAT_ARGB8888, peer.shm_formats[0]);
   t.assert_eq(wl::SHM_FORMAT_XRGB8888, peer.shm_formats[1]);

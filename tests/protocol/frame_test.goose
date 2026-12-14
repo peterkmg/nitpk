@@ -90,7 +90,7 @@ fn end_lifetime(
         && state.live_frame_batches == 1;
     },
     Callback => {
-      if core::deliver_visible_batches(srv, tx, state, 100) != 1 { return false; }
+      if core::deliver_repaint_batches(srv, tx, state, 100) != 1 { return false; }
       if !harness::drain_outbound(srv, tx, s) { return false; }
       return s.done_callbacks.len == 1
         && s.done_callbacks[0] == meta.cb_id
@@ -328,7 +328,7 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
 
   // a repaint on another surface cannot let the second callback overtake the first
   t.assert_eq(10, runtime::poll_timeout_ms(srv, state, rt));
-  t.assert_eq(0, core::deliver_visible_batches(srv, tx, state, 5));
+  t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 5));
   t.assert_true(core::set_surface_visible(state, h, false));
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(runtime::tick(srv, rx, tx, state, rt));

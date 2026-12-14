@@ -2,7 +2,7 @@
 namespace render;
 
 import .target;
-import src.core.geometry;
+import src.geom.geom;
 import src.scene.damage;
 
 namespace vk = vulkan;
@@ -101,8 +101,8 @@ fn close_pipeline(device: const Device&, pipeline: QuadPipeline&) {
 // A borrowed sampled layer with its original texture mapping and output-space clip.
 struct Quad {
   descriptor: vk::DescriptorSet,
-  bounds: core::Rect,
-  clip: core::Rect,
+  bounds: geom::Rect,
+  clip: geom::Rect,
 }
 
 // Logical pixel coverage of the recorded commands, counting overlapping draws separately.
@@ -122,7 +122,7 @@ struct Coverage {
 // - `quads` — Ordered scene layers.
 // - `coverage` — Accumulated draw coverage.
 fn draw_layers(
-  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&, repair: core::Rect,
+  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&, repair: geom::Rect,
   quads: const Quad[:], coverage: Coverage&,
 ) {
   let sx: f32 = 2.0 / target.width;
@@ -130,7 +130,7 @@ fn draw_layers(
 
   for quad in quads {
     let bounds = quad.bounds;
-    let clip = scene::intersect(repair, scene::intersect(bounds, quad.clip));
+    let clip = geom::intersect(repair, geom::intersect(bounds, quad.clip));
     if clip.width == 0 { continue; }
 
     let rect: f32[4] = [bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy];
@@ -171,14 +171,14 @@ fn composite(
 
   let count = if preserve { dirty.rect_count } else { 1 };
   for i in count {
-    var rect = core::make_rect(0, 0, target.width as i32, target.height as i32);
+    var area = geom::rect(0, 0, target.width as i32, target.height as i32);
     if preserve {
-      rect = scene::region_rect(dirty, i);
-      vk::clear_color_rect(cmd, rect.x, rect.y, rect.width as u32, rect.height as u32, color);
+      area = geom::region_rect(dirty, i);
+      vk::clear_color_rect(cmd, area.x, area.y, area.width as u32, area.height as u32, color);
     }
 
-    coverage.cleared += (rect.width as i64) * rect.height;
-    draw_layers(cmd, pipeline, target, rect, quads, coverage);
+    coverage.cleared += (area.width as i64) * area.height;
+    draw_layers(cmd, pipeline, target, area, quads, coverage);
   }
 
   vk::end_rendering(cmd);

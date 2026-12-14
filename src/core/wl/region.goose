@@ -51,7 +51,7 @@ fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 fn release_region(state: State&, handle: Handle) -> bool {
   guard is_live(state.regions, handle) else { return false; }
 
-  clear_region(state.regions[handle.slot].value);
+  geom::clear_region(state.regions[handle.slot].value);
   release_slot(state.regions, state.free_regions, state.live_regions, handle);
 
   return true;
@@ -79,7 +79,7 @@ fn dispatch_region(
   call: Call,
   reader: binary::Reader&,
 ) -> DispatchResult {
-  var rect = Rect {};
+  var area = geom::Rect {};
   let op = match call.opcode {
     wl::REGION_REQ_DESTROY => {
       guard wl::decode_region_destroy(reader) else { return DispatchResult.BadArgs; }
@@ -94,15 +94,15 @@ fn dispatch_region(
       let req, ok = wl::decode_region_add(reader);
       guard ok else { return DispatchResult.BadArgs; }
 
-      rect = make_rect(req.x, req.y, req.width, req.height);
-      RegionOp.Add
+      area = geom::rect(req.x, req.y, req.width, req.height);
+      geom::RegionOp.Add
     },
     wl::REGION_REQ_SUBTRACT => {
       let req, ok = wl::decode_region_subtract(reader);
       guard ok else { return DispatchResult.BadArgs; }
 
-      rect = make_rect(req.x, req.y, req.width, req.height);
-      RegionOp.Subtract
+      area = geom::rect(req.x, req.y, req.width, req.height);
+      geom::RegionOp.Subtract
     },
     _ => { return DispatchResult.BadOpcode; },
   };
@@ -110,7 +110,7 @@ fn dispatch_region(
   guard is_live(state.regions, call.handle) else { return DispatchResult.Ok; }
 
   let value .= state.regions[call.handle.slot].value;
-  if !apply_region_rect(value, op, rect) {
+  if !geom::apply_region_rect(value, op, area) {
     post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store region");
   }
 
