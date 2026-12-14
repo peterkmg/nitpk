@@ -3,6 +3,7 @@ namespace target_test;
 
 import goosetest;
 import native.vulkan.vulkan;
+import src.core.geometry;
 import src.log.log;
 import src.render.texture;
 
@@ -88,13 +89,17 @@ fn test_full_redraw_replaces_previous_pixels(t: goosetest::Test&) {
 // - `scene` — Input to the pass recorder.
 // - `pixels` — Tightly packed RGBA readback.
 // - `Scene` — Type of the pass input.
+//
+// **Returns**
+//
+// Pixel coverage reported by the recorded scene, or zero for control frames.
 fn draw_and_read<Scene>(
   t: goosetest::Test&,
   device: const render::Device&,
   target: const render::Target&,
   scene: const Scene&,
   pixels: u8[:],
-) {
+) -> render::Coverage {
   let handle = device.handle;
   t.assert_eq(target.width * target.height * 4, pixels.len as u32);
 
@@ -125,11 +130,13 @@ fn draw_and_read<Scene>(
   t.assert_eq(vk::SUCCESS, vk::allocate_command_buffer(handle, pool, cmd));
   t.assert_eq(vk::SUCCESS, vk::begin_commands(cmd));
 
-  record_frame(cmd, target, scene);
+  let coverage = record_frame(cmd, target, scene);
 
   let src = vk::LAYOUT_TRANSFER_SRC;
   vk::image_barrier(cmd, target.image, vk::LAYOUT_COLOR_ATTACHMENT, src, vk::COLOR_WRITE, vk::COPY_READ);
   vk::copy_image_to_buffer(cmd, target.image, src, buffer, target.width, target.height);
+  // leave the image in the same layout as a normal completed color pass
+  vk::image_barrier(cmd, target.image, src, vk::LAYOUT_COLOR_ATTACHMENT, vk::COPY_READ, vk::COLOR_BLEND);
   vk::buffer_barrier(cmd, buffer, vk::COPY_WRITE, vk::HOST_READ);
 
   t.assert_eq(vk::SUCCESS, vk::end_commands(cmd));
@@ -152,6 +159,7 @@ fn draw_and_read<Scene>(
   }
 
   vk::copy_mapped_bytes(mapped, pixels[0], pixels.len as u64);
+  return coverage;
 }
 
 // Existing preserves an already submitted color pass for test-only readback.
@@ -168,7 +176,11 @@ enum Control {
 // - `cmd` — Recording command buffer.
 // - `target` — Active test attachment.
 // - `control` — Selects a pattern, a white clear or an existing pass.
-fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: Control) {
+//
+// **Returns**
+//
+// Zero textured scene coverage.
+fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: Control) -> render::Coverage {
   if control == Control.Pattern {
     render::draw_pattern(cmd, target);
   } else if control == Control.White {
@@ -176,10 +188,13 @@ fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: 
     render::begin_redraw(cmd, target, white);
     vk::end_rendering(cmd);
   }
+
+  return render::Coverage {};
 }
 
 // The two staging buffers retire before the second pass.
 struct Layers {
+  quads: render::Quad[..6] = [],
   pipeline: render::QuadPipeline = render::QuadPipeline {},
   back: render::Texture = render::Texture {},
   front: render::Texture = render::Texture {},
@@ -187,24 +202,25 @@ struct Layers {
   front_upload: render::Upload = render::Upload {},
 }
 
-// Records two overlapping quads with the left column outside the target.
+// Uploads both textures on first use and records the ordered scene.
 //
 // **Parameters**
 //
 // - `cmd` — Recording command buffer.
-// - `target` — Five by four RGBA attachment.
+// - `target` — Destination RGBA attachment.
 // - `layers` — Prepared or previously uploaded textures.
-fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, layers: const Layers&) {
+//
+// **Returns**
+//
+// Clear and draw coverage of the recorded scene.
+fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, layers: const Layers&) -> render::Coverage {
   if layers.back_upload.buffer != 0 {
     render::record_upload(cmd, layers.back, layers.back_upload);
     render::record_upload(cmd, layers.front, layers.front_upload);
   }
 
   let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
-  render::begin_composite(cmd, layers.pipeline, target, blue);
-  render::draw_texture(cmd, layers.pipeline, target, layers.back, -1, 1);
-  render::draw_texture(cmd, layers.pipeline, target, layers.front, 2, 1);
-  vk::end_rendering(cmd);
+  return render::composite(cmd, layers.pipeline, target, blue, layers.quads);
 }
 
 // Verifies cleanup after creating the destination but failing to stage its pixels.
@@ -315,6 +331,19 @@ fn test_sampled_shm_layers_and_upload_rollback(t: goosetest::Test&) {
 // - `target` — Reusable five by four attachment.
 // - `layers` — Both prepared textures and their initial uploads.
 fn check_composite(t: goosetest::Test&, device: const render::Device&, target: const render::Target&, layers: Layers&) {
+  let base = core::make_rect(-1, 1, 4, 2);
+  let overlay = core::make_rect(2, 1, 3, 3);
+  layers.quads.push(render::Quad {
+    descriptor: layers.back.descriptor,
+    bounds: base,
+    clip: base
+  });
+  layers.quads.push(render::Quad {
+    descriptor: layers.front.descriptor,
+    bounds: overlay,
+    clip: overlay
+  });
+
   // independent RGBA rows, including translucent red over blue and green over cyan
   let expected: u8[80] = [
     0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,

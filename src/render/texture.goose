@@ -176,33 +176,6 @@ fn record_upload(cmd: vk::CommandBuffer, texture: const Texture&, upload: const 
   vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
 }
 
-// Draws a one-to-one quad clipped by the target without rescaling its texture.
-//
-// **Parameters**
-//
-// - `cmd` — Command buffer inside begin_composite.
-// - `pipeline` — Bound quad pipeline.
-// - `target` — Active color attachment.
-// - `texture` — Uploaded image.
-// - `x` — Left edge in output pixels.
-// - `y` — Top edge in output pixels.
-fn draw_texture(
-  cmd: vk::CommandBuffer,
-  pipeline: const QuadPipeline&,
-  target: const Target&,
-  texture: const Texture&,
-  x: i32,
-  y: i32,
-) {
-  let sx: f32 = 2.0 / target.width;
-  let sy: f32 = 2.0 / target.height;
-  let rect: f32[4] = [x * sx - 1.0, y * sy - 1.0, texture.width * sx, texture.height * sy];
-
-  vk::bind_graphics_set(cmd, pipeline.layout, texture.descriptor);
-  vk::push_vertex_constants(cmd, pipeline.layout, rect[0], QUAD_BYTES);
-  vk::draw(cmd, 4);
-}
-
 // Drops unsubmitted or retired staging storage.
 //
 // **Parameters**

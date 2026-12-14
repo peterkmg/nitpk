@@ -1,6 +1,7 @@
-// One visible surface at the output origin for full offscreen redraws.
+// One visible surface and its last visual bounds for offscreen redraws.
 namespace scene;
 
+import .damage;
 import src.core.dispatch;
 import src.core.state;
 
@@ -9,8 +10,7 @@ struct Snapshot {
   surface: core::Handle = core::Handle {},
   commit: u64 = 0,
   image: core::Handle = core::Handle {},
-  x: i32 = 0,
-  y: i32 = 0,
+  bounds: core::Rect = core::Rect {},
 }
 
 // Captures the latest visible revision and pins its pixels independently of the surface.
@@ -33,14 +33,50 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
     return Snapshot {};
   }
 
-  let next = Snapshot {
+  guard core::retain_shm_image(state, current.image) else { return Snapshot {}; }
+  let image .= state.shm_images[current.image.slot];
+  return Snapshot {
     surface: surface,
     commit: current.commit_seq,
     image: current.image,
-    x: current.offset_x,
-    y: current.offset_y,
+    bounds: core::make_rect(current.offset_x, current.offset_y, image.width, image.height),
   };
+}
 
-  guard core::retain_shm_image(state, next.image) else { return Snapshot {}; }
-  return next;
+// Applies a consecutive commit's damage or covers the entire change across a gap.
+//
+// **Parameters**
+//
+// - `history` — One output image awaiting repair.
+// - `extent` — Physical output bounds at the origin.
+// - `prev` — Last submitted scene.
+// - `next` — Newly latched surface.
+// - `damage` — Surface-local delta belonging to the new commit.
+fn damage_surface(
+  history: History&, extent: core::Rect, prev: const Snapshot&, next: const Snapshot&, damage: const core::RegionValue&,
+) {
+  guard history.revision != 0;
+  let old = prev.bounds;
+  let bounds = next.bounds;
+  let moved = old.x != bounds.x || old.y != bounds.y || old.width != bounds.width || old.height != bounds.height;
+  let adjacent = core::same_handle(prev.surface, next.surface)
+    && next.commit > prev.commit && next.commit - prev.commit == 1;
+
+  if moved {
+    damage_move(history, extent, old, bounds);
+    return;
+  }
+
+  // skipped deltas are unavailable and an unmarked replacement may change every pixel
+  if !adjacent || (damage.rect_count == 0 && !core::same_handle(prev.image, next.image)) {
+    accumulate(history, extent, bounds, core::apply_region_rect);
+    return;
+  }
+
+  for i in damage.rect_count {
+    var rect = region_rect(damage, i);
+    rect.x = core::clamp_i32((rect.x as i64) + bounds.x);
+    rect.y = core::clamp_i32((rect.y as i64) + bounds.y);
+    accumulate(history, extent, intersect(rect, bounds), core::apply_region_rect);
+  }
 }

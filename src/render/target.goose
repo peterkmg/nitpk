@@ -4,12 +4,14 @@ namespace render;
 import .device;
 import native.vulkan.vulkan;
 import src.log.log;
+import src.scene.damage;
 
 namespace vk = vulkan;
 
 // Owns the view. Offscreen targets also own the image and its backing memory.
 // Swapchain targets borrow the image and leave memory zero.
 struct Target {
+  history: scene::History = scene::History {},
   image: vk::Image = 0,
   memory: vk::Memory = 0,
   view: vk::ImageView = 0,
@@ -96,19 +98,32 @@ fn allocate_image(
   return check_result("vkBindImageMemory", bound);
 }
 
-// Begins a full redraw after all earlier uses of the target have retired.
-// Discards previous contents and leaves the color pass open for the caller's draw commands.
+// Begins a redraw after all earlier uses of the target have retired.
+// Leaves the color pass open for the caller's draw commands.
 //
 // **Parameters**
 //
 // - `cmd` — Recording graphics command buffer.
 // - `target` — Initialized color attachment.
 // - `color` — Linear RGBA clear value.
-fn begin_redraw(cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&) {
+// - `load_op` — Clear on full redraw or load an image preserved in color attachment layout.
+fn begin_redraw(
+  cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&, load_op: i32 = vk::LOAD_OP_CLEAR,
+) {
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
+  if load_op == vk::LOAD_OP_LOAD {
+    vk::image_barrier(cmd, target.image, layout, layout, vk::COLOR_WRITE, vk::COLOR_BLEND);
+  } else {
+    vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_BLEND);
+  }
 
-  vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_BLEND);
-  vk::begin_color_rendering(cmd, target.view, target.width, target.height, layout, color);
+  let pass = vk::ColorPass {
+    width: target.width,
+    height: target.height,
+    layout: layout,
+    load_op: load_op
+  };
+  vk::begin_color_rendering(cmd, target.view, pass, color);
 }
 
 // Releases the view before the image and frees the backing memory last.
@@ -119,6 +134,7 @@ fn begin_redraw(cmd: vk::CommandBuffer, target: const Target&, color: const f32[
 // - `target` — Partially initialized or retired attachment, reset for reuse.
 fn close_target(device: const Device&, target: Target&) {
   guard target.image != 0;
+  scene::reset_history(target.history, 0);
 
   vk::destroy_image_view(device.handle, target.view);
   vk::destroy_image(device.handle, target.image);

@@ -574,14 +574,23 @@ void shim_vk_buffer_barrier(uint64_t cmd, uint64_t buffer, const void* src, cons
   vkCmdPipelineBarrier2(DISPATCH(VkCommandBuffer, cmd), &dependency);
 }
 
-void shim_vk_begin_color_rendering(uint64_t cmd, uint64_t view, uint32_t width, uint32_t height,
-                                   int32_t layout, const float* color)
+struct shim_vk_color_pass {
+  uint32_t width;
+  uint32_t height;
+  int32_t layout;
+  int32_t load_op;
+};
+
+static_assert(sizeof(struct shim_vk_color_pass) == 16);
+
+void shim_vk_begin_color_rendering(uint64_t cmd, uint64_t view,
+                                   const struct shim_vk_color_pass* pass, const float* color)
 {
   VkRenderingAttachmentInfo attachment = {
     .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
     .imageView = HANDLE(VkImageView, view),
-    .imageLayout = (VkImageLayout)layout,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .imageLayout = (VkImageLayout)pass->layout,
+    .loadOp = (VkAttachmentLoadOp)pass->load_op,
     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
   };
 
@@ -589,7 +598,7 @@ void shim_vk_begin_color_rendering(uint64_t cmd, uint64_t view, uint32_t width, 
 
   const VkRenderingInfo info = {
     .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-    .renderArea.extent = { width, height },
+    .renderArea.extent = { pass->width, pass->height },
     .layerCount = 1,
     .colorAttachmentCount = 1,
     .pColorAttachments = &attachment,

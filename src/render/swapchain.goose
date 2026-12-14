@@ -4,6 +4,7 @@ namespace render;
 import os;
 
 import .target;
+import src.scene.damage;
 
 namespace vk = vulkan;
 
@@ -89,7 +90,8 @@ fn retire_frame(handle: vk::Device, out: Presenter&) -> bool {
 // - `handle` — Logical device.
 // - `out` — Retired or partially created swapchain.
 fn close_swapchain(handle: vk::Device, out: Presenter&) {
-  for target in out.targets {
+  for &target in out.targets {
+    scene::reset_history(target.history, 0);
     vk::destroy_image_view(handle, target.view);
   }
 

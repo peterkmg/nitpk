@@ -1,4 +1,4 @@
-// Full redraws with independent submission, staging, sampled image and target lifetimes.
+// Rotating redraws with independent submission, staging, sampled image and target lifetimes.
 namespace render;
 
 import .texture;
@@ -171,7 +171,7 @@ fn release_submission(device: const Device&, state: core::State&, samples: Sampl
   frame = Submission {};
 }
 
-// Records the upload and one full color pass into a retired slot.
+// Records the upload and one damage-aware color pass into a retired slot.
 //
 // **Parameters**
 //
@@ -196,9 +196,13 @@ fn record_redraw(
   if frame.upload.buffer != 0 { record_upload(cmd, texture, frame.upload); }
 
   let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
-  begin_composite(cmd, pipeline, slot.target, black);
-  draw_texture(cmd, pipeline, slot.target, texture, frame.snapshot.x, frame.snapshot.y);
-  vk::end_rendering(cmd);
+  let bounds = frame.snapshot.bounds;
+  let quads = [Quad {
+    descriptor: texture.descriptor,
+    bounds: bounds,
+    clip: bounds
+  }];
+  composite(cmd, pipeline, slot.target, black, quads);
 
   return check_result("vkEndCommandBuffer", vk::end_commands(cmd))
     && check_result("vkResetFences", vk::reset_fence(device.handle, slot.fence));
@@ -239,6 +243,14 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
     defer if frame.id == 0 { release_submission(device, state, out.samples, frame); }
 
     guard acquire_sample(device, state, out, frame) else { return Redraw.Failed; }
+
+    // changes accumulate even on busy images. A rejected submit can only widen a retry.
+    let damage .= state.surfaces[surface.slot].current.damage;
+    for &other in out.slots {
+      let extent = core::make_rect(0, 0, other.target.width as i32, other.target.height as i32);
+      scene::damage_surface(other.target.history, extent, out.last, snapshot, damage);
+    }
+
     let slot .= out.slots[index];
     let texture .= out.samples[frame.sample].texture;
     guard record_redraw(device, slot, out.pipeline, texture, frame) else { return Redraw.Failed; }
@@ -249,6 +261,7 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
     out.submitted += 1;
     frame.id = out.submitted;
     slot.pending = frame;
+    scene::reset_history(slot.target.history, frame.id);
     out.last = snapshot;
     out.next_slot = (index + 1) % FRAME_SLOTS;
     return Redraw.Submitted;

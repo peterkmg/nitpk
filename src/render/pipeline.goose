@@ -2,6 +2,8 @@
 namespace render;
 
 import .target;
+import src.core.geometry;
+import src.scene.damage;
 
 namespace vk = vulkan;
 
@@ -95,17 +97,89 @@ fn close_pipeline(device: const Device&, pipeline: QuadPipeline&) {
   pipeline = QuadPipeline {};
 }
 
-// Clears the attachment and sets a full-target viewport and clip for subsequent quads.
+// A borrowed sampled layer with its original texture mapping and output-space clip.
+struct Quad {
+  descriptor: vk::DescriptorSet,
+  bounds: core::Rect,
+  clip: core::Rect,
+}
+
+// Logical pixel coverage of the recorded commands, counting overlapping draws separately.
+struct Coverage {
+  cleared: i64 = 0,
+  drawn: i64 = 0,
+}
+
+// Replays the scene back to front inside one nonoverlapping repair rectangle.
 //
 // **Parameters**
 //
-// - `cmd` — Recording graphics command buffer.
+// - `cmd` — Active color pass.
+// - `pipeline` — Bound textured pipeline.
+// - `target` — Destination defining the full viewport.
+// - `repair` — Clipped damage rectangle.
+// - `quads` — Ordered scene layers.
+// - `coverage` — Accumulated draw coverage.
+fn draw_layers(
+  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&, repair: core::Rect,
+  quads: const Quad[:], coverage: Coverage&,
+) {
+  let sx: f32 = 2.0 / target.width;
+  let sy: f32 = 2.0 / target.height;
+
+  for quad in quads {
+    let bounds = quad.bounds;
+    let clip = scene::intersect(repair, scene::intersect(bounds, quad.clip));
+    if clip.width == 0 { continue; }
+
+    let rect: f32[4] = [bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy];
+    vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
+    vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
+    vk::push_vertex_constants(cmd, pipeline.layout, rect[0], QUAD_BYTES);
+    vk::draw(cmd, 4);
+    coverage.drawn += (clip.width as i64) * clip.height;
+  }
+}
+
+// Rebuilds damaged pixels from the background up, preserving the rest of a valid image.
+//
+// **Parameters**
+//
+// - `cmd` — Recording command buffer outside a render pass.
 // - `pipeline` — Open textured pipeline.
-// - `target` — Retired RGBA8 offscreen target.
+// - `target` — Retired image, in color attachment layout when its history is valid.
 // - `color` — Premultiplied RGBA background.
-fn begin_composite(cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&, color: const f32[4]&) {
-  begin_redraw(cmd, target, color);
+// - `quads` — Ordered scene shared by full and partial redraws.
+//
+// **Returns**
+//
+// Clear and draw coverage for the recorded pass.
+// Zero coverage if the preserved image is already current.
+fn composite(
+  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&,
+  color: const f32[4]&, quads: const Quad[:],
+) -> Coverage {
+  let preserve = target.history.revision != 0;
+  let dirty .= target.history.dirty;
+  var coverage = Coverage {};
+  if preserve && dirty.rect_count == 0 { return coverage; }
+
+  begin_redraw(cmd, target, color, if preserve { vk::LOAD_OP_LOAD } else { vk::LOAD_OP_CLEAR });
   vk::bind_graphics_pipeline(cmd, pipeline.handle);
   vk::set_viewport(cmd, target.width, target.height);
-  vk::set_scissor(cmd, 0, 0, target.width, target.height);
+
+  let count = if preserve { dirty.rect_count } else { 1 };
+  for i in count {
+    var rect = core::make_rect(0, 0, target.width as i32, target.height as i32);
+    if preserve {
+      rect = scene::region_rect(dirty, i);
+      vk::clear_color_rect(cmd, rect.x, rect.y, rect.width as u32, rect.height as u32, color);
+    }
+
+    coverage.cleared += (rect.width as i64) * rect.height;
+    draw_layers(cmd, pipeline, target, rect, quads, coverage);
+  }
+
+  vk::end_rendering(cmd);
+  return coverage;
 }

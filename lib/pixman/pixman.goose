@@ -21,3 +21,7 @@ extern fn subtract(dest: Region32&, a: const Region32&, b: const Region32&) -> i
 extern fn count(value: const Region32&) -> i32 = "pixman_region32_n_rects";
 
 extern fn contains(value: const Region32&, x: i32, y: i32) -> i32 = "shim_pixman_region32_contains";
+
+extern fn box_at(
+  value: const Region32&, index: i32, x1: i32&, y1: i32&, x2: i32&, y2: i32&,
+) = "shim_pixman_region32_box_at";

@@ -26,6 +26,8 @@ const BUFFER_TRANSFER_DST: u32 = 2;
 const MEMORY_DEVICE_LOCAL: u32 = 1;
 const MEMORY_HOST_VISIBLE: u32 = 2;
 const MEMORY_HOST_COHERENT: u32 = 4;
+const LOAD_OP_LOAD: i32 = 0;
+const LOAD_OP_CLEAR: i32 = 1;
 const LAYOUT_UNDEFINED: i32 = 0;
 const LAYOUT_COLOR_ATTACHMENT: i32 = 2;
 const LAYOUT_TRANSFER_SRC: i32 = 6;
@@ -222,12 +224,7 @@ extern fn begin_commands(cmd: CommandBuffer) -> i32 = "shim_vk_begin_commands";
 extern fn end_commands(cmd: CommandBuffer) -> i32 = "shim_vk_end_commands";
 
 extern fn image_barrier(
-  cmd: CommandBuffer,
-  image: Image,
-  old_layout: i32,
-  new_layout: i32,
-  source: const Scope&,
-  destination: const Scope&,
+  cmd: CommandBuffer, image: Image, old_layout: i32, new_layout: i32, source: const Scope&, destination: const Scope&,
 ) = "shim_vk_image_barrier";
 
 extern fn buffer_barrier(
@@ -237,22 +234,20 @@ extern fn buffer_barrier(
   destination: const Scope&,
 ) = "shim_vk_buffer_barrier";
 
-extern fn begin_color_rendering(
-  cmd: CommandBuffer,
-  view: ImageView,
+// Dynamic rendering parameters for one stored color attachment.
+struct ColorPass {
   width: u32,
   height: u32,
   layout: i32,
-  color: const f32[4]&,
+  load_op: i32,
+}
+
+extern fn begin_color_rendering(
+  cmd: CommandBuffer, view: ImageView, pass: const ColorPass&, color: const f32[4]&,
 ) = "shim_vk_begin_color_rendering";
 
 extern fn clear_color_rect(
-  cmd: CommandBuffer,
-  x: i32,
-  y: i32,
-  width: u32,
-  height: u32,
-  color: const f32[4]&,
+  cmd: CommandBuffer, x: i32, y: i32, width: u32, height: u32, color: const f32[4]&,
 ) = "shim_vk_clear_color_rect";
 
 extern fn end_rendering(cmd: CommandBuffer) = "shim_vk_end_rendering";
