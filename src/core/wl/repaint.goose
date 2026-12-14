@@ -23,7 +23,9 @@ struct Repaint {
 fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
   guard is_surface_visible(state, surface) else { return false; }
 
-  let current .= state.surfaces[surface.slot];
+  let current = live_slot(state.surfaces, surface);
+  guard current else { return false; }
+
   return !repaint.restricted || current.role == SurfaceRole.None
     || (same_handle(surface, repaint.surface) && current.commit_seq == repaint.commit);
 }
@@ -39,11 +41,14 @@ fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
 //
 // Latest committed batch handle and `true`, or `(Handle {}, false)` if none is queued.
 fn latest_frame_batch(state: State&, surface: Handle) -> Handle, bool {
-  guard is_live(state.surfaces, surface) else { return Handle {}, false; }
+  let target = live_slot(state.surfaces, surface);
+  guard target else { return Handle {}, false; }
 
-  var handle = state.surfaces[surface.slot].last_batch;
-  while is_live(state.frame_batches, handle) {
-    let batch .= state.frame_batches[handle.slot];
+  var handle = target.last_batch;
+  loop {
+    let batch = live_slot(state.frame_batches, handle);
+    guard batch else { break; }
+
     if !batch.detached && !batch.ready { return handle, true; }
     handle = batch.prev;
   }
@@ -63,9 +68,9 @@ fn latest_frame_batch(state: State&, surface: Handle) -> Handle, bool {
 // `true` if the batch was detached.
 // `false` if stale, already detached or awaiting ordered delivery.
 fn detach_frame_batch(state: State&, batch: Handle) -> bool {
-  guard is_live(state.frame_batches, batch) else { return false; }
+  let entry = live_slot(state.frame_batches, batch);
+  guard entry else { return false; }
 
-  let entry .= state.frame_batches[batch.slot];
   guard !entry.detached && !entry.ready else { return false; }
 
   // keep its place in commit order while the scheduler owns the submission
@@ -99,33 +104,42 @@ fn complete_frame_batch(
   time_ms: u32,
 ) -> FrameDelivery {
   // if batch was already retired, do nothing
-  guard is_live(state.frame_batches, batch) else { return FrameDelivery.AlreadyRetired; }
+  let entry = live_slot(state.frame_batches, batch);
+  guard entry else { return FrameDelivery.AlreadyRetired; }
 
-  let client = state.frame_batches[batch.slot].client;
-  let surface = state.frame_batches[batch.slot].surface;
-  let slot = client.slot;
-  let authorized = is_live(srv.clients, client)
-    && !srv.clients[slot].closing
-    && !srv.clients[slot].peer_hup
-    && is_live(state.surfaces, surface)
-    && state.surfaces[surface.slot].client_slot == slot
-    && state.frame_batches[batch.slot].callbacks.len > 0;
+  let client_handle = entry.client;
+  let surface_handle = entry.surface;
+  let slot = client_handle.slot;
+  let client = wire::live_client(srv, slot, client_handle.gen);
+  let surface = live_slot(state.surfaces, surface_handle);
+  let authorized = client != null
+    && !client.closing
+    && !client.peer_hup
+    && surface != null
+    && surface.client_slot == slot
+    && entry.callbacks.len > 0;
 
   if !authorized {
     release_frame_batch(state, batch);
     return FrameDelivery.Stale;
   }
 
-  if !is_surface_visible(state, surface) || is_set(state.frame_batches[batch.slot].prev) {
-    state.frame_batches[batch.slot].detached = false;
-    state.frame_batches[batch.slot].ready = true;
+  let has_prev = is_set(entry.prev);
+  if !is_surface_visible(state, surface_handle) || has_prev {
+    let held = live_slot(state.frame_batches, batch);
+    if held {
+      held.detached = false;
+      held.ready = true;
+    }
+
     log::trace("core", "held frame batch") {
-      it.int("client", slot).int("surface", surface.slot);
+      it.int("client", slot).int("surface", surface_handle.slot);
     };
+
     return FrameDelivery.Held;
   }
 
-  for cb_id in state.frame_batches[batch.slot].callbacks {
+  for cb_id in entry.callbacks {
     wl::send_callback_done(srv.out_buf, cb_id, time_ms);
     wire::destroy_object(srv, tx, slot, cb_id, false);
     if cb_id <= wire::MAX_CLIENT_ID {
@@ -136,10 +150,11 @@ fn complete_frame_batch(
   wire::queue_events(srv, tx, slot);
   release_frame_batch(state, batch);
 
-  if srv.clients[slot].closing { return FrameDelivery.Stale; }
+  let after_client = wire::live_client(srv, slot, client_handle.gen);
+  if !after_client || after_client.closing { return FrameDelivery.Stale; }
 
   log::trace("core", "delivered frame batch") {
-    it.int("client", slot).int("surface", surface.slot).uint("time_ms", time_ms);
+    it.int("client", slot).int("surface", surface_handle.slot).uint("time_ms", time_ms);
   };
 
   return FrameDelivery.Delivered;
@@ -159,9 +174,9 @@ fn has_client_batches(state: State&, client: Handle) -> bool {
   guard state.live_frame_batches > 0 else { return false; }
 
   for handle in state.frame_queue {
-    if !is_live(state.frame_batches, handle) { continue; }
+    let batch = live_slot(state.frame_batches, handle);
+    guard batch else { continue; }
 
-    let batch .= state.frame_batches[handle.slot];
     if same_handle(batch.client, client) && batch.callbacks.len > 0 { return true; }
   }
 
@@ -185,19 +200,16 @@ fn has_repaint_batches(srv: wire::Server&, state: State&, repaint: Repaint = Rep
 
   for i in state.frame_queue.len {
     let handle = state.frame_queue[i];
-    if !is_live(state.frame_batches, handle) || state.frame_batches[handle.slot].detached {
-      continue;
-    }
+    let batch = live_slot(state.frame_batches, handle);
+    if !batch || batch.detached || is_set(batch.prev) { continue; }
 
-    let client = state.frame_batches[handle.slot].client;
-    let surface = state.frame_batches[handle.slot].surface;
+    let client_handle = batch.client;
+    let surface_handle = batch.surface;
+    let client = wire::live_client(srv, client_handle.slot, client_handle.gen);
+    if !client || client.closing || client.peer_hup { continue; }
 
-    if is_set(state.frame_batches[handle.slot].prev) || !is_live(srv.clients, client)
-      || srv.clients[client.slot].closing || srv.clients[client.slot].peer_hup {
-        continue;
-    }
-
-    if can_repaint(state, surface, repaint) && state.surfaces[surface.slot].client_slot == client.slot {
+    let surface = live_slot(state.surfaces, surface_handle);
+    if surface && surface.client_slot == client_handle.slot && can_repaint(state, surface_handle, repaint) {
       return true;
     }
   }
@@ -227,21 +239,23 @@ fn deliver_repaint_batches(
 
   for i in state.frame_queue.len {
     let handle = state.frame_queue[i];
-    if !is_live(state.frame_batches, handle) { continue; }
+    let batch = live_slot(state.frame_batches, handle);
+    guard batch else { continue; }
 
     // a detached or earlier unretired batch blocks this surface only
-    let surface = state.frame_batches[handle.slot].surface;
-    if !state.frame_batches[handle.slot].detached && !is_set(state.frame_batches[handle.slot].prev)
-      && can_repaint(state, surface, repaint) {
-        match complete_frame_batch(srv, tx, state, handle, time_ms) {
-          Delivered => {
-            delivered += 1;
-            continue;
-          },
-          Held => {},
-          Stale,
-          AlreadyRetired => { continue; },
-        }
+    let surface = batch.surface;
+    let eligible = !batch.detached && !is_set(batch.prev);
+
+    if eligible && can_repaint(state, surface, repaint) {
+      match complete_frame_batch(srv, tx, state, handle, time_ms) {
+        Delivered => {
+          delivered += 1;
+          continue;
+        },
+        Held => {},
+        Stale,
+        AlreadyRetired => { continue; },
+      }
     }
 
     if write_idx != i {

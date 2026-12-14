@@ -58,8 +58,11 @@ fn accept_credit(link: Handoff&) -> bool {
 //
 // A mapped toplevel handle, or an empty handle when the output should be cleared.
 fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -> core::Handle {
-  if core::is_surface_visible(state, last) && !srv.clients[state.surfaces[last.slot].client_slot].closing {
-    return last;
+  if core::is_surface_visible(state, last) {
+    let current = core::live_slot(state.surfaces, last);
+    if current && !srv.clients[current.client_slot].closing {
+      return last;
+    }
   }
 
   if state.live_shm_images > 0 {
@@ -102,10 +105,19 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
     guard core::is_set(snapshot.image) else { return true; }
     defer core::release_shm_image(state, snapshot.image);
 
+    let current = core::live_slot(state.surfaces, surface);
+    guard current else { return true; }
+
     let pixels = core::view_shm_image(state, snapshot.image);
     if pixels.width as u32 > link.limits.width || pixels.height as u32 > link.limits.height {
-      let slot = state.surfaces[surface.slot].client_slot;
-      wire::post_error(srv, tx, slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_NO_MEMORY, "SHM exceeds texture limits");
+      wire::post_error(
+        srv,
+        tx,
+        current.client_slot,
+        wire::DISPLAY_ID,
+        wl::DISPLAY_ERROR_NO_MEMORY,
+        "SHM exceeds texture limits",
+      );
       return true;
     }
 
@@ -115,7 +127,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
       update.bytes.append(pixels.bytes);
     }
 
-    if !geom::copy_region(update.damage, state.surfaces[surface.slot].current.damage) {
+    if !geom::copy_region(update.damage, current.current.damage) {
       // a missed delta must damage the entire footprint even on the same image
       update.full = true;
       log::warn("nested", "damage copy failed; forcing full redraw") {

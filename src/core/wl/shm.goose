@@ -202,9 +202,9 @@ fn can_reserve_backing(state: State&, client_slot: i32, delta_bytes: i64, add_ba
 // - `state` — Core state owning SHM backings and accounting.
 // - `handle` — Generation-checked `ShmBacking` handle.
 fn release_shm_backing(state: State&, handle: Handle) {
-  guard is_live(state.shm_backings, handle);
+  let backing = live_slot(state.shm_backings, handle);
+  guard backing;
 
-  let backing .= state.shm_backings[handle.slot];
   if backing.ref_count > 1 {
     backing.ref_count -= 1;
     return;
@@ -244,10 +244,12 @@ fn release_shm_backing(state: State&, handle: Handle) {
 // `true` if the live pool slot was released.
 // `false` if `handle` was stale.
 fn release_shm_pool(state: State&, handle: Handle) -> bool {
-  guard is_live(state.shm_pools, handle) else { return false; }
+  let pool = live_slot(state.shm_pools, handle);
+  guard pool else { return false; }
 
-  let backing = state.shm_pools[handle.slot].backing;
-  state.shm_pools[handle.slot].backing = Handle {};
+  let backing = pool.backing;
+  pool.backing = Handle {};
+
   release_slot(state.shm_pools, state.free_shm_pools, state.live_shm_pools, handle);
   release_shm_backing(state, backing);
 
@@ -266,10 +268,12 @@ fn release_shm_pool(state: State&, handle: Handle) -> bool {
 // `true` if the live buffer slot was released.
 // `false` if `handle` was stale.
 fn release_shm_buffer(state: State&, handle: Handle) -> bool {
-  guard is_live(state.shm_buffers, handle) else { return false; }
+  let buffer = live_slot(state.shm_buffers, handle);
+  guard buffer else { return false; }
 
-  let backing = state.shm_buffers[handle.slot].backing;
-  state.shm_buffers[handle.slot].backing = Handle {};
+  let backing = buffer.backing;
+  buffer.backing = Handle {};
+
   release_slot(state.shm_buffers, state.free_shm_buffers, state.live_shm_buffers, handle);
   release_shm_backing(state, backing);
 

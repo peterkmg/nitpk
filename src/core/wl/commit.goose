@@ -34,9 +34,11 @@ fn release_surface(
   client_slot: i32,
   notify_client: bool,
 ) {
-  guard is_live(state.surfaces, handle);
+  let initial = live_slot(state.surfaces, handle);
+  guard initial;
 
-  if log::enabled(log::Level.Debug) && is_set(state.surfaces[handle.slot].image) {
+  let had_image = is_set(initial.image);
+  if log::enabled(log::Level.Debug) && had_image {
     log::debug("surface", "release") {
       it.int("slot", handle.slot).uint("gen", handle.gen);
     };
@@ -45,7 +47,9 @@ fn release_surface(
   clear_surface_content(state, handle);
   retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
 
-  let surface .= state.surfaces[handle.slot];
+  let surface = live_slot(state.surfaces, handle);
+  guard surface;
+
   clear_surface_regions(surface.pending);
   clear_surface_regions(surface.current);
 
@@ -80,9 +84,9 @@ fn apply_surface_regions(surface: Surface&) {
 // - `state` — Owner of the surface and private images.
 // - `handle` — Surface whose content is being discarded.
 fn clear_surface_content(state: State&, handle: Handle) {
-  guard is_live(state.surfaces, handle);
+  let surface = live_slot(state.surfaces, handle);
+  guard surface;
 
-  let surface .= state.surfaces[handle.slot];
   let image = surface.image;
 
   surface.image = Handle {};
@@ -144,13 +148,14 @@ fn validate_commit(
   call: Call,
   kind: AttachmentKind,
 ) -> geom::Rect, bool {
-  let surface .= state.surfaces[call.handle.slot];
-  guard is_live(state.xdg_surfaces, surface.xdg_surface) else { return geom::Rect {}, true; }
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface else { return geom::Rect {}, true; }
 
-  let shell .= state.xdg_surfaces[surface.xdg_surface.slot];
+  let shell = live_slot(state.xdg_surfaces, surface.xdg_surface);
+  guard shell else { return geom::Rect {}, true; }
 
-  if is_live(state.toplevels, shell.toplevel) {
-    let top .= state.toplevels[shell.toplevel.slot];
+  let top = live_slot(state.toplevels, shell.toplevel);
+  if top {
     let limits = top.pending_limits;
 
     if (limits.maximum.width > 0 && limits.minimum.width > limits.maximum.width)
@@ -172,12 +177,14 @@ fn validate_commit(
   // reject invalid geometry before allocating or reading a potentially slow backing
   var size = geom::Size {};
   if kind == AttachmentKind.Replace {
-    let buffer .= state.shm_buffers[surface.attachment.buffer.slot];
+    let buffer = live_slot(state.shm_buffers, surface.attachment.buffer);
+    guard buffer else { return shell.pending_geometry, true; }
 
     size.width = buffer.width;
     size.height = buffer.height;
-  } else if kind == AttachmentKind.Unchanged && is_live(state.shm_images, surface.image) {
-    let image .= state.shm_images[surface.image.slot];
+  } else if kind == AttachmentKind.Unchanged {
+    let image = live_slot(state.shm_images, surface.image);
+    guard image else { return shell.pending_geometry, true; }
 
     size.width = image.width;
     size.height = image.height;
@@ -215,17 +222,21 @@ fn validate_commit(
 fn commit_role(
   srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, geometry: geom::Rect, unmap: bool,
 ) {
-  let xdg_handle = state.surfaces[call.handle.slot].xdg_surface;
-  guard is_live(state.xdg_surfaces, xdg_handle);
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
 
-  let shell .= state.xdg_surfaces[xdg_handle.slot];
-  if is_live(state.toplevels, shell.toplevel) {
+  let xdg_handle = surface.xdg_surface;
+  let shell = live_slot(state.xdg_surfaces, xdg_handle);
+  guard shell;
+
+  let toplevel_handle = shell.toplevel;
+  let top = live_slot(state.toplevels, toplevel_handle);
+  if top {
     if unmap {
-      unmap_toplevel(state, shell.toplevel);
+      unmap_toplevel(state, toplevel_handle);
       return;
     }
 
-    let top .= state.toplevels[shell.toplevel.slot];
     top.current_limits = top.pending_limits;
   }
 
@@ -233,8 +244,10 @@ fn commit_role(
   shell.geometry_changed = false;
   shell.current_configure = shell.acked_configure;
 
-  if !shell.initial_commit_done && emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
-    shell.initial_commit_done = true;
+  let needs_initial = !shell.initial_commit_done;
+  if needs_initial && emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
+    let updated = live_slot(state.xdg_surfaces, xdg_handle);
+    if updated { updated.initial_commit_done = true; }
   }
 }
 
@@ -247,10 +260,11 @@ fn commit_role(
 // - `state` — Owner of surfaces and role objects.
 // - `call` — Commit request targeting the surface.
 fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  guard is_live(state.surfaces, call.handle);
-  let slot = call.handle.slot;
-  let attachment = state.surfaces[slot].attachment;
-  let prev = state.surfaces[slot].image;
+  let initial = live_slot(state.surfaces, call.handle);
+  guard initial;
+
+  let attachment = initial.attachment;
+  let prev = initial.image;
 
   // a destroyed pending source is ignored, even if its wire ID and slot have been reused
   var kind = attachment.kind;
@@ -275,39 +289,37 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   }
 
   guard commit_frame_callbacks(srv, tx, state, call) else {
-    if replace {
-      release_shm_image(state, image);
-    }
-
+    if replace { release_shm_image(state, image); }
     return;
   }
 
   // no fallible operation remains before publication
-  let surface .= state.surfaces[slot];
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
+
   surface.attachment = Attachment {};
   surface.offset_x = if replace { attachment.x } else { 0 };
   surface.offset_y = if replace { attachment.y } else { 0 };
   surface.image = image;
-
   apply_surface_regions(surface);
-
   surface.commit_seq += 1;
+  let commit_seq = surface.commit_seq;
 
-  if kind != AttachmentKind.Unchanged {
-    release_shm_image(state, prev);
-  }
-
+  if kind != AttachmentKind.Unchanged { release_shm_image(state, prev); }
   commit_role(srv, tx, state, call, geometry, kind == AttachmentKind.Detach && is_set(prev));
 
   if replace {
     send_shm_buffer_release(srv, tx, state, attachment.buffer);
 
-    log::debug("surface", "commit") {
-      it.int("slot", slot)
-      .uint("gen", call.handle.gen)
-      .uint("commit", surface.commit_seq)
-      .int("at_ns", clock_ns())
-      .int("copied", state.shm_images[image.slot].byte_len);
-    };
+    let copied_img = live_slot(state.shm_images, image);
+    if copied_img {
+      log::debug("surface", "commit") {
+        it.int("slot", call.handle.slot)
+        .uint("gen", call.handle.gen)
+        .uint("commit", commit_seq)
+        .int("at_ns", clock_ns())
+        .int("copied", copied_img.byte_len);
+      };
+    }
   }
 }

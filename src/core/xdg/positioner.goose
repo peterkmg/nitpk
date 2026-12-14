@@ -160,7 +160,8 @@ fn dispatch_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
       // if width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
@@ -168,7 +169,6 @@ fn dispatch_positioner_geometry(
         return DispatchResult.Ok;
       }
 
-      let positioner .= state.positioners[call.handle.slot];
       positioner.width = req.width;
       positioner.height = req.height;
       positioner.has_size = true;
@@ -180,7 +180,8 @@ fn dispatch_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
       // if anchor rect width or height is <= 0, post invalid_input error
       guard req.width > 0 && req.height > 0 else {
@@ -188,7 +189,6 @@ fn dispatch_positioner_geometry(
         return DispatchResult.Ok;
       }
 
-      let positioner .= state.positioners[call.handle.slot];
       positioner.anchor_rect = geom::rect(req.x, req.y, req.width, req.height);
       positioner.has_anchor_rect = true;
     },
@@ -199,9 +199,9 @@ fn dispatch_positioner_geometry(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
-      let positioner .= state.positioners[call.handle.slot];
       positioner.offset_x = req.x;
       positioner.offset_y = req.y;
     },
@@ -245,7 +245,8 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
       // if anchor enum is out of range, post invalid_input error
       guard req.anchor <= xdg::POSITIONER_ANCHOR_BOTTOM_RIGHT else {
@@ -253,7 +254,7 @@ fn dispatch_positioner(
         return DispatchResult.Ok;
       }
 
-      state.positioners[call.handle.slot].anchor = req.anchor;
+      positioner.anchor = req.anchor;
     },
     xdg::POSITIONER_REQ_SET_GRAVITY => {
       let req, ok = xdg::decode_positioner_set_gravity(reader);
@@ -262,7 +263,8 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
       // if gravity enum is out of range, post invalid_input error
       guard req.gravity <= xdg::POSITIONER_GRAVITY_BOTTOM_RIGHT else {
@@ -270,7 +272,7 @@ fn dispatch_positioner(
         return DispatchResult.Ok;
       }
 
-      state.positioners[call.handle.slot].gravity = req.gravity;
+      positioner.gravity = req.gravity;
     },
     xdg::POSITIONER_REQ_SET_CONSTRAINT_ADJUSTMENT => {
       let req, ok = xdg::decode_positioner_set_constraint_adjustment(reader);
@@ -279,9 +281,10 @@ fn dispatch_positioner(
       guard ok else { return DispatchResult.BadArgs; }
 
       // if positioner handle is stale, do nothing
-      guard is_live(state.positioners, call.handle) else { return DispatchResult.Ok; }
+      let positioner = live_slot(state.positioners, call.handle);
+      guard positioner else { return DispatchResult.Ok; }
 
-      state.positioners[call.handle.slot].constraint_adjustment = req.constraint_adjustment;
+      positioner.constraint_adjustment = req.constraint_adjustment;
     },
     _ => { return dispatch_positioner_geometry(srv, tx, state, call, reader); },
   }

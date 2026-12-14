@@ -40,7 +40,8 @@ fn reset_role_state(xdg_surface: XdgSurface&) {
 // Zero and `false` when the next acknowledgment must retry emission.
 fn begin_configure(state: State&, xdg_handle: Handle, configure: XdgConfigure) -> u32, bool {
   let serial = allocate_serial(state);
-  let xdg_surface .= state.xdg_surfaces[xdg_handle.slot];
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  guard xdg_surface else { return 0, false; }
 
   // compact only at capacity, retaining the state that accompanied each serial
   if xdg_surface.configure_head > 0 && xdg_surface.pending_configures.len == MAX_PENDING_CONFIGURES {
@@ -86,7 +87,10 @@ fn finish_configure(
   xdg_handle: Handle,
   serial: u32,
 ) {
-  let xdg_id = state.xdg_surfaces[xdg_handle.slot].object_id;
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  guard xdg_surface;
+
+  let xdg_id = xdg_surface.object_id;
   xdg::send_surface_configure(srv.out_buf, xdg_id, serial);
   wire::queue_events(srv, tx, client_slot);
 
@@ -111,9 +115,9 @@ fn finish_configure(
 // `true` if a previously deferred configure should now be emitted, `false` otherwise.
 fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, serial: u32) -> bool {
   // if xdg_surface handle is stale, return false
-  guard is_live(state.xdg_surfaces, call.handle) else { return false; }
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  guard xdg_surface else { return false; }
 
-  let xdg_surface .= state.xdg_surfaces[call.handle.slot];
   let pending .= xdg_surface.pending_configures;
   var index = xdg_surface.configure_head;
 
@@ -176,15 +180,16 @@ fn emit_role_configure(
   xdg_handle: Handle,
 ) -> bool {
   // if xdg_surface handle is stale, return false
-  guard is_live(state.xdg_surfaces, xdg_handle) else { return false; }
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  guard xdg_surface else { return false; }
 
-  let toplevel_handle = state.xdg_surfaces[xdg_handle.slot].toplevel;
+  let toplevel_handle = xdg_surface.toplevel;
   if is_live(state.toplevels, toplevel_handle) {
     emit_toplevel_configure(srv, tx, state, client_slot, xdg_handle, toplevel_handle);
     return true;
   }
 
-  let popup_handle = state.xdg_surfaces[xdg_handle.slot].popup;
+  let popup_handle = xdg_surface.popup;
   if is_live(state.popups, popup_handle) {
     emit_popup_configure(srv, tx, state, client_slot, xdg_handle, popup_handle);
     return true;

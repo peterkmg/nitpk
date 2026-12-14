@@ -77,7 +77,7 @@ fn write_pad4(out: u8[>..]&, len: i64) {
 //
 // `true` if `text` is valid NUL-free UTF-8.
 // `false` otherwise.
-fn is_valid_utf8_no_nul(text: const u8[:]) -> bool {
+checkfree fn is_valid_utf8_no_nul(text: const u8[:]) -> bool {
   var i: i64 = 0;
   while i < text.len {
     let b0 = text[i];
@@ -146,17 +146,17 @@ fn is_valid_utf8_no_nul(text: const u8[:]) -> bool {
 // `PeekResult.Incomplete` if more bytes are needed.
 // `PeekResult.Malformed` if header invariants fail.
 // `PeekResult.Complete` with the decoded header if the full frame is buffered.
-fn peek_msg(data: const u8[:]) -> PeekResult {
+checkfree fn peek_msg(data: const u8[:]) -> PeekResult {
   // if fewer than 8 header bytes are buffered, wait for more data
   guard data.len >= HEADER_BYTES else { return PeekResult.Incomplete; }
 
-  // length >= 8 is verified above, so direct little-endian reads avoid redundant range checks
-  let obj_id = binary::u32le(data, 0);
-  let word1 = binary::u32le(data, 4);
-
-  // word 1 packs the 16-bit byte length in the upper half and the 16-bit opcode in the lower half
-  let size = (word1 >> 16) as u16;
-  let opcode = (word1 & 0xFFFF) as u16;
+  // length >= 8 is verified above, so direct little-endian reads stay checkfree even in debug builds
+  let obj_id = data[0]
+    | ((data[1] as u32) << 8)
+    | ((data[2] as u32) << 16)
+    | ((data[3] as u32) << 24);
+  let opcode = data[4] | ((data[5] as u16) << 8);
+  let size = data[6] | ((data[7] as u16) << 8);
   let size_i = size as i64;
 
   // if frame length is smaller than a header or not 4-byte aligned, report malformed
@@ -307,13 +307,16 @@ fn begin_msg(out: u8[>..]&, obj_id: u32, opcode: u16) -> i64 {
 //
 // `true` if the header length was patched.
 // `false` if rolled back due to invalid length.
-fn finish_msg(out: u8[>..]&, start: i64) -> bool {
+checkfree fn finish_msg(out: u8[>..]&, start: i64) -> bool {
   const assert MAX_MSG_BYTES >= HEADER_BYTES && (MAX_MSG_BYTES & 3) == 0, "MAX_MSG_BYTES must be 4-byte aligned";
+
+  // if start offset is out of range, leave buffer untouched and return false
+  guard start >= 0 && start <= out.len else { return false; }
 
   let msg_len = out.len - start;
 
   // if frame length is out of bounds or unaligned, roll back staged bytes and return false
-  guard msg_len >= HEADER_BYTES && msg_len <= MAX_MSG_BYTES && (msg_len & 3) == 0 else {
+  guard start + HEADER_BYTES <= out.len && msg_len <= MAX_MSG_BYTES && (msg_len & 3) == 0 else {
     out.resize(start, 0);
     return false;
   }

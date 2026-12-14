@@ -102,6 +102,27 @@ fn commit_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, value: T) {
   live += 1;
 }
 
+// Resolves a generation-checked handle to a mutable nullable reference in `items`.
+//
+// **Parameters**
+//
+// - `items` — Entity pool backing array.
+// - `handle` — Generation-checked handle to resolve.
+//
+// **Returns**
+//
+// Live reference to the matching slot in `items`.
+// `null` for a missing, stale or out-of-range handle.
+checkfree inline fn live_slot<T>(items: T[>..]&, handle: Handle) -> T? {
+  let slot = handle.slot as i64;
+  guard handle.gen != 0 && slot >= 0 && slot < items.len else { return null; }
+
+  let entry .= items[slot];
+  guard entry.active && entry.gen == handle.gen else { return null; }
+
+  return entry;
+}
+
 // Checks whether a generation-checked handle points to an active entry in `items`.
 //
 // **Parameters**
@@ -113,8 +134,11 @@ fn commit_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, value: T) {
 //
 // `true` for a non-null handle matching an active slot and its generation.
 // `false` for a missing, stale or out-of-range handle.
-fn is_live<T>(items: T[>..]&, handle: Handle) -> bool {
-  is_set(handle) && handle.slot < items.len && items[handle.slot].active && items[handle.slot].gen == handle.gen
+checkfree inline fn is_live<T>(items: T[>..]&, handle: Handle) -> bool {
+  let slot = handle.slot as i64;
+  guard handle.gen != 0 && slot >= 0 && slot < items.len else { return false; }
+
+  return items[slot].active && items[slot].gen == handle.gen;
 }
 
 // Deactivates a generation-checked entity slot, decrements its live counter, and recycles it.
@@ -128,9 +152,10 @@ fn is_live<T>(items: T[>..]&, handle: Handle) -> bool {
 // - `handle` — Generation-checked handle to release.
 fn release_slot<T>(items: T[>..]&, free: i64[>..<]&, live: i64&, handle: Handle) {
   // if slot is invalid, inactive, or generation mismatched, ignore release
-  guard is_live(items, handle);
+  let entry = live_slot(items, handle);
+  guard entry;
 
-  items[handle.slot].active = false;
+  entry.active = false;
   live -= 1;
 
   free.push(handle.slot);

@@ -14,9 +14,10 @@ namespace core;
 // `true` if the surface handle was live and updated, `false` otherwise.
 fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
   // if surface handle is stale, report failure
-  guard is_live(state.surfaces, surface) else { return false; }
+  let target = live_slot(state.surfaces, surface);
+  guard target else { return false; }
 
-  state.surfaces[surface.slot].visible = visible;
+  target.visible = visible;
   return true;
 }
 
@@ -31,9 +32,9 @@ fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
 //
 // `true` if the surface is live and visible, `false` otherwise.
 fn is_surface_visible(state: State&, surface: Handle) -> bool {
-  guard is_live(state.surfaces, surface) else { return false; }
+  let target = live_slot(state.surfaces, surface);
+  guard target else { return false; }
 
-  let target .= state.surfaces[surface.slot];
   if target.role == SurfaceRole.None { return target.visible; }
 
   return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
@@ -101,10 +102,11 @@ fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 // - `call` — Request metadata targeting the `wl_surface` to destroy.
 fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if surface handle is stale, do nothing
-  guard is_live(state.surfaces, call.handle);
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
 
   // if an xdg_surface still references this surface, post defunct_role_object error
-  guard !is_set(state.surfaces[call.handle.slot].xdg_surface) else {
+  guard !is_set(surface.xdg_surface) else {
     post_error(
       srv,
       tx,
@@ -132,10 +134,11 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // - `callback_id` — Newly allocated `wl_callback` object ID from the client.
 fn stage_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
   // if surface handle is stale, do nothing
-  guard is_live(state.surfaces, call.handle);
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
 
   // if pending frame callback queue is full, post no_memory error
-  guard state.surfaces[call.handle.slot].pending_frame_cbs.len < MAX_PENDING_FRAME_CBS else {
+  guard surface.pending_frame_cbs.len < MAX_PENDING_FRAME_CBS else {
     post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "too many pending frame callbacks");
     return;
   }
@@ -143,7 +146,7 @@ fn stage_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Cal
   // if callback object id fails to bind, error was already posted so return
   guard wire::bind_object(srv, tx, call.client_slot, callback_id, wire::Object.Callback, 1);
 
-  state.surfaces[call.handle.slot].pending_frame_cbs.push(callback_id);
+  surface.pending_frame_cbs.push(callback_id);
 }
 
 // Stages the last attachment without reading or releasing the source.
@@ -156,11 +159,11 @@ fn stage_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Cal
 // - `call` — Request targeting the surface.
 // - `req` — Buffer ID and version 1 displacement.
 fn stage_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: wl::SurfaceAttach) {
-  guard is_live(state.surfaces, call.handle);
+  let initial = live_slot(state.surfaces, call.handle);
+  guard initial;
 
-  let slot = call.handle.slot;
   if req.buffer == 0 {
-    state.surfaces[slot].attachment = Attachment {
+    initial.attachment = Attachment {
       kind: AttachmentKind.Detach,
       ..
     };
@@ -174,9 +177,11 @@ fn stage_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
     return;
   }
 
-  let xdg_handle = state.surfaces[slot].xdg_surface;
-  if is_live(state.xdg_surfaces, xdg_handle) {
-    let shell .= state.xdg_surfaces[xdg_handle.slot];
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
+
+  let shell = live_slot(state.xdg_surfaces, surface.xdg_surface);
+  if shell {
     guard shell.acked_configure.serial != 0 else {
       wire::post_error(
         srv,
@@ -190,7 +195,7 @@ fn stage_attach(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
     }
   }
 
-  state.surfaces[slot].attachment = Attachment {
+  surface.attachment = Attachment {
     kind: AttachmentKind.Replace,
     buffer: buffer,
     x: req.x,
@@ -220,13 +225,17 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
       return;
     }
 
-    guard geom::copy_region(snapshot, state.regions[handle.slot].value) else {
+    let region = live_slot(state.regions, handle);
+    guard region else { return; }
+
+    guard geom::copy_region(snapshot, region.value) else {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot copy surface region");
       return;
     }
   }
 
-  let surface .= state.surfaces[call.handle.slot];
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
 
   if call.opcode == wl::SURFACE_REQ_SET_INPUT_REGION {
     geom::move_region(surface.pending.input, snapshot);
@@ -327,12 +336,13 @@ fn dispatch_surface(
 
       // if damage payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
-      guard is_live(state.surfaces, call.handle) else { return DispatchResult.Ok; }
 
-      let damage .= state.surfaces[call.handle.slot].pending.damage;
+      let surface = live_slot(state.surfaces, call.handle);
+      guard surface else { return DispatchResult.Ok; }
+
       let area = geom::rect(req.x, req.y, req.width, req.height);
 
-      if !geom::apply_region_rect(damage, geom::RegionOp.Add, area) {
+      if !geom::apply_region_rect(surface.pending.damage, geom::RegionOp.Add, area) {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store surface damage");
       }
     },

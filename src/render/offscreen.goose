@@ -248,7 +248,10 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
     guard acquire_sample(device, state, out, frame) else { return Redraw.Failed; }
 
     // changes accumulate even on busy images. A rejected submit can only widen a retry.
-    let damage .= state.surfaces[surface.slot].current.damage;
+    let current = core::live_slot(state.surfaces, surface);
+    guard current else { return Redraw.Failed; }
+
+    let damage .= current.current.damage;
     for &other in out.slots {
       let extent = geom::rect(0, 0, other.target.width as i32, other.target.height as i32);
       scene::damage_surface(other.target.history, extent, out.last, snapshot, damage);

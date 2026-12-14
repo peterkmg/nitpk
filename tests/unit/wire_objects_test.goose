@@ -18,6 +18,9 @@ fn test_handle_presence_and_liveness(t: goosetest::Test&) {
   let unset = core::make_handle(0, 0);
   let live = core::make_handle(0, 2);
   let stale = core::make_handle(0, 1);
+  let negative = core::make_handle(-1, 2);
+  let out_of_range = core::make_handle(1, 2);
+
   state.surfaces.push(core::Surface {
     active: true,
     gen: 2,
@@ -28,9 +31,50 @@ fn test_handle_presence_and_liveness(t: goosetest::Test&) {
   t.assert_false(core::same_handle(unset, unset));
   t.assert_true(core::is_set(stale));
   t.assert_false(core::is_live(state.surfaces, stale));
+  t.assert_false(core::is_live(state.surfaces, negative));
+  t.assert_false(core::is_live(state.surfaces, out_of_range));
   t.assert_true(core::is_live(state.surfaces, live));
-  state.surfaces[0].active = false;
+
+  t.assert_true(core::live_slot(state.surfaces, unset) == null);
+  t.assert_true(core::live_slot(state.surfaces, stale) == null);
+  t.assert_true(core::live_slot(state.surfaces, negative) == null);
+  t.assert_true(core::live_slot(state.surfaces, out_of_range) == null);
+
+  let found = core::live_slot(state.surfaces, live);
+  t.assert_true(found != null);
+  if found {
+    found.commit_seq = 7;
+    found.active = false;
+  }
+
+  t.assert_eq(7, state.surfaces[0].commit_seq);
   t.assert_false(core::is_live(state.surfaces, live));
+  t.assert_true(core::live_slot(state.surfaces, live) == null);
+}
+
+fn test_live_client_lookup(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  srv.clients.push(wire::Client {
+    active: true,
+    gen: 3,
+    fd: -1,
+    ..
+  });
+
+  t.assert_true(wire::live_client(srv, -1, 3) == null);
+  t.assert_true(wire::live_client(srv, 1, 3) == null);
+  t.assert_true(wire::live_client(srv, 0, 0) == null);
+  t.assert_true(wire::live_client(srv, 0, 2) == null);
+
+  let client = wire::live_client(srv, 0, 3);
+  t.assert_true(client != null);
+  if client {
+    client.closing = true;
+    client.active = false;
+  }
+
+  t.assert_true(srv.clients[0].closing);
+  t.assert_true(wire::live_client(srv, 0, 3) == null);
 }
 
 fn test_bind_object_validation_and_reuse(t: goosetest::Test&) {

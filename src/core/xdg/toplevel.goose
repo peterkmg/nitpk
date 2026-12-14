@@ -74,9 +74,14 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     },
   );
 
-  state.xdg_surfaces[call.handle.slot].toplevel = handle;
-  if is_live(state.surfaces, surface_handle) {
-    state.surfaces[surface_handle.slot].role = SurfaceRole.XdgToplevel;
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  if xdg_surface {
+    xdg_surface.toplevel = handle;
+  }
+
+  let surface = live_slot(state.surfaces, surface_handle);
+  if surface {
+    surface.role = SurfaceRole.XdgToplevel;
   }
 
   log::debug("core", "created toplevel") {
@@ -96,13 +101,16 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // `true` for a live role with committed content.
 // `false` for a stale or unmapped role.
 fn is_toplevel_mapped(state: State&, handle: Handle) -> bool {
-  guard is_live(state.toplevels, handle) else { return false; }
+  let top = live_slot(state.toplevels, handle);
+  guard top else { return false; }
 
-  let shell = state.toplevels[handle.slot].xdg_surface;
-  guard is_live(state.xdg_surfaces, shell) else { return false; }
+  let shell = live_slot(state.xdg_surfaces, top.xdg_surface);
+  guard shell else { return false; }
 
-  let surface = state.xdg_surfaces[shell.slot].surface;
-  return is_live(state.surfaces, surface) && is_live(state.shm_images, state.surfaces[surface.slot].image);
+  let surface = live_slot(state.surfaces, shell.surface);
+  guard surface else { return false; }
+
+  return is_live(state.shm_images, surface.image);
 }
 
 // Discards role attributes and moves direct children to their next ancestor.
@@ -112,20 +120,29 @@ fn is_toplevel_mapped(state: State&, handle: Handle) -> bool {
 // - `state` — Owner of the role and surface pools.
 // - `handle` — Live toplevel being unmapped or destroyed.
 fn unmap_toplevel(state: State&, handle: Handle) {
-  let parent = state.toplevels[handle.slot].parent;
+  let initial = live_slot(state.toplevels, handle);
+  guard initial;
+
+  let parent = initial.parent;
   for &child in state.toplevels {
     if child.active && same_handle(child.parent, handle) {
       child.parent = parent;
     }
   }
 
-  let top .= state.toplevels[handle.slot];
+  let top = live_slot(state.toplevels, handle);
+  guard top;
+
   top.parent = Handle {};
   top.pending_limits = SizeLimits {};
   top.current_limits = SizeLimits {};
   top.requested_maximized = false;
   top.requested_fullscreen = false;
-  reset_role_state(state.xdg_surfaces[top.xdg_surface.slot]);
+
+  let xdg_surface = live_slot(state.xdg_surfaces, top.xdg_surface);
+  if xdg_surface {
+    reset_role_state(xdg_surface);
+  }
 }
 
 // Destroys an `xdg_toplevel`, resets its `xdg_surface` configure state, reparents direct child
@@ -139,16 +156,20 @@ fn unmap_toplevel(state: State&, handle: Handle) {
 // - `call` — Request metadata targeting the `xdg_toplevel` to destroy.
 fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if toplevel handle is stale, do nothing
-  guard is_live(state.toplevels, call.handle);
+  let top = live_slot(state.toplevels, call.handle);
+  guard top;
 
-  let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
-
-  if is_live(state.xdg_surfaces, xdg_handle)
-    && same_handle(state.xdg_surfaces[xdg_handle.slot].toplevel, call.handle)
-  {
+  let xdg_handle = top.xdg_surface;
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  if xdg_surface && same_handle(xdg_surface.toplevel, call.handle) {
+    let surface_handle = xdg_surface.surface;
     unmap_toplevel(state, call.handle);
-    clear_surface_content(state, state.xdg_surfaces[xdg_handle.slot].surface);
-    state.xdg_surfaces[xdg_handle.slot].toplevel = Handle {};
+    clear_surface_content(state, surface_handle);
+
+    let cleared = live_slot(state.xdg_surfaces, xdg_handle);
+    if cleared {
+      cleared.toplevel = Handle {};
+    }
   }
 
   release_slot(state.toplevels, state.free_toplevels, state.live_toplevels, call.handle);
@@ -178,9 +199,13 @@ fn emit_toplevel_configure(
   xdg_handle: Handle,
   toplevel_handle: Handle,
 ) {
+  let top = live_slot(state.toplevels, toplevel_handle);
+  guard top;
+
+  let toplevel_id = top.object_id;
   let configure = XdgConfigure {
-    maximized: state.toplevels[toplevel_handle.slot].requested_maximized,
-    fullscreen: state.toplevels[toplevel_handle.slot].requested_fullscreen,
+    maximized: top.requested_maximized,
+    fullscreen: top.requested_fullscreen,
     ..
   };
   let serial, ok = begin_configure(state, xdg_handle, configure);
@@ -197,7 +222,6 @@ fn emit_toplevel_configure(
     append_toplevel_state(states, xdg::TOPLEVEL_STATE_FULLSCREEN);
   }
 
-  let toplevel_id = state.toplevels[toplevel_handle.slot].object_id;
   xdg::send_toplevel_configure(srv.out_buf, toplevel_id, configure.rect.width, configure.rect.height, states);
   finish_configure(srv, tx, state, client_slot, xdg_handle, serial);
 }

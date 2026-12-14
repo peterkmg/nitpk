@@ -143,12 +143,14 @@ fn create_shm_pool(
 // - `call` — Request metadata targeting `wl_shm_pool`.
 // - `new_size` — Requested new pool capacity in bytes.
 fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_size: i32) {
-  guard is_live(state.shm_pools, call.handle);
+  let pool = live_slot(state.shm_pools, call.handle);
+  guard pool;
 
-  let backing_handle = state.shm_pools[call.handle.slot].backing;
-  guard is_live(state.shm_backings, backing_handle);
+  let backing_handle = pool.backing;
+  let backing = live_slot(state.shm_backings, backing_handle);
+  guard backing;
 
-  let current_size = state.shm_backings[backing_handle.slot].size;
+  let current_size = backing.size;
   let target_size = new_size as i64;
 
   // wl_shm_pool.resize is strictly grow-only; shrinking posts invalid_stride on wl_shm_pool
@@ -162,6 +164,8 @@ fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   }
 
   let delta = target_size - current_size;
+  let fd = backing.fd;
+
   guard target_size <= state.shm.limits.max_pool_bytes && can_reserve_backing(state, call.client_slot, delta, 0) else {
     wire::post_error(
       srv,
@@ -175,13 +179,15 @@ fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   }
 
   // verify backing file has grown to at least target_size before expanding logical pool capacity
-  let fd = state.shm_backings[backing_handle.slot].fd;
   guard validate_shm_fd(fd, target_size) else {
     post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FD, "shm backing file smaller than resized pool");
     return;
   }
 
-  state.shm_backings[backing_handle.slot].size = target_size;
+  let updated = live_slot(state.shm_backings, backing_handle);
+  guard updated;
+
+  updated.size = target_size;
   state.shm.client_backing_bytes[call.client_slot] += delta;
   state.shm.total_backing_bytes += delta;
 
@@ -206,10 +212,12 @@ fn create_shm_buffer(
   call: Call,
   req: wl::ShmPoolCreateBuffer,
 ) {
-  guard is_live(state.shm_pools, call.handle);
+  let pool = live_slot(state.shm_pools, call.handle);
+  guard pool;
 
-  let backing_handle = state.shm_pools[call.handle.slot].backing;
-  guard is_live(state.shm_backings, backing_handle);
+  let backing_handle = pool.backing;
+  let backing = live_slot(state.shm_backings, backing_handle);
+  guard backing;
 
   let format, format_ok = parse_shm_format(req.format);
   guard format_ok else {
@@ -217,7 +225,7 @@ fn create_shm_buffer(
     return;
   }
 
-  let pool_size = state.shm_backings[backing_handle.slot].size;
+  let pool_size = backing.size;
   let _, layout_ok = validate_shm_layout(req.offset, req.width, req.height, req.stride, pool_size);
   guard layout_ok else {
     post_error(srv, tx, call, wl::SHM_ERROR_INVALID_STRIDE, "invalid shm buffer layout");
@@ -236,7 +244,7 @@ fn create_shm_buffer(
     wl::BUFFER_VERSION,
   );
 
-  state.shm_backings[backing_handle.slot].ref_count += 1;
+  backing.ref_count += 1;
   commit_slot(
     state.shm_buffers,
     state.free_shm_buffers,

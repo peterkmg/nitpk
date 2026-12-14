@@ -48,14 +48,20 @@ fn drain_client_input<DrainRequests>(
   // service the previous read first so a burst cannot grow the receive pool on every revisit
   if (srv.buffered_mask & wire::slot_bit(slot)) != 0 {
     if DrainRequests(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
-    if srv.clients[slot].closing { return InputDrain.Drained; }
+
+    let drained_client = wire::live_client(srv, slot, ev.gen);
+    if !drained_client || drained_client.closing { return InputDrain.Drained; }
   }
 
   let readable = (ev.flags & (linux::EPOLLIN | linux::EPOLLHUP)) != 0;
-  guard readable && !srv.clients[slot].read_eof else { return InputDrain.Drained; }
+  let initial_client = wire::live_client(srv, slot, ev.gen);
+  guard readable && initial_client && !initial_client.read_eof else { return InputDrain.Drained; }
 
   for _ in MAX_READ_ROUNDS {
-    match wire::read_chunk(rx, srv.clients[slot], srv.allow_client_fds) {
+    let client = wire::live_client(srv, slot, ev.gen);
+    guard client else { return InputDrain.Disconnected; }
+
+    match wire::read_chunk(rx, client, srv.allow_client_fds) {
       Err => {
         log::warn("runtime", "client socket read error; disconnecting") {
           it.int("client", slot);
@@ -75,19 +81,21 @@ fn drain_client_input<DrainRequests>(
         log::debug("runtime", "client reached EOF") {
           it.int("client", slot);
         };
-        srv.clients[slot].read_eof = true;
+        client.read_eof = true;
         wire::track_close_deadline(srv, slot);
         break;
       },
       WouldBlock => {
-        if srv.clients[slot].peer_hup { srv.clients[slot].read_eof = true; }
+        if client.peer_hup { client.read_eof = true; }
         break;
       },
       Read => {
         if DrainRequests(srv, rx, tx, state, slot) {
           return InputDrain.Buffered;
         }
-        if srv.clients[slot].closing { break; }
+
+        let after_read = wire::live_client(srv, slot, ev.gen);
+        if !after_read || after_read.closing { break; }
       },
     }
   }
@@ -115,19 +123,22 @@ fn finish_client_turn(
   let slot = ev.slot;
   wire::clear_flush_request(srv, slot);
 
+  let client = wire::live_client(srv, slot, ev.gen);
+  guard client;
+
   let buffered = (srv.buffered_mask & wire::slot_bit(slot)) != 0;
-  let eof = srv.clients[slot].read_eof && !buffered;
+  let eof = client.read_eof && !buffered;
 
   // a full hangup still permits draining pre-HUP input, including on buffered revisits
-  if srv.clients[slot].peer_hup {
-    if srv.clients[slot].closing || eof { core::disconnect_client(srv, rx, tx, state, slot); }
+  if client.peer_hup {
+    if client.closing || eof { core::disconnect_client(srv, rx, tx, state, slot); }
     return;
   }
 
   // a half-closed peer can still read paced replies until its original close deadline
-  let closing = srv.clients[slot].closing
+  let closing = client.closing
     || (eof && !core::has_client_batches(state, core::make_handle(slot, ev.gen)));
-  let pending = wire::send_pending(srv.clients[slot]);
+  let pending = wire::send_pending(client);
 
   if closing && pending == 0 {
     core::disconnect_client(srv, rx, tx, state, slot);
@@ -135,11 +146,11 @@ fn finish_client_turn(
   }
 
   // after EAGAIN only a writable notification should retry sendmsg; skip sendmsg when queue is empty
-  let retry_send = !srv.clients[slot].want_out || (ev.flags & linux::EPOLLOUT) != 0;
+  let retry_send = !client.want_out || (ev.flags & linux::EPOLLOUT) != 0;
   let ok = if retry_send && pending > 0 {
-    wire::flush_client(srv.epfd, tx, slot, srv.clients[slot])
+    wire::flush_client(srv.epfd, tx, slot, client)
   } else {
-    wire::update_epoll_interest(srv.epfd, slot, srv.clients[slot])
+    wire::update_epoll_interest(srv.epfd, slot, client)
   };
 
   if !ok {
@@ -148,7 +159,7 @@ fn finish_client_turn(
     };
   }
 
-  if !ok || (closing && wire::send_pending(srv.clients[slot]) == 0) {
+  if !ok || (closing && wire::send_pending(client) == 0) {
     core::disconnect_client(srv, rx, tx, state, slot);
   }
 }
@@ -172,8 +183,8 @@ fn handle_client_event<DrainRequests>(
   ev: ClientEvent,
 ) {
   // discard stale kernel events before touching a recycled slot's work
-  guard ev.slot >= 0 && ev.slot < srv.clients.len;
-  guard srv.clients[ev.slot].active && srv.clients[ev.slot].gen == ev.gen;
+  let client = wire::live_client(srv, ev.slot, ev.gen);
+  guard client;
 
   let hup = (ev.flags & linux::EPOLLHUP) != 0;
   if !hup && (ev.flags & linux::EPOLLERR) != 0 {
@@ -185,15 +196,16 @@ fn handle_client_event<DrainRequests>(
   }
 
   let bit = wire::slot_bit(ev.slot);
-  if hup && !srv.clients[ev.slot].peer_hup {
+  let was_closing = client.closing;
+  if hup && !client.peer_hup {
     log::debug("runtime", "client hangup") {
       it.int("client", ev.slot);
     };
-    srv.clients[ev.slot].peer_hup = true;
+    client.peer_hup = true;
     wire::track_close_deadline(srv, ev.slot);
   }
 
-  if !srv.clients[ev.slot].closing {
+  if !was_closing {
     match drain_client_input(srv, rx, tx, state, ev, DrainRequests) {
       Disconnected => { return; },
       Buffered => { srv.buffered_mask = srv.buffered_mask | bit; },

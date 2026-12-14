@@ -48,10 +48,11 @@ fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client
 // - `call` — Request metadata targeting the `xdg_wm_base` to destroy.
 fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if wm_base handle is stale, do nothing
-  guard is_live(state.wm_bases, call.handle);
+  let wm_base = live_slot(state.wm_bases, call.handle);
+  guard wm_base;
 
   // if any xdg_surface created from this wm_base is still alive, post defunct_surfaces error
-  guard state.wm_bases[call.handle.slot].live_surfaces == 0 else {
+  guard wm_base.live_surfaces == 0 else {
     post_error(
       srv,
       tx,
@@ -78,17 +79,11 @@ fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 //
 // Owning `xdg_wm_base` object ID if active, otherwise `fallback_id`.
 fn wm_error_target(state: State&, xdg_handle: Handle, fallback_id: u32) -> u32 {
-  if !is_live(state.xdg_surfaces, xdg_handle) {
-    return fallback_id;
-  }
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  guard xdg_surface else { return fallback_id; }
 
-  let wm_handle = state.xdg_surfaces[xdg_handle.slot].wm_base;
-
-  return if is_live(state.wm_bases, wm_handle) {
-    state.wm_bases[wm_handle.slot].object_id
-  } else {
-    fallback_id
-  };
+  let wm_base = live_slot(state.wm_bases, xdg_surface.wm_base);
+  return if wm_base { wm_base.object_id } else { fallback_id };
 }
 
 // Decodes and executes `xdg_wm_base` requests (`destroy`, `create_positioner`, `get_xdg_surface`, `pong`).

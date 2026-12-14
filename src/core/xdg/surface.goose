@@ -37,9 +37,8 @@ fn validate_new_role(
   desired: SurfaceRole,
 ) -> Handle, bool {
   // if xdg_surface handle is stale, abort without posting an error
-  guard is_live(state.xdg_surfaces, call.handle) else { return Handle {}, false; }
-
-  let xdg_surface .= state.xdg_surfaces[call.handle.slot];
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  guard xdg_surface else { return Handle {}, false; }
 
   // if xdg_surface already has a toplevel or popup role, post already_constructed error
   guard !has_xdg_role(xdg_surface) else {
@@ -48,8 +47,9 @@ fn validate_new_role(
   }
 
   let surface_handle = xdg_surface.surface;
-  if is_live(state.surfaces, surface_handle) {
-    let existing = state.surfaces[surface_handle.slot].role;
+  let surface = live_slot(state.surfaces, surface_handle);
+  if surface {
+    let existing = surface.role;
 
     // if wl_surface was previously assigned a different permanent role, post wm_base.role error
     guard existing == SurfaceRole.None || existing == desired else {
@@ -90,20 +90,20 @@ fn create_xdg_surface(
   guard is_live(state.wm_bases, call.handle);
 
   let surface_handle, surf_ok = resolve_object(srv, state, call.client_slot, req.surface, ObjectKind.Surface);
+  let surface = live_slot(state.surfaces, surface_handle);
 
   // if req.surface is unbound, wrong type, or defunct, post wm_base.role error
-  guard surf_ok else {
+  guard surf_ok && surface else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "invalid wl_surface");
     return;
   }
 
   // if wl_surface already owns an xdg_surface, post wm_base.role error
-  guard !is_set(state.surfaces[surface_handle.slot].xdg_surface) else {
+  guard !is_set(surface.xdg_surface) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "wl_surface already has an xdg_surface");
     return;
   }
 
-  let surface .= state.surfaces[surface_handle.slot];
   guard !is_set(surface.image) && !is_live(state.shm_buffers, surface.attachment.buffer) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_INVALID_SURFACE_STATE, "surface already has a buffer");
     return;
@@ -140,8 +140,12 @@ fn create_xdg_surface(
   reset_role_state(xdg_surface);
   state.live_xdg_surfaces += 1;
 
-  state.surfaces[surface_handle.slot].xdg_surface = handle;
-  state.wm_bases[call.handle.slot].live_surfaces += 1;
+  surface.xdg_surface = handle;
+
+  let wm_base = live_slot(state.wm_bases, call.handle);
+  if wm_base {
+    wm_base.live_surfaces += 1;
+  }
 }
 
 // Destroys an `xdg_surface` after verifying its toplevel or popup role object was already destroyed,
@@ -155,25 +159,26 @@ fn create_xdg_surface(
 // - `call` — Request metadata targeting the `xdg_surface` to destroy.
 fn destroy_xdg_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if xdg_surface handle is stale, do nothing
-  guard is_live(state.xdg_surfaces, call.handle);
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  guard xdg_surface;
 
-  let surface_handle = state.xdg_surfaces[call.handle.slot].surface;
-  let wm_handle = state.xdg_surfaces[call.handle.slot].wm_base;
+  let surface_handle = xdg_surface.surface;
+  let wm_handle = xdg_surface.wm_base;
 
   // if a toplevel or popup role object is still attached, post defunct_role_object error
-  guard !has_xdg_role(state.xdg_surfaces[call.handle.slot]) else {
+  guard !has_xdg_role(xdg_surface) else {
     post_error(srv, tx, call, xdg::SURFACE_ERROR_DEFUNCT_ROLE_OBJECT, "xdg_surface destroyed before its role object");
     return;
   }
 
-  if is_live(state.surfaces, surface_handle)
-    && same_handle(state.surfaces[surface_handle.slot].xdg_surface, call.handle)
-  {
-    state.surfaces[surface_handle.slot].xdg_surface = Handle {};
+  let surface = live_slot(state.surfaces, surface_handle);
+  if surface && same_handle(surface.xdg_surface, call.handle) {
+    surface.xdg_surface = Handle {};
   }
 
-  if is_live(state.wm_bases, wm_handle) && state.wm_bases[wm_handle.slot].live_surfaces > 0 {
-    state.wm_bases[wm_handle.slot].live_surfaces -= 1;
+  let wm_base = live_slot(state.wm_bases, wm_handle);
+  if wm_base && wm_base.live_surfaces > 0 {
+    wm_base.live_surfaces -= 1;
   }
 
   release_slot(state.xdg_surfaces, state.free_xdg_surfaces, state.live_xdg_surfaces, call.handle);
@@ -198,9 +203,8 @@ fn stage_window_geometry(
   req: xdg::SurfaceSetWindowGeometry,
 ) {
   // if xdg_surface handle is stale, do nothing
-  guard is_live(state.xdg_surfaces, call.handle);
-
-  let xdg_surface .= state.xdg_surfaces[call.handle.slot];
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  guard xdg_surface;
 
   // if no toplevel or popup role has been constructed yet, post not_constructed error
   guard has_xdg_role(xdg_surface) else {

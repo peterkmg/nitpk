@@ -71,8 +71,11 @@ fn pread_once(fd: i32, buf: u8[:], offset: i64) -> i64 {
   guard fd >= 0 && offset >= 0 else { return -1; }
   guard buf.len > 0 else { return 0; }
 
+  let len = buf.len as u64;
+  let head .= buf[0];
+
   loop {
-    let n = pread(fd, buf[0], buf.len as u64, offset);
+    let n = pread(fd, head, len, offset);
     if n >= 0 {
       return n;
     }

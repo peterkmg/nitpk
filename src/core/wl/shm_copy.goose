@@ -26,7 +26,7 @@ enum ShmCopyStatus {
 // `ShmCopyStatus.Ok` when every byte of `dst` was read.
 // `ShmCopyStatus.BackingTruncated` if EOF (`0`) occurred before `dst` filled.
 // `ShmCopyStatus.ReadError` if `ReadAt` failed or returned an out-of-range length.
-fn read_exact_at<ReadAt>(fd: i32, dst: u8[:], file_offset: i64) -> ShmCopyStatus {
+checkfree fn read_exact_at<ReadAt>(fd: i32, dst: u8[:], file_offset: i64) -> ShmCopyStatus {
   var done: i64 = 0;
 
   while done < dst.len {
@@ -58,16 +58,24 @@ fn read_exact_at<ReadAt>(fd: i32, dst: u8[:], file_offset: i64) -> ShmCopyStatus
 // **Returns**
 //
 // `ShmCopyStatus.Ok`, `BackingTruncated`, or `ReadError`.
-fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) -> ShmCopyStatus {
+checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) -> ShmCopyStatus {
   if buf.stride == row_bytes {
     return read_exact_at(fd, dst, buf.offset, ReadAt);
   }
 
-  for y in buf.height as i64 {
-    let dst_off = y * row_bytes;
-    let src_off = buf.offset + y * buf.stride;
-    let status = read_exact_at(fd, dst[dst_off..dst_off + row_bytes], src_off, ReadAt);
+  guard row_bytes > 0 else { return ShmCopyStatus.ReadError; }
+
+  var rem = dst;
+  var src_off: i64 = buf.offset;
+
+  for _ in buf.height as i64 {
+    guard rem.len >= row_bytes else { return ShmCopyStatus.ReadError; }
+
+    let status = read_exact_at(fd, rem[..row_bytes], src_off, ReadAt);
     guard status == ShmCopyStatus.Ok else { return status; }
+
+    rem = rem[row_bytes..];
+    src_off += buf.stride;
   }
 
   return ShmCopyStatus.Ok;
@@ -92,15 +100,18 @@ fn copy_shm_buffer_with<ReadAt>(
   buffer_handle: Handle,
   client_gen: u32,
 ) -> Handle, ShmCopyStatus {
-  guard is_live(state.shm_buffers, buffer_handle) else { return Handle {}, ShmCopyStatus.InvalidBuffer; }
+  let buf_entry = live_slot(state.shm_buffers, buffer_handle);
+  guard buf_entry else { return Handle {}, ShmCopyStatus.InvalidBuffer; }
 
-  let buf = state.shm_buffers[buffer_handle.slot];
-  guard is_live(state.shm_backings, buf.backing) else { return Handle {}, ShmCopyStatus.InvalidBuffer; }
+  let buf = buf_entry;
+  let backing = live_slot(state.shm_backings, buf.backing);
+  guard backing else { return Handle {}, ShmCopyStatus.InvalidBuffer; }
 
-  let backing = state.shm_backings[buf.backing.slot];
   guard backing.fd >= 0 else { return Handle {}, ShmCopyStatus.InvalidBuffer; }
 
-  let end_offset, layout_ok = validate_shm_layout(buf.offset, buf.width, buf.height, buf.stride, backing.size);
+  let backing_fd = backing.fd;
+  let backing_size = backing.size;
+  let end_offset, layout_ok = validate_shm_layout(buf.offset, buf.width, buf.height, buf.stride, backing_size);
   guard layout_ok else { return Handle {}, ShmCopyStatus.OutOfRange; }
 
   let row_bytes: i64 = buf.width * SHM_BYTES_PER_PIXEL;
@@ -115,7 +126,7 @@ fn copy_shm_buffer_with<ReadAt>(
 
   // detect backing shrink before allocating pixel storage
   var status = linux::FileStatus {};
-  guard linux::fstat(backing.fd, status) == 0 && (status.mode & linux::FILE_TYPE) == linux::REGULAR_FILE else {
+  guard linux::fstat(backing_fd, status) == 0 && (status.mode & linux::FILE_TYPE) == linux::REGULAR_FILE else {
     return Handle {}, ShmCopyStatus.ReadError;
   }
   guard status.size >= end_offset else { return Handle {}, ShmCopyStatus.BackingTruncated; }
@@ -134,7 +145,7 @@ fn copy_shm_buffer_with<ReadAt>(
   }
 
   let read_status = copy_shm_pixels_with(
-    backing.fd,
+    backing_fd,
     pixels.items[pixel_off..pixel_off + copy_bytes],
     buf,
     row_bytes,
@@ -187,13 +198,17 @@ fn post_shm_copy_error(
   buffer_handle: Handle,
   status: ShmCopyStatus,
 ) {
-  guard status != ShmCopyStatus.Ok && is_live(state.shm_buffers, buffer_handle);
+  guard status != ShmCopyStatus.Ok;
 
-  let buf = state.shm_buffers[buffer_handle.slot];
-  guard buf.client_slot >= 0 && buf.client_slot < srv.clients.len && srv.clients[buf.client_slot].active;
+  let buf = live_slot(state.shm_buffers, buffer_handle);
+  guard buf;
 
-  let target_id = if wire::lookup_object(srv, buf.client_slot, buf.object_id) {
-    buf.object_id
+  let client_slot = buf.client_slot;
+  let object_id = buf.object_id;
+  guard client_slot >= 0 && client_slot < srv.clients.len && srv.clients[client_slot].active;
+
+  let target_id = if wire::lookup_object(srv, client_slot, object_id) {
+    object_id
   } else {
     wire::DISPLAY_ID
   };
@@ -202,7 +217,7 @@ fn post_shm_copy_error(
     BackingTruncated => wire::post_error(
       srv,
       tx,
-      buf.client_slot,
+      client_slot,
       target_id,
       wl::SHM_ERROR_INVALID_FD,
       "shm backing file truncated during read",
@@ -210,7 +225,7 @@ fn post_shm_copy_error(
     ReadError => wire::post_error(
       srv,
       tx,
-      buf.client_slot,
+      client_slot,
       target_id,
       wl::SHM_ERROR_INVALID_FD,
       "shm backing read failed",
@@ -218,7 +233,7 @@ fn post_shm_copy_error(
     LimitExceeded => wire::post_error(
       srv,
       tx,
-      buf.client_slot,
+      client_slot,
       wire::DISPLAY_ID,
       wl::DISPLAY_ERROR_NO_MEMORY,
       "shm copy memory limit exceeded",
@@ -226,7 +241,7 @@ fn post_shm_copy_error(
     OutOfRange => wire::post_error(
       srv,
       tx,
-      buf.client_slot,
+      client_slot,
       target_id,
       wl::SHM_ERROR_INVALID_STRIDE,
       "shm buffer layout out of range",
@@ -255,15 +270,17 @@ fn send_shm_buffer_release(
   state: State&,
   buffer_handle: Handle,
 ) -> bool {
-  guard is_live(state.shm_buffers, buffer_handle) else { return false; }
+  let buf = live_slot(state.shm_buffers, buffer_handle);
+  guard buf else { return false; }
 
-  let buf = state.shm_buffers[buffer_handle.slot];
-  guard buf.client_slot >= 0 && buf.client_slot < srv.clients.len else { return false; }
-  guard srv.clients[buf.client_slot].active && !srv.clients[buf.client_slot].closing else { return false; }
-  guard wire::lookup_object(srv, buf.client_slot, buf.object_id) else { return false; }
+  let client_slot = buf.client_slot;
+  let object_id = buf.object_id;
+  guard client_slot >= 0 && client_slot < srv.clients.len else { return false; }
+  guard srv.clients[client_slot].active && !srv.clients[client_slot].closing else { return false; }
+  guard wire::lookup_object(srv, client_slot, object_id) else { return false; }
 
-  wl::send_buffer_release(srv.out_buf, buf.object_id);
-  wire::queue_events(srv, tx, buf.client_slot);
+  wl::send_buffer_release(srv.out_buf, object_id);
+  wire::queue_events(srv, tx, client_slot);
 
   return true;
 }

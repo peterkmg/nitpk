@@ -105,12 +105,12 @@ fn commit_shm_image(
 //
 // Valid `PixelView` with dimensions, format, stride, and bytes, or an empty invalid `PixelView` if stale.
 fn view_shm_image(state: State&, handle: Handle) -> PixelView {
-  guard is_live(state.shm_images, handle) else { return PixelView {}; }
+  let img = live_slot(state.shm_images, handle);
+  guard img else { return PixelView {}; }
 
   let pixels = state.pixels;
   guard pixels else { return PixelView {}; }
 
-  let img = state.shm_images[handle.slot];
   return PixelView {
     valid: true,
     format: img.format,
@@ -132,9 +132,10 @@ fn view_shm_image(state: State&, handle: Handle) -> PixelView {
 //
 // `true` if retained, `false` if `handle` is stale.
 fn retain_shm_image(state: State&, handle: Handle) -> bool {
-  guard is_live(state.shm_images, handle) else { return false; }
+  let img = live_slot(state.shm_images, handle);
+  guard img else { return false; }
 
-  state.shm_images[handle.slot].ref_count += 1;
+  img.ref_count += 1;
   return true;
 }
 
@@ -149,12 +150,12 @@ fn retain_shm_image(state: State&, handle: Handle) -> bool {
 //
 // `true` if a live reference was released, `false` if `handle` was stale.
 fn release_shm_image(state: State&, handle: Handle) -> bool {
-  guard is_live(state.shm_images, handle) else { return false; }
+  let img = live_slot(state.shm_images, handle);
+  guard img else { return false; }
 
   let pixels = state.pixels;
   guard pixels else { return false; }
 
-  let img .= state.shm_images[handle.slot];
   if img.ref_count > 1 {
     img.ref_count -= 1;
     return true;

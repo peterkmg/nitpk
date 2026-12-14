@@ -180,14 +180,18 @@ fn complete_ready_batches(
   batch: core::Handle,
   time_ms: u32,
 ) {
-  guard core::is_live(state.frame_batches, batch) && state.frame_batches[batch.slot].detached else {
+  let initial = core::live_slot(state.frame_batches, batch);
+  guard initial && initial.detached else {
     rt.stats.completions_stale += 1;
     return;
   }
 
   var current = batch;
   loop {
-    let next = state.frame_batches[current.slot].next;
+    let entry = core::live_slot(state.frame_batches, current);
+    guard entry else { return; }
+
+    let next = entry.next;
     match core::complete_frame_batch(srv, tx, state, current, time_ms) {
       Delivered => { rt.stats.completions_delivered += 1; },
       Held => { return; },
@@ -198,7 +202,8 @@ fn complete_ready_batches(
       },
     }
 
-    guard core::is_live(state.frame_batches, next) && state.frame_batches[next.slot].ready;
+    let following = core::live_slot(state.frame_batches, next);
+    guard following && following.ready else { return; }
 
     current = next;
   }
@@ -224,7 +229,8 @@ fn retire_all_completions(state: core::State&, rt: Loop&) {
   for &item in rt.completions {
     match item.kind {
       FrameBatch frame => {
-        if core::is_live(state.frame_batches, frame.batch) && state.frame_batches[frame.batch.slot].detached {
+        let entry = core::live_slot(state.frame_batches, frame.batch);
+        if entry && entry.detached {
           core::release_frame_batch(state, frame.batch);
         }
       },

@@ -25,9 +25,10 @@ fn resolve_popup_positioner(
   pos_obj_id: u32,
 ) -> Handle, bool {
   let positioner_handle, pos_ok = resolve_object(srv, state, call.client_slot, pos_obj_id, ObjectKind.XdgPositioner);
+  let positioner = live_slot(state.positioners, positioner_handle);
 
   // if positioner is missing, wrong type, defunct, or incomplete, post invalid_positioner error
-  guard pos_ok && is_positioner_complete(state.positioners[positioner_handle.slot]) else {
+  guard pos_ok && positioner && is_positioner_complete(positioner) else {
     wire::post_error(
       srv,
       tx,
@@ -126,7 +127,9 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
   // if parent validation failed, error was already posted so return
   guard parent_ok;
 
-  let positioner .= state.positioners[positioner_handle.slot];
+  let positioner = live_slot(state.positioners, positioner_handle);
+  guard positioner;
+
   let popup_x, popup_y = popup_position(positioner);
   let popup_rect = geom::rect(popup_x, popup_y, positioner.width, positioner.height);
 
@@ -157,9 +160,14 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
     },
   );
 
-  state.xdg_surfaces[call.handle.slot].popup = handle;
-  if is_live(state.surfaces, surface_handle) {
-    state.surfaces[surface_handle.slot].role = SurfaceRole.XdgPopup;
+  let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
+  if xdg_surface {
+    xdg_surface.popup = handle;
+  }
+
+  let surface = live_slot(state.surfaces, surface_handle);
+  if surface {
+    surface.role = SurfaceRole.XdgPopup;
   }
 
   log::debug("core", "created popup") {
@@ -186,7 +194,11 @@ fn emit_popup_configure(
   xdg_handle: Handle,
   popup_handle: Handle,
 ) {
-  let rect = state.popups[popup_handle.slot].rect;
+  let initial = live_slot(state.popups, popup_handle);
+  guard initial;
+
+  let rect = initial.rect;
+  let popup_id = initial.object_id;
   let serial, ok = begin_configure(state, xdg_handle, XdgConfigure {
     rect: rect,
     ..
@@ -195,8 +207,7 @@ fn emit_popup_configure(
   // if unacked serial queue is full, configure was marked deferred so return
   guard ok;
 
-  let popup .= state.popups[popup_handle.slot];
-  xdg::send_popup_configure(srv.out_buf, popup.object_id, rect.x, rect.y, rect.width, rect.height);
+  xdg::send_popup_configure(srv.out_buf, popup_id, rect.x, rect.y, rect.width, rect.height);
   finish_configure(srv, tx, state, client_slot, xdg_handle, serial);
 }
 
@@ -211,9 +222,10 @@ fn emit_popup_configure(
 // - `call` — Request metadata targeting the `xdg_popup` to destroy.
 fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   // if popup handle is stale, do nothing
-  guard is_live(state.popups, call.handle);
+  let popup = live_slot(state.popups, call.handle);
+  guard popup;
 
-  let xdg_handle = state.popups[call.handle.slot].xdg_surface;
+  let xdg_handle = popup.xdg_surface;
 
   // enforce topmost-popup destruction order: no active child popup may reference this surface
   for other in state.popups {
@@ -231,12 +243,12 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     }
   }
 
-  if is_live(state.xdg_surfaces, xdg_handle)
-    && same_handle(state.xdg_surfaces[xdg_handle.slot].popup, call.handle)
-  {
-    clear_surface_content(state, state.xdg_surfaces[xdg_handle.slot].surface);
-    state.xdg_surfaces[xdg_handle.slot].popup = Handle {};
-    reset_role_state(state.xdg_surfaces[xdg_handle.slot]);
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  if xdg_surface && same_handle(xdg_surface.popup, call.handle) {
+    let surface_handle = xdg_surface.surface;
+    xdg_surface.popup = Handle {};
+    reset_role_state(xdg_surface);
+    clear_surface_content(state, surface_handle);
   }
 
   release_slot(state.popups, state.free_popups, state.live_popups, call.handle);

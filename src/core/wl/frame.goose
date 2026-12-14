@@ -10,23 +10,31 @@ import .repaint;
 // - `state` — Core state owning the surface and its batch list.
 // - `batch` — Live batch linked into a live surface.
 fn unlink_surface_batch(state: State&, batch: Handle) {
-  let surface = state.frame_batches[batch.slot].surface;
-  let prev = state.frame_batches[batch.slot].prev;
-  let next = state.frame_batches[batch.slot].next;
+  let entry = live_slot(state.frame_batches, batch);
+  guard entry;
 
-  if is_set(prev) {
-    state.frame_batches[prev.slot].next = next;
+  let surface_handle = entry.surface;
+  let prev = entry.prev;
+  let next = entry.next;
+
+  let surface = live_slot(state.surfaces, surface_handle);
+  guard surface;
+
+  let prev_batch = live_slot(state.frame_batches, prev);
+  if prev_batch {
+    prev_batch.next = next;
   } else {
-    state.surfaces[surface.slot].first_batch = next;
+    surface.first_batch = next;
   }
 
-  if is_set(next) {
-    state.frame_batches[next.slot].prev = prev;
+  let next_batch = live_slot(state.frame_batches, next);
+  if next_batch {
+    next_batch.prev = prev;
   } else {
-    state.surfaces[surface.slot].last_batch = prev;
+    surface.last_batch = prev;
   }
 
-  state.surfaces[surface.slot].batch_count -= 1;
+  surface.batch_count -= 1;
 }
 
 // Compacts retired batch handles out of `state.frame_queue` in place.
@@ -63,14 +71,21 @@ fn compact_frame_queue(state: State&) {
 // - `batch` — Generation-checked committed batch handle to release.
 fn release_frame_batch(state: State&, batch: Handle) {
   // if batch handle is stale, ignore release
-  guard is_live(state.frame_batches, batch);
+  let entry = live_slot(state.frame_batches, batch);
+  guard entry;
 
-  if state.frame_batches[batch.slot].callbacks.len > 0
-    && is_live(state.surfaces, state.frame_batches[batch.slot].surface) {
-      unlink_surface_batch(state, batch);
+  let has_callbacks = entry.callbacks.len > 0;
+  let surface_handle = entry.surface;
+
+  if has_callbacks && is_live(state.surfaces, surface_handle) {
+    unlink_surface_batch(state, batch);
   }
 
-  state.frame_batches[batch.slot].callbacks.clear();
+  let cleared = live_slot(state.frame_batches, batch);
+  if cleared {
+    cleared.callbacks.clear();
+  }
+
   release_slot(state.frame_batches, state.free_frame_batches, state.live_frame_batches, batch);
 }
 
@@ -113,19 +128,28 @@ fn retire_surface_callbacks(
   notify_client: bool,
 ) {
   // if surface handle is stale, nothing to retire
-  guard is_live(state.surfaces, surface);
+  let initial = live_slot(state.surfaces, surface);
+  guard initial;
 
   // detached submissions retain their own slots, but lose all callback authority
-  var handle = state.surfaces[surface.slot].first_batch;
-  while is_live(state.frame_batches, handle) {
-    let next = state.frame_batches[handle.slot].next;
+  var handle = initial.first_batch;
+  loop {
+    let entry = live_slot(state.frame_batches, handle);
+    guard entry else { break; }
+
+    let next = entry.next;
+    let detached = entry.detached;
     if notify_client {
-      retire_callback_ids(srv, tx, client_slot, state.frame_batches[handle.slot].callbacks);
+      retire_callback_ids(srv, tx, client_slot, entry.callbacks);
     }
 
-    if state.frame_batches[handle.slot].detached {
+    if detached {
       unlink_surface_batch(state, handle);
-      state.frame_batches[handle.slot].callbacks.clear();
+
+      let remaining = live_slot(state.frame_batches, handle);
+      if remaining {
+        remaining.callbacks.clear();
+      }
     } else {
       release_frame_batch(state, handle);
     }
@@ -133,12 +157,15 @@ fn retire_surface_callbacks(
     handle = next;
   }
 
-  if notify_client {
-    retire_callback_ids(srv, tx, client_slot, state.surfaces[surface.slot].pending_frame_cbs);
-    wire::queue_events(srv, tx, client_slot);
-  }
+  let final_surface = live_slot(state.surfaces, surface);
+  if final_surface {
+    if notify_client {
+      retire_callback_ids(srv, tx, client_slot, final_surface.pending_frame_cbs);
+      wire::queue_events(srv, tx, client_slot);
+    }
 
-  state.surfaces[surface.slot].pending_frame_cbs.clear();
+    final_surface.pending_frame_cbs.clear();
+  }
 
   if state.live_frame_batches == 0 {
     state.frame_queue.clear();
@@ -191,11 +218,13 @@ fn init_frame_batch(
 // `true` if all pending callbacks were queued or the surface had none.
 // `false` for a stale surface or after posting a batch limit error.
 fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) -> bool {
-  guard is_live(state.surfaces, call.handle) else { return false; }
-  if state.surfaces[call.handle.slot].pending_frame_cbs.len == 0 { return true; }
+  let initial = live_slot(state.surfaces, call.handle);
+  guard initial else { return false; }
+
+  if initial.pending_frame_cbs.len == 0 { return true; }
 
   // enforce bounded per-surface and global committed batch limits
-  guard state.surfaces[call.handle.slot].batch_count < MAX_SURFACE_FRAME_BATCHES
+  guard initial.batch_count < MAX_SURFACE_FRAME_BATCHES
     && state.live_frame_batches < MAX_FRAME_BATCHES else {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "too many committed frame callbacks");
       return false;
@@ -213,10 +242,12 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
   }
 
   let client = make_handle(call.client_slot, srv.clients[call.client_slot].gen);
-  let surface .= state.surfaces[call.handle.slot];
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface else { return false; }
 
-  if is_set(surface.last_batch) {
-    state.frame_batches[surface.last_batch.slot].next = handle;
+  let prev_batch = live_slot(state.frame_batches, surface.last_batch);
+  if prev_batch {
+    prev_batch.next = handle;
   } else {
     surface.first_batch = handle;
   }

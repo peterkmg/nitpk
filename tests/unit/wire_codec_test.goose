@@ -168,6 +168,11 @@ fn test_begin_finish_msg_and_rollback(t: goosetest::Test&) {
   out.resize(big_start + wire::MAX_MSG_BYTES + 4, 0);
   t.assert_false(wire::finish_msg(out, big_start));
   t.assert_eq(12, out.len);
+
+  // out-of-range start offsets fail without modifying existing bytes
+  t.assert_false(wire::finish_msg(out, -1));
+  t.assert_false(wire::finish_msg(out, out.len + 1));
+  t.assert_eq(12, out.len);
 }
 
 fn test_client_tags_and_error_reserve(t: goosetest::Test&) {

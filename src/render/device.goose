@@ -133,8 +133,11 @@ fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i
 // **Returns**
 //
 // First compatible memory type index, or -1 if none qualifies.
-fn find_memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
-  for i in device.memory_count as i64 {
+checkfree fn find_memory_type(device: const Device&, bits: u32, required: u32) -> i64 {
+  let count = device.memory_count as i64;
+  guard count <= device.memory_flags.len else { return -1; }
+
+  for i in count {
     if ((bits >> i) & 1) != 0 && (device.memory_flags[i] & required) == required {
       return i;
     }

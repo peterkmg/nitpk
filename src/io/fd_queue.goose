@@ -25,13 +25,16 @@ fn fd_count(queue: FdQueue&) -> i64 { queue.fds.len - queue.head }
 // **Parameters**
 //
 // - `queue` — File descriptor queue to compact in place.
-fn compact_fd_queue(queue: FdQueue&) {
-  // if head is already at 0, nothing to shift
-  guard queue.head > 0;
+checkfree fn compact_fd_queue(queue: FdQueue&) {
+  let head = queue.head;
+  let len = queue.fds.len;
 
-  let remain = queue.fds.len - queue.head;
-  for i in remain {
-    queue.fds[i] = queue.fds[queue.head + i];
+  // if head is already at 0 or out of range, nothing to shift
+  guard head > 0 && head <= len;
+
+  let remain = len - head;
+  if remain > 0 {
+    queue.fds[..remain].move_from(queue.fds[head..len]);
   }
 
   queue.fds.resize(remain, -1);
@@ -81,15 +84,20 @@ fn push_fd(queue: FdQueue&, fd: i32) -> bool {
 // **Returns**
 //
 // Popped descriptor and `true` on success, or `(-1, false)` when `queue` is empty.
-fn pop_fd(queue: FdQueue&) -> i32, bool {
-  // if queue is empty, return -1 and false
-  guard queue.head < queue.fds.len else { return -1, false; }
+checkfree fn pop_fd(queue: FdQueue&) -> i32, bool {
+  let head = queue.head;
 
-  let fd = queue.fds[queue.head];
-  queue.head += 1;
-  if queue.head == queue.fds.len {
+  // if queue is empty, return -1 and false
+  guard head >= 0 && head < queue.fds.len else { return -1, false; }
+
+  let fd = queue.fds[head];
+  let next_head = head + 1;
+
+  if next_head == queue.fds.len {
     queue.fds.clear();
     queue.head = 0;
+  } else {
+    queue.head = next_head;
   }
 
   return fd, true;

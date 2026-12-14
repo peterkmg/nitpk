@@ -20,19 +20,21 @@ fn set_toplevel_flag(
   enabled: bool,
 ) {
   // if toplevel handle is stale, do nothing
-  guard is_live(state.toplevels, call.handle);
+  let top = live_slot(state.toplevels, call.handle);
+  guard top;
 
   match flag {
     Maximized => {
-      state.toplevels[call.handle.slot].requested_maximized = enabled;
+      top.requested_maximized = enabled;
     },
     Fullscreen => {
-      state.toplevels[call.handle.slot].requested_fullscreen = enabled;
+      top.requested_fullscreen = enabled;
     },
   }
 
-  let xdg_handle = state.toplevels[call.handle.slot].xdg_surface;
-  if is_live(state.xdg_surfaces, xdg_handle) && state.xdg_surfaces[xdg_handle.slot].initial_commit_done {
+  let xdg_handle = top.xdg_surface;
+  let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
+  if xdg_surface && xdg_surface.initial_commit_done {
     emit_toplevel_configure(srv, tx, state, call.client_slot, xdg_handle, call.handle);
   }
 }
@@ -57,7 +59,8 @@ fn stage_size_limit(
   size: geom::Size,
 ) {
   // if toplevel handle is stale, do nothing
-  guard is_live(state.toplevels, call.handle);
+  let toplevel = live_slot(state.toplevels, call.handle);
+  guard toplevel;
 
   // if size hint width or height is negative, post invalid_size error
   guard size.width >= 0 && size.height >= 0 else {
@@ -65,7 +68,6 @@ fn stage_size_limit(
     return;
   }
 
-  let toplevel .= state.toplevels[call.handle.slot];
   match bound {
     Min => {
       toplevel.pending_limits.minimum = size;
@@ -111,10 +113,11 @@ fn validate_resize_edge(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, edg
 // - `parent_obj_id` — Wayland object ID of the parent `xdg_toplevel` (`0` clears parent).
 fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, parent_obj_id: u32) {
   // if toplevel handle is stale, do nothing
-  guard is_live(state.toplevels, call.handle);
+  let initial = live_slot(state.toplevels, call.handle);
+  guard initial;
 
   if parent_obj_id == 0 {
-    state.toplevels[call.handle.slot].parent = Handle {};
+    initial.parent = Handle {};
     return;
   }
 
@@ -128,21 +131,24 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
 
   // walk the ancestor chain to reject self-parenting or cycles before mutating parent
   var cursor = parent_handle;
-  while is_live(state.toplevels, cursor) {
+  loop {
+    let ancestor = live_slot(state.toplevels, cursor);
+    guard ancestor else { break; }
+
     if same_handle(cursor, call.handle) {
       post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "parent cycle detected");
       return;
     }
 
-    cursor = state.toplevels[cursor.slot].parent;
+    cursor = ancestor.parent;
   }
 
   // an unmapped parent acts as null, even if it maps again later
-  state.toplevels[call.handle.slot].parent = if is_toplevel_mapped(state, parent_handle) {
-    parent_handle
-  } else {
-    Handle {}
-  };
+  let mapped = is_toplevel_mapped(state, parent_handle);
+  let top = live_slot(state.toplevels, call.handle);
+  guard top;
+
+  top.parent = if mapped { parent_handle } else { Handle {} };
 }
 
 // Decodes and executes state-toggle and metadata requests on an `xdg_toplevel`.

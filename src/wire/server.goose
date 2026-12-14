@@ -299,6 +299,28 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
   }
 }
 
+// Resolves a client slot and generation counter to a mutable nullable `Client` reference.
+//
+// **Parameters**
+//
+// - `srv` — Server owning the client table.
+// - `slot` — Zero-based client slot index.
+// - `gen` — Expected non-zero connection generation counter.
+//
+// **Returns**
+//
+// Live reference to the matching client slot.
+// `null` if the slot is out of range, inactive, or belongs to another generation.
+checkfree inline fn live_client(srv: Server&, slot: i32, gen: u32) -> Client? {
+  let idx = slot as i64;
+  guard gen != 0 && idx >= 0 && idx < srv.clients.len else { return null; }
+
+  let client .= srv.clients[idx];
+  guard client.active && client.gen == gen else { return null; }
+
+  return client;
+}
+
 // Returns the single-bit mask corresponding to a valid client slot (`0..MAX_CLIENTS`).
 //
 // **Parameters**

@@ -30,19 +30,28 @@ struct Snapshot {
 fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> Snapshot {
   guard core::is_surface_visible(state, surface) else { return Snapshot {}; }
 
-  let current .= state.surfaces[surface.slot];
+  let current = core::live_slot(state.surfaces, surface);
+  guard current else { return Snapshot {}; }
+
   if core::same_handle(last.surface, surface) && last.commit == current.commit_seq {
     return Snapshot {};
   }
 
-  guard core::retain_shm_image(state, current.image) else { return Snapshot {}; }
+  let image_handle = current.image;
+  let commit = current.commit_seq;
+  let offset_x = current.offset_x;
+  let offset_y = current.offset_y;
 
-  let image .= state.shm_images[current.image.slot];
+  guard core::retain_shm_image(state, image_handle) else { return Snapshot {}; }
+
+  let image = core::live_slot(state.shm_images, image_handle);
+  guard image else { return Snapshot {}; }
+
   return Snapshot {
     surface: surface,
-    commit: current.commit_seq,
-    image: current.image,
-    bounds: geom::rect(current.offset_x, current.offset_y, image.width, image.height),
+    commit: commit,
+    image: image_handle,
+    bounds: geom::rect(offset_x, offset_y, image.width, image.height),
   };
 }
 

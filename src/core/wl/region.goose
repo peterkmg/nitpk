@@ -49,9 +49,10 @@ fn create_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 // `true` if the resource was released.
 // `false` for a stale handle.
 fn release_region(state: State&, handle: Handle) -> bool {
-  guard is_live(state.regions, handle) else { return false; }
+  let region = live_slot(state.regions, handle);
+  guard region else { return false; }
 
-  geom::clear_region(state.regions[handle.slot].value);
+  geom::clear_region(region.value);
   release_slot(state.regions, state.free_regions, state.live_regions, handle);
 
   return true;
@@ -107,10 +108,10 @@ fn dispatch_region(
     _ => { return DispatchResult.BadOpcode; },
   };
 
-  guard is_live(state.regions, call.handle) else { return DispatchResult.Ok; }
+  let region = live_slot(state.regions, call.handle);
+  guard region else { return DispatchResult.Ok; }
 
-  let value .= state.regions[call.handle.slot].value;
-  if !geom::apply_region_rect(value, op, area) {
+  if !geom::apply_region_rect(region.value, op, area) {
     post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store region");
   }
 

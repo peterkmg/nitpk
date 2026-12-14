@@ -20,6 +20,10 @@ fn test_find_memory_type_checks_mask_and_flags(t: goosetest::Test&) {
   t.assert_eq(31, render::find_memory_type(device, 0x80000002, required));
   t.assert_eq(-1, render::find_memory_type(device, 2, required));
   t.assert_eq(1, render::find_memory_type(device, 2, vk::MEMORY_HOST_VISIBLE));
+
+  // out-of-range memory_count fails cleanly without indexing past memory_flags
+  device.memory_count = 33;
+  t.assert_eq(-1, render::find_memory_type(device, 0xFFFFFFFF, required));
 }
 
 fn test_swapchain_capabilities(t: goosetest::Test&) {
