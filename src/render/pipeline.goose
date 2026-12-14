@@ -1,4 +1,4 @@
-// Device resources for premultiplied textured quads on an offscreen attachment.
+// Device resources for premultiplied textured quads on a color attachment.
 namespace render;
 
 import .target;
@@ -29,12 +29,13 @@ struct QuadPipeline {
 //
 // - `device` — Open graphics device.
 // - `pipeline` — Empty owner populated on success.
+// - `format` — Attachment format shared by the output images.
 //
 // **Returns**
 //
-// `true` when the pipeline can draw to an offscreen RGBA8 target.
+// `true` when the pipeline can draw to the requested target.
 // `false` if occupied, unsupported or construction failed.
-fn open_pipeline(device: const Device&, pipeline: QuadPipeline&) -> bool {
+fn open_pipeline(device: const Device&, pipeline: QuadPipeline&, format: i32 = OFFSCREEN.format) -> bool {
   let handle = device.handle;
   guard handle != 0 && pipeline.handle == 0 else { return false; }
 
@@ -72,7 +73,7 @@ fn open_pipeline(device: const Device&, pipeline: QuadPipeline&) -> bool {
   defer vk::destroy_shader(handle, fragment);
 
   let config = vk::ColorConfig {
-    format: OFFSCREEN.format,
+    format: format,
     topology: vk::TOPOLOGY_TRIANGLE_STRIP,
     src: vk::BLEND_ONE,
     dst: vk::BLEND_ONE_MINUS_SRC_ALPHA,
@@ -147,7 +148,7 @@ fn draw_layers(
 //
 // - `cmd` — Recording command buffer outside a render pass.
 // - `pipeline` — Open textured pipeline.
-// - `target` — Retired image, in color attachment layout when its history is valid.
+// - `target` — Retired offscreen image or acquired presentation image.
 // - `color` — Premultiplied RGBA background.
 // - `quads` — Ordered scene shared by full and partial redraws.
 //

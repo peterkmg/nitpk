@@ -3,6 +3,7 @@ namespace runtime;
 
 import std;
 
+import .nested;
 import src.render.offscreen;
 
 const DEFAULT_FRAME_INTERVAL_NS: i64 = 16_666_667;
@@ -55,6 +56,7 @@ root struct Loop {
   device: render::Device&? = null,
   output: render::Offscreen = render::Offscreen {},
   surface: core::Handle = core::Handle {},
+  link: Handoff = Handoff {},
   recheck_ns: i64 = 0,
 }
 
@@ -298,7 +300,7 @@ fn run_due_work(
     rt.has_repaint_deadline = false;
     rt.next_repaint_ns = 0;
 
-    let delivered = core::deliver_visible_batches(srv, tx, state, time_ms);
+    let delivered = core::deliver_visible_batches(srv, tx, state, time_ms, rt.link.repaint);
     if delivered > 0 {
       rt.has_last_repaint = true;
       rt.last_repaint_ns = now;
@@ -364,7 +366,7 @@ fn retire_all_completions(state: core::State&, rt: Loop&) {
 fn poll_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
   if srv.buffered_mask != 0 || srv.flush_mask != 0 { return 0; }
 
-  let has_frames = core::has_repaint_batches(srv, state);
+  let has_frames = core::has_repaint_batches(srv, state, rt.link.repaint);
   if rt.recheck_ns == 0 && !has_frames && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
     update_repaint_deadline(state, rt, false, 0);
     return -1;

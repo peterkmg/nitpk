@@ -119,6 +119,43 @@ def run_references(client, root):
             probe(client, session)
 
 
+def probe_stopped_parent(client, child, parent_pid):
+    """Check that the child wire loop needs no parent round trip."""
+    os.kill(parent_pid, signal.SIGSTOP)
+    try:
+        deadline = time.monotonic() + 2
+        while "State:\tT" not in Path(f"/proc/{parent_pid}/status").read_text():
+            if time.monotonic() > deadline:
+                raise RuntimeError("Jay did not stop")
+            time.sleep(0.005)
+        start = time.monotonic()
+        subprocess.run([client], env=child, timeout=3, check=True)
+        print(f"Child probe with Jay stopped took {time.monotonic() - start:.3f}s", flush=True)
+    finally:
+        os.kill(parent_pid, signal.SIGCONT)
+
+
+def check_nested_frames(trace):
+    """Require one upload per paced commit and both retirements per submission."""
+    frame_bytes = 1280 * 720 * 4
+    draws = [dict(field.split("=", 1) for field in line.split("submit ", 1)[1].split())
+             for line in trace.splitlines() if "[nested] submit frame=" in line]
+    uploads = [int(draw["commit"]) for draw in draws if int(draw["upload"]) == frame_bytes]
+    # The initial empty xdg commit is outside the 24 samples.
+    if uploads != list(range(2, 26)):
+        raise RuntimeError(f"unexpected SHM upload sequence: {uploads}")
+    if not any(int(draw["prev"]) and 0 < int(draw["drawn"]) < 840 * 600 for draw in draws):
+        raise RuntimeError("no partial redraw on a reused image")
+    if any(int(draws[-1][field]) for field in ("commit", "drawn", "upload")):
+        raise RuntimeError("final submission still references client content")
+    if "retained_bytes=0 batches=0" not in trace:
+        raise RuntimeError("child content or callbacks survived shutdown")
+
+    for event in ("present ns=", "render complete", "present resources retired"):
+        if trace.count(event) != len(draws):
+            raise RuntimeError(f"incomplete frame retirement: {event}")
+
+
 def run_nested(server, client, root):
     """Resize a real parent, suspend its dispatch, then lose it with a queued frame."""
     log = root / "nested.log"
@@ -155,20 +192,32 @@ def run_nested(server, client, root):
             jay("randr", "output", "VO-nitpk", "mode", "980", "736", "60")
             wait_present(980)
             child = {**env, "WAYLAND_DISPLAY": "wayland-nitpk"}
-            os.kill(parent_pid, signal.SIGSTOP)
-            try:
-                deadline = time.monotonic() + 2
-                while "State:\tT" not in Path(f"/proc/{parent_pid}/status").read_text():
-                    if time.monotonic() > deadline:
-                        raise RuntimeError("Jay did not stop")
-                    time.sleep(0.005)
-                start = time.monotonic()
-                subprocess.run([client], env=child, timeout=3, check=True)
-                print(f"Child probe with Jay stopped took {time.monotonic() - start:.3f}s", flush=True)
-            finally:
-                os.kill(parent_pid, signal.SIGCONT)
-            jay("randr", "output", "VO-nitpk", "mode", "840", "636", "60")
-            wait_present(840)
+            with subprocess.Popen([client, "motion", "24"], env=child) as motion:
+                try:
+                    deadline = time.monotonic() + 5
+                    while "commit=7 image=" not in log.read_text(errors="replace"):
+                        if motion.poll() is not None or time.monotonic() > deadline:
+                            raise RuntimeError("no paced child submissions")
+                        time.sleep(0.005)
+
+                    probe_stopped_parent(client, child, parent_pid)
+                    jay("randr", "output", "VO-nitpk", "mode", "840", "636", "60")
+                    wait_present(840)
+                    if motion.wait(timeout=8) != 0:
+                        raise RuntimeError("nested SHM motion failed")
+                finally:
+                    if motion.poll() is None:
+                        motion.kill()
+
+            # Wait for the empty scene after the motion client drops its surface.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                _, _, cleared = log.read_text(errors="replace").partition("latch slot=-1 ")
+                if "present ns=" in cleared:
+                    break
+                time.sleep(0.01)
+            else:
+                raise RuntimeError("disconnect did not clear the output")
             os.kill(parent_pid, signal.SIGTERM)
             if proc.wait(timeout=5) != 1:
                 raise RuntimeError("parent loss should terminate nested mode with an error")
@@ -181,10 +230,8 @@ def run_nested(server, client, root):
         for token in ("Validation Error", "Validation Warning", "VUID-", "SYNC-HAZARD"):
             if token in trace:
                 raise RuntimeError(f"Vulkan diagnostic found: {token}")
-        # Each submitted frame needs both fences, including the last one at shutdown.
-        frames = trace.count("present ns=")
-        if frames != trace.count("render complete") or frames != trace.count("present resources retired"):
-            raise RuntimeError("incomplete frame retirement")
+
+        check_nested_frames(trace)
         for token in ("destroyed swapchain", "destroyed device and surface", "disconnected parent",
                       "live_core_objects=0 live_wire_objects=0 live_clients=0"):
             if token not in trace:

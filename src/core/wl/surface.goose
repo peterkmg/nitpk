@@ -1,6 +1,70 @@
 // Lifecycle handlers and dispatchers for wl_compositor and wl_surface.
 namespace core;
 
+// Updates repaint visibility for a live surface so invisible surfaces hold committed frame batches.
+//
+// **Parameters**
+//
+// - `state` — Core state owning the surface pool.
+// - `surface` — Generation-checked surface handle.
+// - `visible` — `true` when the surface is eligible for repaint opportunities, `false` when hidden.
+//
+// **Returns**
+//
+// `true` if the surface handle was live and updated, `false` otherwise.
+fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
+  // if surface handle is stale, report failure
+  guard is_live(state.surfaces, surface) else { return false; }
+
+  state.surfaces[surface.slot].visible = visible;
+  return true;
+}
+
+// Reports whether a live surface is currently eligible to receive repaint frame callbacks.
+//
+// **Parameters**
+//
+// - `state` — Core state owning the surface pool.
+// - `surface` — Generation-checked surface handle.
+//
+// **Returns**
+//
+// `true` if the surface is live and visible, `false` otherwise.
+fn is_surface_visible(state: State&, surface: Handle) -> bool {
+  guard is_live(state.surfaces, surface) else { return false; }
+
+  let target .= state.surfaces[surface.slot];
+  if target.role == SurfaceRole.None { return target.visible; }
+
+  return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
+}
+
+// Optional output restriction for mapped surfaces. Role-free probes remain independent.
+struct Repaint {
+  restricted: bool = false,
+  surface: Handle = Handle {},
+  commit: u64 = 0,
+}
+
+// Checks visibility and output capacity for this surface revision.
+//
+// **Parameters**
+//
+// - `state` — Surface and image pools.
+// - `surface` — Batch owner.
+// - `repaint` — Latest revision accepted by the selected output.
+//
+// **Returns**
+//
+// `true` for an eligible surface.
+// `false` for stale, hidden or pending content.
+fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
+  guard is_surface_visible(state, surface) else { return false; }
+  let current .= state.surfaces[surface.slot];
+  return !repaint.restricted || current.role == SurfaceRole.None
+    || (same_handle(surface, repaint.surface) && current.commit_seq == repaint.commit);
+}
+
 // Content change requested by the last attach since commit.
 enum AttachmentKind {
   Unchanged,

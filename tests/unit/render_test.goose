@@ -66,6 +66,7 @@ fn test_swapchain_capabilities(t: goosetest::Test&) {
   t.assert_eq(500, config.height);
   t.assert_eq(3, config.count);
   t.assert_eq(vk::FIFO, config.mode);
+  t.assert_eq(0, config.clipped);
 
   let valid = config;
   t.assert_false(render::choose_config(caps, formats[1..2], 400, 300, config));
@@ -104,7 +105,7 @@ fn test_rejected_present_still_owns_its_wait(t: goosetest::Test&) {
   var out = render::Presenter {};
   out.queued = true;
   t.assert_false(render::replace_swapchain(device, out, 700, 500));
-  t.assert_true(render::present_pattern(device, out) == render::FrameResult.Failed);
+  t.assert_true(render::present_scene(device, out) == render::FrameResult.Failed);
 }
 
 fn test_visible_pixel_span(t: goosetest::Test&) {

@@ -3,6 +3,7 @@ namespace render;
 
 import os;
 
+import .composition;
 import .target;
 import src.scene.damage;
 
@@ -18,6 +19,7 @@ enum FrameResult {
 
 // Swapchain images are borrowed. Their views and synchronization objects are ours.
 root struct Presenter {
+  scene: Composition = Composition {},
   chain: vk::Swapchain = 0,
   width: u32 = 0,
   height: u32 = 0,
@@ -55,6 +57,32 @@ fn open_presenter(device: const Device&, out: Presenter&) -> bool {
   return opened;
 }
 
+// Waits for accepted commands independently of presentation and image reuse.
+//
+// **Parameters**
+//
+// - `handle` — Logical device.
+// - `out` — Presenter with zero or one outstanding submission.
+//
+// **Returns**
+//
+// `true` if no GPU reader remains.
+// `false` on a fence error.
+fn retire_render(handle: vk::Device, out: Presenter&) -> bool {
+  if !out.submitted { return true; }
+  guard check_result("render fence", vk::wait_fence(handle, out.rendered, vk::WAIT_FOREVER)) else { return false; }
+  out.submitted = false;
+
+  if log::enabled(log::Level.Debug) {
+    var line = log::begin(log::Level.Debug, "nested");
+    log::text(line, "render complete");
+    log::kv_u64(line, "frame", out.scene.serial);
+    log::kv_i64(line, "at_ns", clock_ns());
+    log::finish(line);
+  }
+  return true;
+}
+
 // Retires command resources and then the presentation engine's semaphore wait.
 //
 // **Parameters**
@@ -66,12 +94,7 @@ fn open_presenter(device: const Device&, out: Presenter&) -> bool {
 //
 // `true` when both uses have ended, `false` on a driver failure.
 fn retire_frame(handle: vk::Device, out: Presenter&) -> bool {
-  if out.submitted {
-    guard check_result("render fence", vk::wait_fence(handle, out.rendered, vk::WAIT_FOREVER)) else { return false; }
-
-    out.submitted = false;
-    log::debug("nested", "render complete");
-  }
+  guard retire_render(handle, out) else { return false; }
 
   if out.queued {
     guard check_result("present fence", vk::wait_fence(handle, out.retired, vk::WAIT_FOREVER)) else { return false; }
@@ -113,6 +136,9 @@ fn close_swapchain(handle: vk::Device, out: Presenter&) {
 fn close_presenter(device: const Device&, out: Presenter&) {
   let handle = device.handle;
   retire_frame(handle, out);
+  close_upload(device, out.scene.upload);
+  close_texture(device, out.scene.texture);
+  close_pipeline(device, out.scene.pipeline);
   vk::destroy_command_pool(handle, out.pool);
   vk::destroy_semaphore(handle, out.ready);
   vk::destroy_fence(handle, out.acquired);
@@ -139,6 +165,8 @@ fn replace_swapchain(device: const Device&, out: Presenter&, width: u32, height:
   let handle = device.handle;
   var config = vk::SwapchainConfig {};
   guard surface_config(device.physical, device.surface, width, height, config) else { return false; }
+
+  guard configure_pipeline(device, out.scene, config.format) else { return false; }
 
   var next: vk::Swapchain = 0;
   let result = vk::create_swapchain(handle, device.surface, config, out.chain, next);
@@ -235,7 +263,7 @@ fn log_call(operation: const u8[:], start: i64, result: i32, index: const u32? =
   log::finish(line);
 }
 
-// Draws a complete pattern after acquisition and queues one FIFO presentation.
+// Repairs the acquired image and queues one FIFO presentation.
 //
 // **Parameters**
 //
@@ -246,8 +274,10 @@ fn log_call(operation: const u8[:], start: i64, result: i32, index: const u32? =
 //
 // `Queued` for a queued frame, `Retry` if no image was available.
 // `Recreate` on a stale swapchain, `Failed` on a terminal error.
-fn present_pattern(device: const Device&, out: Presenter&) -> FrameResult {
-  guard !out.submitted && !out.queued && out.chain != 0 else { return FrameResult.Failed; }
+fn present_scene(device: const Device&, out: Presenter&) -> FrameResult {
+  guard !out.submitted && !out.queued && out.chain != 0 && out.scene.serial < 0xFFFFFFFFFFFFFFFF else {
+    return FrameResult.Failed;
+  }
 
   let handle = device.handle;
   var index: u32 = 0;
@@ -265,17 +295,14 @@ fn present_pattern(device: const Device&, out: Presenter&) -> FrameResult {
 
   log_call("acquire", start, acquired, index);
 
-  // wait only after a successful acquisition, before discarding the old contents
+  // wait only after a successful acquisition, before accessing the preserved contents
   guard check_result("acquire fence", vk::wait_fence(handle, out.acquired, vk::WAIT_FOREVER)) &&
     check_result("vkResetFences", vk::reset_fence(handle, out.acquired)) &&
     check_result("vkResetCommandPool", vk::reset_commands(handle, out.pool)) &&
     check_result("vkBeginCommandBuffer", vk::begin_commands(out.cmd)) else { return FrameResult.Failed; }
 
-  let target = out.targets[index as i64];
-  draw_pattern(out.cmd, target);
-
-  let layout = vk::LAYOUT_COLOR_ATTACHMENT;
-  vk::image_barrier(out.cmd, target.image, layout, vk::LAYOUT_PRESENT, vk::COLOR_WRITE, vk::UNUSED);
+  let target .= out.targets[index as i64];
+  let coverage = record_scene(out.cmd, out.scene, target);
 
   guard check_result("vkEndCommandBuffer", vk::end_commands(out.cmd)) &&
     check_result("vkResetFences", vk::reset_fence(handle, out.rendered)) &&
@@ -285,6 +312,9 @@ fn present_pattern(device: const Device&, out: Presenter&) -> FrameResult {
   guard check_result("vkQueueSubmit2", submitted) else { return FrameResult.Failed; }
 
   out.submitted = true;
+  out.scene.serial += 1;
+  log_submit(out.scene, target.history.revision, index, coverage);
+  scene::reset_history(target.history, out.scene.serial);
 
   let before = clock_ns();
   let result = vk::present(device.queue, out.chain, index, out.ready, out.retired);

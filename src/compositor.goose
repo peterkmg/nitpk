@@ -137,7 +137,13 @@ fn run() -> i32 {
   var srv = wire::Server {};
   var rx_pool = slice_pool<u8> {};
   var tx_pool = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
   var state = core::State {};
+
+  if opts.display.len != 0 {
+    state.pixels .= pixels;
+    srv.allow_client_fds = true;
+  }
 
   let ok = {
     // if server startup fails, exit immediately with status 1
@@ -155,7 +161,7 @@ fn run() -> i32 {
       wire::close_server(srv);
     }
 
-    let served = runtime::run(srv, rx_pool, tx_pool, state);
+    let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
     let stopped = nested::stop(output);
     served && stopped
   };
@@ -168,6 +174,12 @@ fn run() -> i32 {
       wire::object_count(srv),
       " live_clients=",
       srv.live_clients,
+      " copied_bytes=",
+      state.shm.total_copied_bytes,
+      " retained_bytes=",
+      state.shm.total_copy_bytes,
+      " batches=",
+      state.live_frame_batches,
     );
   }
 

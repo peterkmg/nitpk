@@ -106,12 +106,15 @@ fn allocate_image(
 // - `cmd` — Recording graphics command buffer.
 // - `target` — Initialized color attachment.
 // - `color` — Linear RGBA clear value.
-// - `load_op` — Clear on full redraw or load an image preserved in color attachment layout.
+// - `load_op` — Clear on full redraw or load the preserved pixels.
 fn begin_redraw(
   cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&, load_op: i32 = vk::LOAD_OP_CLEAR,
 ) {
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
-  if load_op == vk::LOAD_OP_LOAD {
+  if load_op == vk::LOAD_OP_LOAD && target.memory == 0 {
+    // borrowed swapchain images return from presentation after their acquire fence
+    vk::image_barrier(cmd, target.image, vk::LAYOUT_PRESENT, layout, vk::UNUSED, vk::COLOR_BLEND);
+  } else if load_op == vk::LOAD_OP_LOAD {
     vk::image_barrier(cmd, target.image, layout, layout, vk::COLOR_WRITE, vk::COLOR_BLEND);
   } else {
     vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_BLEND);

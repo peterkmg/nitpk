@@ -329,6 +329,7 @@ struct SwapchainConfig {
   transform: u32 = 0,
   alpha: u32 = 0,
   mode: i32 = 0,
+  clipped: u32 = 0,
 }
 
 extern fn wayland_surface(

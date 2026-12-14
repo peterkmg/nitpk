@@ -34,7 +34,7 @@ fn has_present_fences(physical: vk::PhysicalDevice) -> bool {
   return swapchain && maintenance && vk::maintenance_feature(physical) != 0;
 }
 
-// Chooses a full redraw in the offscreen format or its blue-first equivalent.
+// Chooses a persistent attachment in the offscreen format or its blue-first equivalent.
 //
 // **Parameters**
 //
@@ -94,6 +94,8 @@ fn choose_config(
     transform: caps.transform,
     alpha: vk::ALPHA_OPAQUE,
     mode: vk::FIFO,
+    // obscured pixels must survive until this image is acquired again
+    clipped: 0,
   };
 
   return true;

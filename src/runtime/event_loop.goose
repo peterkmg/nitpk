@@ -82,7 +82,7 @@ fn tick(
   let flushed = flush_pending_clients(srv, rx, tx, state, rt);
   let expired = expire_closing_clients(srv, rx, tx, state, now);
 
-  update_repaint_deadline(state, rt, core::has_repaint_batches(srv, state), now);
+  update_repaint_deadline(state, rt, core::has_repaint_batches(srv, state, rt.link.repaint), now);
 
   return ran_work || flushed || expired;
 }
@@ -130,7 +130,7 @@ fn step<DrainRequests>(
     let ev = events[i];
     match ev.tag {
       wire::TAG_PARENT => {
-        srv.running = false;
+        if !accept_credit(rt.link) { srv.running = false; }
       },
       wire::TAG_SIGNAL => {
         if linux::signalfd_drain(srv.sig_fd) { srv.running = false; }
@@ -163,6 +163,7 @@ fn step<DrainRequests>(
   if srv.running {
     let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
+    guard send_scene(srv, tx, state, rt.link) else { return false; }
     guard service_output(srv, state, rt) else { return false; }
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;
@@ -182,13 +183,16 @@ fn step<DrainRequests>(
 // - `rx` — Shared receive byte pool for client sockets.
 // - `tx` — Shared transmit byte pool for client sockets.
 // - `state` — Core Wayland protocol entity state.
+// - `control` — Nested worker endpoint, or -1 when headless.
 //
 // **Returns**
 //
 // `true` on shutdown. The caller collects the parent worker result separately.
 // `false` on fatal polling or rendering failure.
-fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&) -> bool {
+fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&, control: i32) -> bool {
   var rt = Loop {};
+  rt.link.control = control;
+  rt.link.repaint.restricted = control >= 0;
   defer retire_all_completions(state, rt);
 
   var events: linux::PollEvent[64] = [linux::PollEvent {

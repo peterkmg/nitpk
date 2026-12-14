@@ -1,0 +1,140 @@
+// One outstanding handoff between child dispatch and the nested output worker.
+namespace runtime;
+
+import os;
+
+import src.render.nested.output;
+import src.scene.latch;
+
+// A credit covers one update. The worker returns it after queueing presentation.
+struct Handoff {
+  control: i32 = -1,
+  ready: bool = false,
+  limits: nested::Limits = nested::Limits {},
+  last: scene::Snapshot = scene::Snapshot {},
+  repaint: core::Repaint = core::Repaint {},
+}
+
+// Accepts the initial capability report or a credit for the last update.
+//
+// **Parameters**
+//
+// - `link` — Server endpoint with a readable control socket.
+//
+// **Returns**
+//
+// `true` for one credit.
+// `false` on worker exit or a broken channel.
+fn accept_credit(link: Handoff&) -> bool {
+  var signal: u8[1] = [0];
+  guard linux::socket_read(link.control, signal) == 1 && !link.ready else { return false; }
+
+  if link.limits.width == 0 {
+    let limits, found = qpoll<nested::Limits>();
+    guard found else { return false; }
+    link.limits = limits;
+  }
+
+  link.ready = true;
+  link.repaint.surface = link.last.surface;
+  link.repaint.commit = link.last.commit;
+  return true;
+}
+
+// Keeps the selected toplevel until unmap, then takes the first available mapping.
+//
+// **Parameters**
+//
+// - `srv` — Active connections.
+// - `state` — Current protocol objects.
+// - `last` — Previously selected surface generation.
+//
+// **Returns**
+//
+// A mapped toplevel handle, or an empty handle when the output should be cleared.
+fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -> core::Handle {
+  if core::is_surface_visible(state, last) && !srv.clients[state.surfaces[last.slot].client_slot].closing {
+    return last;
+  }
+
+  if state.live_shm_images > 0 {
+    for &surface, slot in state.surfaces {
+      if !surface.active || surface.role != core::SurfaceRole.XdgToplevel || srv.clients[surface.client_slot].closing {
+        continue;
+      }
+
+      let handle = core::make_handle(slot as i32, surface.gen);
+      if core::is_surface_visible(state, handle) { return handle; }
+    }
+  }
+  return core::Handle {};
+}
+
+// Copies a new revision only with capacity, leaving later commits in protocol storage.
+//
+// **Parameters**
+//
+// - `srv` — Active connections.
+// - `tx` — Output pool for client-local resource errors.
+// - `state` — Committed child surfaces.
+// - `link` — Server endpoint and last handed-off revision.
+//
+// **Returns**
+//
+// `true` for normal progress, backpressure or unchanged content.
+// `false` on a broken worker channel.
+fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link: Handoff&) -> bool {
+  guard link.ready else { return true; }
+
+  let surface = select_surface(srv, state, link.last.surface);
+  var update = scene::Update {};
+  var latched: i64 = 0;
+
+  if core::is_set(surface) {
+    if log::enabled(log::Level.Debug) { latched = clock_ns(); }
+    let snapshot = scene::latch(state, surface, link.last);
+    guard core::is_set(snapshot.image) else { return true; }
+    defer core::release_shm_image(state, snapshot.image);
+
+    let pixels = core::view_shm_image(state, snapshot.image);
+    if pixels.width as u32 > link.limits.width || pixels.height as u32 > link.limits.height {
+      let slot = state.surfaces[surface.slot].client_slot;
+      wire::post_error(srv, tx, slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_NO_MEMORY, "SHM exceeds texture limits");
+      return true;
+    }
+
+    update.snapshot = snapshot;
+    if !core::same_handle(snapshot.image, link.last.image) {
+      update.format = pixels.format;
+      update.bytes.append(pixels.bytes);
+    }
+
+    if !core::copy_region(update.damage, state.surfaces[surface.slot].current.damage) {
+      // a missed delta must damage the entire footprint even on the same image
+      update.full = true;
+    }
+  } else if !core::is_set(link.last.surface) {
+    return true;
+  }
+
+  if log::enabled(log::Level.Debug) {
+    var line = log::begin(log::Level.Debug, "nested");
+    log::text(line, "latch");
+    log::kv_i64(line, "slot", surface.slot);
+    log::kv_u64(line, "gen", surface.gen);
+    log::kv_u64(line, "commit", update.snapshot.commit);
+    if latched != 0 { log::kv_i64(line, "at_ns", latched); }
+    log::kv_i64(line, "bytes", update.bytes.len);
+    log::finish(line);
+  }
+
+  // ownership of the cloned region passes with the message, before the wakeup
+  guard qput(update) else {
+    core::clear_region(update.damage);
+    return false;
+  }
+
+  link.ready = false;
+  link.last = update.snapshot;
+  return linux::socket_write(link.control, [1 as u8]);
+}

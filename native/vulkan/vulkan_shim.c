@@ -790,6 +790,7 @@ struct shim_swapchain {
   int32_t format;
   uint32_t width, height, usage, transform, alpha;
   int32_t mode;
+  uint32_t clipped;
 };
 
 int32_t shim_vk_swapchain(uint64_t device, uint64_t surface, const void* input, uint64_t old,
@@ -810,7 +811,7 @@ int32_t shim_vk_swapchain(uint64_t device, uint64_t surface, const void* input, 
     .preTransform = config.transform,
     .compositeAlpha = config.alpha,
     .presentMode = config.mode,
-    .clipped = VK_TRUE,
+    .clipped = config.clipped,
     .oldSwapchain = HANDLE(VkSwapchainKHR, old),
   };
   VkSwapchainKHR chain;

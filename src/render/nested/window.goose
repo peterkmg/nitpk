@@ -13,6 +13,7 @@ const RETRY_MS: i32 = 8;
 // Reason the parent worker woke after preparing a display read.
 enum Wake {
   Readable,
+  Update,
   Retry,
   Stop,
   Failed,
@@ -32,6 +33,7 @@ struct Window {
   pending_height: i32 = 0,
   width: u32 = 700,
   height: u32 = 500,
+  update: bool = false,
   redraw: bool = false,
   closed: bool = false,
 }
@@ -158,6 +160,7 @@ fn dispatch_pending(window: Window&) -> bool {
 // **Returns**
 //
 // `Readable` for incoming events.
+// `Update` for a new child snapshot.
 // `Retry` for a writable socket, timeout or interrupted wait.
 // `Stop` when the compositor requests shutdown.
 // `Failed` on a lost connection or system error.
@@ -182,7 +185,10 @@ fn poll_parent(window: const Window&, epfd: i32, fd: i32) -> Wake {
 
   var wake = Wake.Retry;
   for event in events[..count as i64] {
-    if event.tag == TAG_STOP { return Wake.Stop; }
+    if event.tag == TAG_STOP {
+      if (event.events & (linux::EPOLLHUP | linux::EPOLLERR)) != 0 { return Wake.Stop; }
+      return Wake.Update;
+    }
 
     if (event.events & (linux::EPOLLHUP | linux::EPOLLERR)) != 0 {
       wake = Wake.Failed;
@@ -218,6 +224,11 @@ fn wait_events(window: Window&, epfd: i32, fd: i32) -> bool {
   }
 
   parent::cancel_read(display);
+
+  if wake == Wake.Update {
+    window.update = true;
+    window.redraw = true;
+  }
 
   if wake == Wake.Stop {
     window.closed = true;

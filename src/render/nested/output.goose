@@ -3,6 +3,7 @@ namespace nested;
 
 import .window;
 import src.render.swapchain;
+import src.scene.latch;
 
 // Libc expects a terminating zero even for an empty value.
 const WAYLAND_SOCKET = "WAYLAND_SOCKET\0";
@@ -22,7 +23,36 @@ struct WorkerResult {
   success: bool,
 }
 
-// Runs parent dispatch and draws only after a configure or a deferred acquisition.
+// Sampled image limits sent once before the child server can hand off content.
+struct Limits {
+  width: u32 = 0,
+  height: u32 = 0,
+}
+
+// Consumes the single signaled update after the previous submission retires.
+//
+// **Parameters**
+//
+// - `control` — Worker endpoint.
+// - `device` — Present-capable device.
+// - `out` — Idle presenter.
+//
+// **Returns**
+//
+// `true` if the new content is staged.
+// `false` on a broken channel or texture failure.
+fn receive_scene(control: i32, device: const render::Device&, out: render::Presenter&) -> bool {
+  var signal: u8[1] = [0];
+  guard linux::socket_read(control, signal) == 1 else { return false; }
+
+  var update, found = qpoll<scene::Update>();
+  guard found else { return false; }
+  defer core::clear_region(update.damage);
+
+  return render::update_scene(device, out.scene, out.targets, update);
+}
+
+// Runs parent dispatch and draws on configure, child update or deferred acquisition.
 //
 // **Parameters**
 //
@@ -56,6 +86,23 @@ fn run_output(fd: i32, stop: i32) -> bool {
   guard wait_for_redraw(window, epfd, fd) else { return false; }
   if window.closed { return true; }
 
+  return draw_window(window, epfd, fd, stop);
+}
+
+// Keeps the device and presenter alive until the window closes or the parent fails.
+//
+// **Parameters**
+//
+// - `window` — Configured parent window.
+// - `epfd` — Worker epoll instance.
+// - `fd` — Parent display descriptor.
+// - `control` — Worker endpoint for scene updates and shutdown.
+//
+// **Returns**
+//
+// `true` after a normal close.
+// `false` on a connection or rendering failure.
+fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
   var device = render::Device {};
   guard render::open_device(device, window.display, window.surface) else { return false; }
   defer {
@@ -68,6 +115,9 @@ fn run_output(fd: i32, stop: i32) -> bool {
   defer render::close_presenter(device, presenter);
 
   var recreate = true;
+  var initial = true;
+  var notify = true;
+
   while !window.closed {
     guard render::retire_frame(device.handle, presenter) else { return false; }
 
@@ -76,11 +126,35 @@ fn run_output(fd: i32, stop: i32) -> bool {
       recreate = false;
     }
 
-    match render::present_pattern(device, presenter) {
-      Queued => { window.redraw = false; },
+    if window.update {
+      guard receive_scene(control, device, presenter) else { return false; }
+      window.update = false;
+      notify = true;
+    }
+
+    match render::present_scene(device, presenter) {
+      Queued => {
+        window.redraw = false;
+
+        if initial {
+          let pipeline .= presenter.scene.pipeline;
+          guard qput(Limits { width: pipeline.max_width, height: pipeline.max_height }) else { return false; }
+          initial = false;
+        }
+
+        // return exactly one credit, even across a resize or acquisition retry
+        if notify && !linux::socket_write(control, [1 as u8]) { return true; }
+        notify = false;
+      },
       Retry => {},
       Recreate => { recreate = true; },
       Failed => { return false; },
+    }
+
+    // release upload storage even when the child disconnects or stops drawing
+    if presenter.submitted {
+      guard render::retire_render(device.handle, presenter) else { return false; }
+      render::close_upload(device, presenter.scene.upload);
     }
 
     guard wait_for_redraw(window, epfd, fd) else { return false; }
@@ -113,7 +187,7 @@ thread_fn worker(fd: i32, stop: i32) {
 // - `output` — Empty main thread endpoint.
 // - `fd` — Connected display descriptor, consumed on success.
 // - `epfd` — Child server epoll instance.
-// - `tag` — Reserved tag for parent shutdown.
+// - `tag` — Reserved tag for worker readiness and shutdown.
 //
 // **Returns**
 //
@@ -141,6 +215,7 @@ fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
 
   output.interrupt = interrupt;
   output.control = pair[0];
+  qlimit<scene::Update>(1);
   output.worker = thread_spawn(worker, fd, pair[1]);
 
   return true;
@@ -170,6 +245,11 @@ fn stop(output: Output&) -> bool {
   linux::close_fd(output.interrupt);
   output.interrupt = -1;
   thread_wait(output.worker);
+
+  // shutdown can win the race with a queued update or initial credit
+  var pending, found = qpoll<scene::Update>();
+  if found { core::clear_region(pending.damage); }
+  let _, _ = qpoll<Limits>();
 
   return if finished { result.success } else { qget<WorkerResult>().success };
 }

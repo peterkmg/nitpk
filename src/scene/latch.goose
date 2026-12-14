@@ -1,4 +1,4 @@
-// One visible surface and its last visual bounds for offscreen redraws.
+// One visible surface and its last visual bounds for damage-aware redraws.
 namespace scene;
 
 import .damage;
@@ -79,4 +79,14 @@ fn damage_surface(
     rect.y = core::clamp_i32((rect.y as i64) + bounds.y);
     accumulate(history, extent, intersect(rect, bounds), core::apply_region_rect);
   }
+}
+
+// A single worker message owns its cloned damage and packed replacement pixels.
+// Surface and image handles are comparison keys only on the receiving thread.
+struct Update {
+  snapshot: Snapshot = Snapshot {},
+  full: bool = false,
+  damage: core::RegionValue = core::RegionValue {},
+  format: core::ShmFormat = core::ShmFormat.Xrgb8888,
+  bytes: u8[>..] = [],
 }

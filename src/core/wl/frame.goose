@@ -1,44 +1,6 @@
 // Owned committed wl_surface.frame callback batches, visibility holding, and authority-checked delivery.
 namespace core;
 
-// Updates repaint visibility for a live surface so invisible surfaces hold committed frame batches.
-//
-// **Parameters**
-//
-// - `state` — Core state owning the surface pool.
-// - `surface` — Generation-checked surface handle.
-// - `visible` — `true` when the surface is eligible for repaint opportunities, `false` when hidden.
-//
-// **Returns**
-//
-// `true` if the surface handle was live and updated, `false` otherwise.
-fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
-  // if surface handle is stale, report failure
-  guard is_live(state.surfaces, surface) else { return false; }
-
-  state.surfaces[surface.slot].visible = visible;
-  return true;
-}
-
-// Reports whether a live surface is currently eligible to receive repaint frame callbacks.
-//
-// **Parameters**
-//
-// - `state` — Core state owning the surface pool.
-// - `surface` — Generation-checked surface handle.
-//
-// **Returns**
-//
-// `true` if the surface is live and visible, `false` otherwise.
-fn is_surface_visible(state: State&, surface: Handle) -> bool {
-  guard is_live(state.surfaces, surface) else { return false; }
-
-  let target .= state.surfaces[surface.slot];
-  if target.role == SurfaceRole.None { return target.visible; }
-
-  return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
-}
-
 // Unlinks one live batch from its surface in constant time, including out-of-order cancellation.
 //
 // **Parameters**
@@ -419,11 +381,12 @@ fn has_client_batches(state: State&, client: Handle) -> bool {
 //
 // - `srv` — Wire server owning client slots.
 // - `state` — Core state owning surfaces and the committed frame queue.
+// - `repaint` — Optional output restriction.
 //
 // **Returns**
 //
 // `true` if at least one committed batch is eligible for the next repaint opportunity, `false` otherwise.
-fn has_repaint_batches(srv: wire::Server&, state: State&) -> bool {
+fn has_repaint_batches(srv: wire::Server&, state: State&, repaint: Repaint = Repaint {}) -> bool {
   // short-circuit in O(1) when no committed frame batches exist
   guard state.live_frame_batches > 0 else { return false; }
 
@@ -441,7 +404,7 @@ fn has_repaint_batches(srv: wire::Server&, state: State&) -> bool {
         continue;
     }
 
-    if is_surface_visible(state, surface) && state.surfaces[surface.slot].client_slot == client.slot {
+    if can_repaint(state, surface, repaint) && state.surfaces[surface.slot].client_slot == client.slot {
       return true;
     }
   }
@@ -458,11 +421,14 @@ fn has_repaint_batches(srv: wire::Server&, state: State&) -> bool {
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core state owning surfaces and the committed frame queue.
 // - `time_ms` — Monotonic millisecond timestamp for this repaint opportunity.
+// - `repaint` — Optional output restriction.
 //
 // **Returns**
 //
 // Number of committed frame batches delivered during this repaint opportunity.
-fn deliver_visible_batches(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, time_ms: u32) -> i64 {
+fn deliver_visible_batches(
+  srv: wire::Server&, tx: slice_pool<u8>&, state: State&, time_ms: u32, repaint: Repaint = Repaint {},
+) -> i64 {
   var delivered: i64 = 0;
   var write_idx: i64 = 0;
 
@@ -473,7 +439,7 @@ fn deliver_visible_batches(srv: wire::Server&, tx: slice_pool<u8>&, state: State
     // a detached or earlier unretired batch blocks this surface only
     let surface = state.frame_batches[handle.slot].surface;
     if !state.frame_batches[handle.slot].detached && !is_set(state.frame_batches[handle.slot].prev)
-      && is_surface_visible(state, surface) {
+      && can_repaint(state, surface, repaint) {
         match complete_frame_batch(srv, tx, state, handle, time_ms) {
           Delivered => {
             delivered += 1;

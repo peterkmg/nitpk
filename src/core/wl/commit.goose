@@ -1,6 +1,10 @@
 // Surface commit and cleanup across protocol and role state.
 namespace core;
 
+import os;
+
+import src.log.log;
+
 // Releases all native storage owned by one set of surface regions.
 //
 // **Parameters**
@@ -31,6 +35,15 @@ fn release_surface(
   notify_client: bool,
 ) {
   guard is_live(state.surfaces, handle);
+
+  if log::enabled(log::Level.Debug) && is_set(state.surfaces[handle.slot].image) {
+    var line = log::begin(log::Level.Debug, "surface");
+    log::text(line, "release");
+    log::kv_i64(line, "slot", handle.slot);
+    log::kv_u64(line, "gen", handle.gen);
+    log::finish(line);
+  }
+
   clear_surface_content(state, handle);
   retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
 
@@ -191,6 +204,42 @@ fn validate_commit(
   return geometry, true;
 }
 
+// Applies the validated role state or restarts the configure handshake on unmap.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning the event queue.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Surface and role pools.
+// - `call` — Commit request.
+// - `geometry` — Validated effective window geometry.
+// - `unmap` — Whether this commit detached mapped content.
+fn commit_role(
+  srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, geometry: Rect, unmap: bool,
+) {
+  let xdg_handle = state.surfaces[call.handle.slot].xdg_surface;
+  guard is_live(state.xdg_surfaces, xdg_handle);
+
+  let shell .= state.xdg_surfaces[xdg_handle.slot];
+  if is_live(state.toplevels, shell.toplevel) {
+    if unmap {
+      unmap_toplevel(state, shell.toplevel);
+      return;
+    }
+
+    let top .= state.toplevels[shell.toplevel.slot];
+    top.current_limits = top.pending_limits;
+  }
+
+  shell.current_geometry = geometry;
+  shell.geometry_changed = false;
+  shell.current_configure = shell.acked_configure;
+
+  if !shell.initial_commit_done && emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
+    shell.initial_commit_done = true;
+  }
+}
+
 // Publishes a complete revision and releases the client source after the last read.
 //
 // **Parameters**
@@ -250,29 +299,20 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     release_shm_image(state, prev);
   }
 
-  let xdg_handle = surface.xdg_surface;
-  if is_live(state.xdg_surfaces, xdg_handle) {
-    let shell .= state.xdg_surfaces[xdg_handle.slot];
-    if is_live(state.toplevels, shell.toplevel) {
-      if kind == AttachmentKind.Detach && is_set(prev) {
-        unmap_toplevel(state, shell.toplevel);
-        return;
-      }
-
-      let top .= state.toplevels[shell.toplevel.slot];
-      top.current_limits = top.pending_limits;
-    }
-
-    shell.current_geometry = geometry;
-    shell.geometry_changed = false;
-    shell.current_configure = shell.acked_configure;
-
-    if !shell.initial_commit_done && emit_role_configure(srv, tx, state, call.client_slot, xdg_handle) {
-      shell.initial_commit_done = true;
-    }
-  }
+  commit_role(srv, tx, state, call, geometry, kind == AttachmentKind.Detach && is_set(prev));
 
   if replace {
     send_shm_buffer_release(srv, tx, state, attachment.buffer);
+
+    if log::enabled(log::Level.Debug) {
+      var line = log::begin(log::Level.Debug, "surface");
+      log::text(line, "commit");
+      log::kv_i64(line, "slot", slot);
+      log::kv_u64(line, "gen", call.handle.gen);
+      log::kv_u64(line, "commit", surface.commit_seq);
+      log::kv_i64(line, "at_ns", clock_ns());
+      log::kv_i64(line, "copied", state.shm_images[image.slot].byte_len);
+      log::finish(line);
+    }
   }
 }
