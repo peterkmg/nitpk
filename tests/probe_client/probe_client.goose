@@ -34,6 +34,9 @@ root struct Client {
   compositor_version: u32 = 0,
   shell: u32 = 0,
   shell_version: u32 = 0,
+  shm_global: u32 = 0,
+  presentation_global: u32 = 0,
+  output_globals: u32[>..] = [],
   sync_id: u32 = 0,
   sync_done: bool = false,
   tracked_callbacks: u32[>..] = [],
@@ -317,6 +320,10 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
   guard global_ok else { return false; }
 
   if op == wl::REGISTRY_EVT_GLOBAL_REMOVE {
+    if global == c.shm_global { c.shm_global = 0; }
+    if global == c.presentation_global { c.presentation_global = 0; }
+    let index = position(c.output_globals, global);
+    if index >= 0 { swap_remove(c.output_globals, index); }
     return wire::expect_empty(r);
   }
 
@@ -337,6 +344,12 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
     c.shell = allocate_id(c);
     wl_req::req_registry_bind(c.tx, c.registry, global, name, 1, c.shell);
     c.shell_version = version;
+  } else if name == wl::SHM_INTERFACE {
+    c.shm_global = global;
+  } else if name == wp::PRESENTATION_INTERFACE {
+    c.presentation_global = global;
+  } else if name == wl::OUTPUT_INTERFACE {
+    c.output_globals.push(global);
   }
 
   return true;
@@ -383,6 +396,56 @@ fn dispatch_event(c: Client&, id: u32, op: u16, r: binary::Reader&) -> bool {
   return shell_event(c, id, op, r);
 }
 
+// Receives one event, respecting an optional absolute deadline even for fragmented messages.
+//
+// **Parameters**
+//
+// - `c` — Connected client.
+// - `frame` — Reusable payload storage.
+// - `epfd` — Readable socket registration, or -1 for blocking dispatch.
+// - `deadline` — Monotonic deadline in nanoseconds when polling.
+//
+// **Returns**
+//
+// Event header and true on success.
+// Empty header and false on timeout, transport failure or malformed framing.
+fn receive(c: Client&, frame: u8[>..]&, epfd: i32 = -1, deadline: i64 = 0) -> wire::Header, bool {
+  let empty = wire::Header {
+    object_id: 0,
+    size: 0,
+    opcode: 0
+  };
+  guard flush_once(c) == FlushStatus.Flushed else { return empty, false; }
+
+  loop {
+    match wire::peek_msg(c.rx[c.rx_head..]) {
+      Incomplete => {
+        if epfd >= 0 {
+          let left = deadline - clock_ns();
+          guard left > 0 else { return empty, false; }
+
+          var events: linux::PollEvent[1] = [linux::PollEvent {
+            tag: 0,
+            events: 0
+          }];
+          let ready = linux::epoll_wait(epfd, events, ((left + 999_999) / 1_000_000) as i32);
+          guard ready >= 0 else { return empty, false; }
+          if ready == 0 { continue; }
+        }
+        guard read_chunk(c) == RecvStatus.Read else { return empty, false; }
+      },
+      Malformed => { return empty, false; },
+      Complete message => {
+        let end = c.rx_head + message.header.size;
+        frame.clear();
+        frame.append(c.rx[c.rx_head + wire::HEADER_BYTES..end]);
+        c.rx_head = end;
+        return message.header, true;
+      },
+    }
+  }
+}
+
 // Flushes queued requests and FDs, reads until one complete Wayland event frame is buffered,
 // and dispatches it.
 //
@@ -394,34 +457,12 @@ fn dispatch_event(c: Client&, id: u32, op: u16, r: binary::Reader&) -> bool {
 //
 // `true` if the event was handled, `false` on transport or protocol failure.
 fn dispatch(c: Client&) -> bool {
-  // if flushing queued requests fails, abort dispatch
-  guard flush_once(c) == FlushStatus.Flushed else { return false; }
+  var frame: u8[>..] = [];
+  let header, ok = receive(c, frame);
+  guard ok else { return false; }
 
-  loop {
-    match wire::peek_msg(c.rx[c.rx_head..]) {
-      Incomplete => {
-        // if socket closes or errors before a complete frame arrives, fail dispatch
-        guard read_chunk(c) == RecvStatus.Read else { return false; }
-      },
-      Malformed => { return false; },
-      Complete message => {
-        let msg_len = message.header.size as i64;
-        let body_start = c.rx_head + wire::HEADER_BYTES;
-        let body_end = c.rx_head + msg_len;
-        var frame: u8[>..] = [];
-        frame.append(c.rx[body_start..body_end]);
-
-        c.rx_head = body_end;
-        if c.rx_head == c.rx.len {
-          c.rx.clear();
-          c.rx_head = 0;
-        }
-
-        var r = binary::reader(frame);
-        return dispatch_event(c, message.header.object_id, message.header.opcode, r);
-      },
-    }
-  }
+  var r = binary::reader(frame);
+  return dispatch_event(c, header.object_id, header.opcode, r);
 }
 
 // Performs a `wl_display.sync` roundtrip and returns `true` when the callback completes cleanly.

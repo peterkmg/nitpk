@@ -1,14 +1,16 @@
-// Live Wayland probe client supporting cross-compositor configure and nitpk transport modes.
-// Usage: probe [configure|transport]
+// Live Wayland configure, SHM motion and nitpk transport probes.
+// Usage: probe [configure|transport|motion COUNT]
 
 import codec from "../../src/wire";
 import fd_queue from "../../src/io";
 import linux from "../../native";
+import motion from "../../bench/motion";
 import probe_client from "../probe_client";
 import proto from "../../src/proto";
 import test_proto from "../common/proto";
 
 import os;
+import std;
 
 import probe_client.burst;
 
@@ -275,5 +277,12 @@ fn main() {
     return;
   }
 
-  fail("usage: probe [configure|transport]");
+  if argv.len == 3 && argv[1] == "motion" {
+    let count, ok = parse_uint(argv[2], 10);
+    guard ok && count > 0 && count <= 100_000 else { fail("motion requires 1..100000 frames"); }
+    guard motion::run_motion(count as i64) else { fail("motion run failed"); }
+    return;
+  }
+
+  fail("usage: probe [configure|transport|motion COUNT]");
 }

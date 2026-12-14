@@ -1,2 +1,8 @@
-c_sources_linux = ["../../native/linux/errno_shim.c", "../../native/linux/sys_socket_shim.c"];
+c_sources_linux = [
+  "../../native/linux/errno_shim.c",
+  "../../native/linux/fcntl_shim.c",
+  "../../native/linux/sys_epoll_shim.c",
+  "../../native/linux/sys_socket_shim.c",
+  "../../native/linux/time_shim.c",
+];
 c_flags_cc = ["-std=c23", "-Wall", "-Wextra"];

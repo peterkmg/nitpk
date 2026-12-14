@@ -10,7 +10,7 @@ lint:
     goosefmt lint src/compositor.goose src/cli/ src/io/ src/log/ src/render/ src/runtime/ src/wire/ src/core/ native/ lib/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/ bench/motion/
 
 # Run all Goose linters across src, native, lib, and tests.
 lint-all: lint lint-tests
@@ -49,13 +49,17 @@ test-suites: _parent-protocol _shaders
 cov: _parent-protocol _shaders
     goosetest test --project . --target nitpk --coverage-output coverage/goose.json --coverage-strict
 
-# Extra: run the xdg-configure probe against external reference compositors (jay, labwc, Hyprland).
+# Run configure and paced SHM probes against isolated Jay, labwc and Hyprland.
 test-references:
     python3 scripts/run-probe.py references
 
 # Extra: run the xdg-configure probe against a selected WAYLAND_DISPLAY.
 test-display:
     python3 scripts/run-probe.py display
+
+# Run the fixed SHM workload on a selected WAYLAND_DISPLAY.
+motion count="8": (_build-probe "build/motion")
+    build/motion/probe motion {{ quote(count) }}
 
 # Build the reference probe with debug information.
 debug-build: (_build-probe "build/probe" "-g")

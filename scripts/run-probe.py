@@ -1,5 +1,6 @@
-"""Run the xdg probe on a selected display, nitpk, or isolated reference sessions."""
+"""Run the xdg and SHM probes on a selected display, nitpk, or isolated reference sessions."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import select
@@ -74,10 +75,33 @@ def compositor(root, name, command, **settings):
 def probe(client, session):
     print(session["XDG_CURRENT_DESKTOP"], flush=True)
     subprocess.run([client], env=session, timeout=10, check=True)
+    with subprocess.Popen([client, "motion", "8"], env=session) as motion:
+        try:
+            if session["XDG_CURRENT_DESKTOP"] == "jay":
+                # Jay 1.15.1 stops pacing a stationary headless output after mapping.
+                # Exercise real callbacks during resize, never use this for timing.
+                print("Jay virtual output resize smoke (timing unavailable)", flush=True)
+                for step in range(24):
+                    if motion.poll() is not None:
+                        break
+                    width = str(1600 + step % 2)
+                    subprocess.run(["jay", "randr", "output", "VO-motion", "mode", width, "960", "60"],
+                                   env=session, timeout=5, check=True)
+                    time.sleep(0.05)
+            if motion.wait(timeout=10) != 0:
+                raise RuntimeError("paced SHM client failed")
+        finally:
+            if motion.poll() is None:
+                motion.kill()
 
 
 def run_references(client, root):
+    print(f"probe sha256={hashlib.sha256(client.read_bytes()).hexdigest()}", flush=True)
     with compositor(root, "jay", ["jay", "run", "--backends", "headless"]) as session:
+        # A headless Jay socket alone has no output to pace a mapped client.
+        session["WAYLAND_DISPLAY"] = Path(session["WAYLAND_DISPLAY"]).name
+        for command in (["virtual-output", "create", "motion"], ["output", "VO-motion", "enable"]):
+            subprocess.run(["jay", "randr", *command], env=session, timeout=5, check=True)
         probe(client, session)
 
     config = root / "lab-config"
