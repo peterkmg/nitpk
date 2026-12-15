@@ -1,4 +1,5 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 
@@ -15,4 +16,15 @@ int32_t shim_dup_fd_cloexec(int32_t fd, int32_t minimum_fd)
 int32_t shim_get_fd_flags(int32_t fd)
 {
   return fcntl(fd, F_GETFL);
+}
+
+int32_t shim_get_fd_seals(int32_t fd)
+{
+#ifdef F_GET_SEALS
+  return fcntl(fd, F_GET_SEALS);
+#else
+  (void)fd;
+  errno = EINVAL;
+  return -1;
+#endif
 }

@@ -28,6 +28,9 @@ fn advertise_shm_formats(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i
 fn commit_shm_pool(state: State&, call: Call, pool_id: u32, fd: i32, size: i64, client_gen: u32) {
   let pool_handle = next_handle(state.shm_pools, state.free_shm_pools);
   let backing_handle = next_handle(state.shm_backings, state.free_shm_backings);
+  let seals = linux::get_fd_seals(fd);
+  let is_shmem = seals >= 0;
+  let shrink_sealed = is_shmem && (seals & linux::F_SEAL_SHRINK) != 0;
 
   commit_slot(
     state.shm_backings,
@@ -41,6 +44,8 @@ fn commit_shm_pool(state: State&, call: Call, pool_id: u32, fd: i32, size: i64, 
       fd: fd,
       size: size,
       ref_count: 1,
+      is_shmem: is_shmem,
+      shrink_sealed: shrink_sealed,
     },
   );
 

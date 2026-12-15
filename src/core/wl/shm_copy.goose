@@ -31,13 +31,15 @@ enum ShmCopyStatus {
 // `ShmCopyStatus.BackingTruncated` if EOF (`0`) occurred before `dst` filled.
 // `ShmCopyStatus.ReadError` if `ReadAt` failed or returned an out-of-range length.
 checkfree fn read_exact_at<ReadAt>(fd: i32, dst: u8[:], file_offset: i64) -> ShmCopyStatus {
-  var done: i64 = 0;
+  var rem = dst;
+  var off = file_offset;
 
-  while done < dst.len {
-    let n = ReadAt(fd, dst[done..], file_offset + done);
+  while rem.len > 0 {
+    let n = ReadAt(fd, rem, off);
     if n > 0 {
-      guard n <= dst.len - done else { return ShmCopyStatus.ReadError; }
-      done += n;
+      guard n <= rem.len else { return ShmCopyStatus.ReadError; }
+      rem = rem[n..];
+      off += n;
     } else if n == 0 {
       return ShmCopyStatus.BackingTruncated;
     } else {
@@ -148,13 +150,22 @@ checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, r
 //
 // - `fd` — Backing file descriptor.
 // - `end_offset` — Required minimum byte length.
+// - `shrink_sealed` — Whether kernel `F_SEAL_SHRINK` already proves size cannot shrink.
 // - `tracing` — Whether to time `linux::fstat`.
 // - `fstat_ns` — Receives elapsed nanoseconds when `tracing` is `true`.
 //
 // **Returns**
 //
 // `ShmCopyStatus.Ok`, `ReadError`, or `BackingTruncated`.
-fn verify_shm_backing_size(fd: i32, end_offset: i64, tracing: bool, fstat_ns: i64&) -> ShmCopyStatus {
+fn verify_shm_backing_size(
+  fd: i32,
+  end_offset: i64,
+  shrink_sealed: bool,
+  tracing: bool,
+  fstat_ns: i64&,
+) -> ShmCopyStatus {
+  if shrink_sealed { return ShmCopyStatus.Ok; }
+
   let start = if tracing { clock_ns() } else { 0 };
   var status = linux::FileStatus {};
   guard linux::fstat(fd, status) == 0 && (status.mode & linux::FILE_TYPE) == linux::REGULAR_FILE else {
@@ -208,10 +219,10 @@ fn copy_shm_buffer_with<ReadAt>(
 
   guard can_reserve_copy(state, owner, copy_bytes) else { return Handle {}, ShmCopyStatus.LimitExceeded; }
 
-  // detect backing shrink before allocating pixel storage
+  // detect backing shrink before allocating pixel storage unless kernel shrink sealing proves size
   let tracing = log::frame_trace_enabled();
   var fstat_ns: i64 = 0;
-  let stat_status = verify_shm_backing_size(backing_fd, end_offset, tracing, fstat_ns);
+  let stat_status = verify_shm_backing_size(backing_fd, end_offset, backing.shrink_sealed, tracing, fstat_ns);
   guard stat_status == ShmCopyStatus.Ok else { return Handle {}, stat_status; }
 
   let pixels = state.pixels;

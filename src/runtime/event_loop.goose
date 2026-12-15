@@ -65,6 +65,10 @@ fn dispatch_poll_event<DrainRequests>(
   ev: linux::PollEvent,
 ) -> u64 {
   match ev.tag {
+    wire::TAG_SHM_WORKER => {
+      core::poll_shm_workers(srv, state);
+    },
+
     wire::TAG_PARENT => {
       if !accept_credit(rt.link) {
         log::warn("runtime", "nested output worker channel closed");
@@ -221,6 +225,11 @@ fn step<DrainRequests>(
 // `true` on shutdown. The caller collects the parent worker result separately.
 // `false` on fatal polling or nested channel failure.
 fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&, control: i32) -> bool {
+  if state.pixels {
+    let _ = core::start_shm_workers(state, srv.epfd);
+  }
+  defer core::stop_shm_workers(srv, state);
+
   var rt = Loop {};
   rt.link.control = control;
   rt.link.repaint.restricted = control >= 0;

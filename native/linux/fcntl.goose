@@ -10,12 +10,15 @@ const O_TRUNC: i32 = 0x200;
 const O_CLOEXEC: i32 = 0x80000;
 const AT_FDCWD: i32 = -100;
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+const F_SEAL_SHRINK: i32 = 0x0002;
 
 extern fn open_with_mode(path: const u8&, flags: i32, mode: u32) -> i32 = "shim_open_with_mode";
 
 extern fn dup_fd_cloexec(fd: i32, minimum_fd: i32) -> i32 = "shim_dup_fd_cloexec";
 
 extern fn get_fd_flags(fd: i32) -> i32 = "shim_get_fd_flags";
+
+extern fn get_fd_seals(fd: i32) -> i32 = "shim_get_fd_seals";
 
 // Reports whether `fd` is an open descriptor whose access mode permits reading.
 //

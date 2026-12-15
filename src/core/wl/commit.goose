@@ -315,6 +315,60 @@ fn finish_commit_release(
   };
 }
 
+// Acquires a private pixel image for a replacement commit, either from a completed worker copy,
+// by offloading to a bounded worker (pausing the client), or synchronously for small shmem copies.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning client slots and pause state.
+// - `state` — Core state owning SHM buffers, images, and workers.
+// - `call` — Commit request metadata.
+// - `buffer` — Staged `ShmBuffer` handle.
+// - `arrival_ns` — Socket-arrival timestamp updated to the original arrival on async resume.
+//
+// **Returns**
+//
+// `(image_handle, status)` when ready synchronously or on resume; `(Handle {}, Ok)` with
+// `srv.clients[call.client_slot].paused == true` when deferred to a worker or waiter queue.
+fn acquire_commit_image(
+  srv: wire::Server&,
+  state: State&,
+  call: Call,
+  buffer: Handle,
+  arrival_ns: i64&,
+) -> Handle, ShmCopyStatus {
+  let slot = call.client_slot;
+  let gen = srv.clients[slot].gen;
+  let ready = state.shm_workers.ready[slot];
+
+  if ready.done && ready.gen == gen {
+    state.shm_workers.ready[slot] = ShmReadyCopy {};
+    if log::frame_trace_enabled() {
+      if ready.arrival_ns != 0 { arrival_ns = ready.arrival_ns; }
+      state.shm.last_fstat_ns = ready.fstat_ns;
+      state.shm.last_alloc_ns = ready.alloc_ns;
+      state.shm.last_pread_ns = ready.read_ns;
+    }
+
+    if ready.status == ShmCopyStatus.Ok {
+      let img = live_slot(state.shm_images, ready.image);
+      if img { state.shm.total_copied_bytes += img.byte_len as u64; }
+      return ready.image, ShmCopyStatus.Ok;
+    }
+
+    if is_set(ready.image) { let _ = release_shm_image(state, ready.image); }
+    return Handle {}, ready.status;
+  }
+
+  let owner = make_handle(slot, gen);
+  let offload, status = try_offload_shm_copy(srv, state, buffer, owner, arrival_ns);
+  match offload {
+    Deferred => { return Handle {}, ShmCopyStatus.Ok; },
+    Failed => { return Handle {}, status; },
+    Sync => { return copy_shm_buffer(state, buffer, gen); },
+  }
+}
+
 // Publishes a complete revision and releases the client source after the last read.
 //
 // **Parameters**
@@ -339,7 +393,7 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   guard valid;
 
   let tracing = log::frame_trace_enabled();
-  let arrival_ns = if !tracing {
+  var arrival_ns = if !tracing {
     0
   } else if srv.clients[call.client_slot].last_read_ns != 0 {
     srv.clients[call.client_slot].last_read_ns
@@ -350,7 +404,9 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   let replace = kind == AttachmentKind.Replace;
   var image = if kind == AttachmentKind.Detach { Handle {} } else { prev };
   if replace {
-    let next_image, status = copy_shm_buffer(state, attachment.buffer, srv.clients[call.client_slot].gen);
+    let next_image, status = acquire_commit_image(srv, state, call, attachment.buffer, arrival_ns);
+    if srv.clients[call.client_slot].paused { return; }
+
     guard status == ShmCopyStatus.Ok else {
       post_shm_copy_error(srv, tx, state, attachment.buffer, status);
       return;

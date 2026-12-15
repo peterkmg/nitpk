@@ -217,6 +217,7 @@ root struct State {
   // bound once for the lifetime of an SHM-capable server
   pixels: slice_pool<u8>&? = null,
   shm: ShmAccounting = ShmAccounting {},
+  shm_workers: ShmWorkerPool = ShmWorkerPool {},
   shm_backings: ShmBacking[>..] = [],
   free_shm_backings: i64[>..<] = [],
   live_shm_backings: i64 = 0,

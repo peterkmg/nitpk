@@ -112,16 +112,16 @@ fn build_handoff_trace(current: core::Surface&, latched: i64, qcopy_ns: i64) -> 
 //
 // **Parameters**
 //
+// - `state` — Core state owning SHM images and pixel storage.
 // - `current` — Latched live surface owning current damage and commit trace.
 // - `snapshot` — Newly latched surface snapshot.
-// - `pixels` — Borrowed pixel view for `snapshot.image`.
 // - `last_image` — Previously handed-off image handle used to skip unchanged copies.
 // - `latched` — Monotonic latch timestamp (`0` when tracing and debug logging are off).
 // - `update` — Outgoing worker update populated in place.
 fn fill_scene_update(
+  state: core::State&,
   current: core::Surface&,
   snapshot: const scene::Snapshot&,
-  pixels: const core::PixelView&,
   last_image: core::Handle,
   latched: i64,
   update: scene::Update&,
@@ -130,8 +130,11 @@ fn fill_scene_update(
   let qcopy_start = if tracing { clock_ns() } else { 0 };
   update.snapshot = snapshot;
   if !core::same_handle(snapshot.image, last_image) {
-    update.format = pixels.format;
-    update.bytes.append(pixels.bytes);
+    let img = core::live_slot(state.shm_images, snapshot.image);
+    if img {
+      update.format = img.format;
+      let _ = core::append_shm_image_bytes(state, snapshot.image, update.bytes);
+    }
   }
 
   if !geom::copy_region(update.damage, current.current.damage) {
@@ -175,13 +178,17 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
     if !core::is_set(snapshot.image) { return true; }
     defer core::release_shm_image(state, snapshot.image);
 
+    let img = core::live_slot(state.shm_images, snapshot.image);
+    guard img else { return true; }
+
+    let img_width = img.width as u32;
+    let img_height = img.height as u32;
+
     let current = core::live_slot(state.surfaces, surface);
     guard current else { return true; }
 
-    let pixels = core::view_shm_image(state, snapshot.image);
-
     // fail only the offending client; return true because the worker channel stays healthy
-    guard pixels.width as u32 <= link.limits.width && pixels.height as u32 <= link.limits.height else {
+    guard img_width <= link.limits.width && img_height <= link.limits.height else {
       wire::post_error(
         srv,
         tx,
@@ -193,7 +200,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
       return true;
     }
 
-    fill_scene_update(current, snapshot, pixels, link.last.image, latched, update);
+    fill_scene_update(state, current, snapshot, link.last.image, latched, update);
   } else if !core::is_set(link.last.surface) {
     return true;
   } else if tracing {

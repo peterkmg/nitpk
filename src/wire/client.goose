@@ -21,6 +21,7 @@ struct Client {
   closing: bool = false,
   read_eof: bool = false,
   peer_hup: bool = false,
+  paused: bool = false,
   want_in: bool = true,
   want_out: bool = false,
   gen: u32 = 0,
@@ -49,6 +50,7 @@ fn activate_client(client: Client&, gen: u32, fd: i32) {
   client.closing = false;
   client.read_eof = false;
   client.peer_hup = false;
+  client.paused = false;
   client.want_in = true;
   client.want_out = false;
 
@@ -81,6 +83,7 @@ fn deactivate_client(client: Client&) {
   client.closing = false;
   client.read_eof = false;
   client.peer_hup = false;
+  client.paused = false;
   client.want_in = true;
   client.want_out = false;
 

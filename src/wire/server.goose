@@ -17,6 +17,7 @@ import src.proto.wayland;
 const TAG_SIGNAL: u64 = 1;
 const TAG_LISTEN: u64 = 2;
 const TAG_PARENT: u64 = 3;
+const TAG_SHM_WORKER: u64 = 4;
 
 // Result of draining pending incoming connections from the listening socket.
 enum AcceptStatus {

@@ -213,7 +213,12 @@ fn handle_client_event<DrainRequests>(
     wire::track_close_deadline(srv, ev.slot);
   }
 
-  if !was_closing {
+  if client.paused && hup {
+    core::disconnect_client(srv, rx, tx, state, ev.slot);
+    return;
+  }
+
+  if !was_closing && !client.paused {
     match drain_client_input(srv, rx, tx, state, ev, DrainRequests) {
       Disconnected => { return; },
       Buffered => { srv.buffered_mask = srv.buffered_mask | bit; },
@@ -221,6 +226,12 @@ fn handle_client_event<DrainRequests>(
     }
   } else {
     srv.buffered_mask = srv.buffered_mask & ~bit;
+  }
+
+  if srv.clients[ev.slot].paused {
+    srv.buffered_mask = srv.buffered_mask & ~bit;
+  } else if state.shm_workers.wait_len > 0 && state.shm_workers.inflight < core::SHM_MAX_INFLIGHT {
+    core::wake_shm_waiters(srv, state);
   }
 
   finish_client_turn(srv, rx, tx, state, ev);

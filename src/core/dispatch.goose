@@ -11,6 +11,9 @@ import .wl.shm;
 import .wl.shm_copy;
 import .wl.shm_dispatch;
 import .wl.shm_image;
+import .wl.shm_worker;
+import .wl.shm_worker_io;
+import .wl.shm_worker_queue;
 import .wl.surface;
 import .xdg.configure;
 import .xdg.popup;
@@ -177,7 +180,7 @@ fn dispatch_request(
 
   var reader = binary::reader(payload);
   match dispatch_object(srv, tx, state, entry, call, reader) {
-    Ok => wire::FrameDispatch.Consumed,
+    Ok => if srv.clients[client_slot].paused { wire::FrameDispatch.Yield } else { wire::FrameDispatch.Consumed },
     NeedFds => wire::FrameDispatch.NeedFds,
     BadArgs => {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "malformed request payload");
@@ -333,6 +336,7 @@ fn disconnect_client(
     }
   }
 
+  cancel_client_shm_work(state, client_slot);
   disconnect_shm_client(state, client_slot);
   wire::close_client(srv, rx, tx, client_slot);
 }

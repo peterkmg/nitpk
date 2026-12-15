@@ -48,6 +48,8 @@ struct ShmBacking {
   fd: i32 = -1,
   size: i64 = 0,
   ref_count: i32 = 0,
+  is_shmem: bool = false,
+  shrink_sealed: bool = false,
 }
 
 // Core wl_shm_pool protocol resource referencing a live ShmBacking.

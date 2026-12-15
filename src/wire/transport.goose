@@ -145,7 +145,7 @@ fn post_error(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, target_id: u3
 // `true` if interest is up to date or unchanged.
 // `false` on `epoll_ctl` failure.
 fn update_epoll_interest(epfd: i32, slot: i32, client: Client&) -> bool {
-  let need_in = !client.closing && !client.read_eof;
+  let need_in = !client.paused && !client.closing && !client.read_eof;
   let need_out = io::pending_bytes(client.send) > 0;
 
   if need_in == client.want_in && need_out == client.want_out {
