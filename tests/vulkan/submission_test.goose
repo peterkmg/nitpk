@@ -12,11 +12,11 @@ import src.log.log;
 import src.proto.wayland;
 import src.render.offscreen;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
+import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
-import tests.common.shm;
-import tests.vulkan.target_test;
+import tests.common.vulkan;
 
 namespace vk = vulkan;
 
@@ -59,7 +59,7 @@ fn test_rejected_submission_keeps_content(t: goosetest::Test&) {
   var session = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, session);
   defer core::disconnect_client(srv, rx, tx, state, session.slot);
-  let _ = shm_util::map_toplevel(t, srv, rx, tx, state, session);
+  let _ = harness::map_toplevel(t, srv, rx, tx, state, session);
   let surface = core::make_handle(0, state.surfaces[0].gen);
   let image = state.surfaces[0].image;
 
@@ -104,7 +104,7 @@ fn test_shared_readers_and_late_completion(t: goosetest::Test&) {
   var session = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, session);
   defer core::disconnect_client(srv, rx, tx, state, session.slot);
-  let ids = shm_util::map_toplevel(t, srv, rx, tx, state, session);
+  let ids = harness::map_toplevel(t, srv, rx, tx, state, session);
   let surface = core::make_handle(0, state.surfaces[0].gen);
   let image = state.surfaces[0].image;
 
@@ -167,10 +167,10 @@ fn test_partial_retry_retains_both_deltas(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, session);
   defer core::disconnect_client(srv, rx, tx, state, session.slot);
 
-  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
   defer linux::close_fd(fd);
-  let pool = shm_util::stage_pool(t, srv, session, fd);
-  let buffer = shm_util::stage_buffer(session, pool, wl::SHM_FORMAT_XRGB8888);
+  let pool = harness::stage_shm_pool(t, srv, session, fd);
+  let buffer = harness::stage_shm_buffer(session, pool, wl::SHM_FORMAT_XRGB8888);
   let ids, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, session);
   xdg_req::req_surface_ack_configure(session.req, ids.xdg_id, serial);
   let surface = core::make_handle(0, state.surfaces[0].gen);
@@ -211,8 +211,86 @@ fn test_partial_retry_retains_both_deltas(t: goosetest::Test&) {
   t.assert_eq(3, out.slots[0].target.history.revision);
   t.assert_eq(0, out.slots[0].target.history.dirty.rect_count);
   var actual: u8[16] = [0; 16];
-  let existing = target_test::Control.Existing;
-  target_test::draw_and_read(t, device, out.slots[0].target, existing, actual);
+  let existing = vk_harness::Control.Existing;
+  vk_harness::draw_and_read(t, device, out.slots[0].target, existing, actual);
   let expected: u8[16] = [17, 17, 50, 255, 17, 17, 17, 255, 17, 17, 17, 255, 17, 17, 100, 255];
   for byte, i in expected { t.assert_eq(byte, actual[i]); }
+}
+
+// Submits `surface` to `out`, retires submission `serial`, and compares the rendered 2x2 target against `expected`.
+fn assert_offscreen_2x2(
+  t: goosetest::Test&,
+  device: const render::Device&,
+  state: core::State&,
+  out: render::Offscreen&,
+  surface: core::Handle,
+  expected: u8[16],
+) {
+  let slot_idx = out.next_slot;
+  t.assert_eq(render::Redraw.Submitted, render::redraw(device, state, out, surface, vk::submit));
+  let retired = render::retire_submission(device, state, out, out.submitted, vk::WAIT_FOREVER);
+  t.assert_eq(render::Retirement.Retired, retired);
+
+  var actual: u8[16] = [0; 16];
+  let existing = vk_harness::Control.Existing;
+  vk_harness::draw_and_read(t, device, out.slots[slot_idx].target, existing, actual);
+  for b, i in expected { t.assert_eq(b, actual[i]); }
+}
+
+fn test_offscreen_argb_format_switch_oracle(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  srv.allow_client_fds = true;
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  var session = harness::Session {};
+  harness::open_session(t, srv, rx, tx, state, session);
+  defer core::disconnect_client(srv, rx, tx, state, session.slot);
+
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
+  defer linux::close_fd(fd);
+  let pool = harness::stage_shm_pool(t, srv, session, fd);
+  let xrgb_buf = harness::stage_shm_buffer(session, pool, wl::SHM_FORMAT_XRGB8888);
+  let argb_buf = harness::stage_shm_buffer(session, pool, wl::SHM_FORMAT_ARGB8888);
+  let ids, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, session);
+  xdg_req::req_surface_ack_configure(session.req, ids.xdg_id, serial);
+  let surface = core::make_handle(0, state.surfaces[0].gen);
+
+  var device = render::Device {};
+  t.assert_true(render::open_device(device));
+  defer render::close_device(device);
+  var out = render::Offscreen {};
+  t.assert_true(render::open_offscreen(device, out, 2, 2));
+  defer render::close_offscreen(device, state, out);
+
+  // 1) XRGB8888 with non-255 X byte forces alpha to 255
+  let xrgb_src: u8[16] = [10, 20, 30, 0, 40, 50, 60, 17, 70, 80, 90, 128, 100, 110, 120, 200];
+  let xrgb_exp: u8[16] = [30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 120, 110, 100, 255];
+  t.assert_true(linux::pwrite_all(fd, xrgb_src, 0));
+  wl_req::req_surface_attach(session.req, ids.wl_id, xrgb_buf, 0, 0);
+  wl_req::req_surface_commit(session.req, ids.wl_id);
+  t.assert_true(harness::flush(srv, rx, tx, state, session));
+  assert_offscreen_2x2(t, device, state, out, surface, xrgb_exp);
+
+  // 2) Switch same surface to premultiplied ARGB8888 over opaque black clear
+  let argb_src: u8[16] = [0, 0, 0, 0, 0, 0, 128, 128, 64, 32, 16, 64, 10, 20, 30, 255];
+  let argb_exp: u8[16] = [0, 0, 0, 255, 128, 0, 0, 255, 16, 32, 64, 255, 30, 20, 10, 255];
+  t.assert_true(linux::pwrite_all(fd, argb_src, 0));
+  wl_req::req_surface_attach(session.req, ids.wl_id, argb_buf, 0, 0);
+  wl_req::req_surface_damage(session.req, ids.wl_id, 0, 0, 2, 2);
+  wl_req::req_surface_commit(session.req, ids.wl_id);
+  t.assert_true(harness::flush(srv, rx, tx, state, session));
+  assert_offscreen_2x2(t, device, state, out, surface, argb_exp);
+
+  // 3) Switch back to XRGB8888 reusing slot 0
+  let xrgb2: u8[16] = [5, 15, 25, 42, 5, 15, 25, 42, 5, 15, 25, 42, 5, 15, 25, 42];
+  let xrgb2_exp: u8[16] = [25, 15, 5, 255, 25, 15, 5, 255, 25, 15, 5, 255, 25, 15, 5, 255];
+  t.assert_true(linux::pwrite_all(fd, xrgb2, 0));
+  wl_req::req_surface_attach(session.req, ids.wl_id, xrgb_buf, 0, 0);
+  wl_req::req_surface_damage(session.req, ids.wl_id, 0, 0, 2, 2);
+  wl_req::req_surface_commit(session.req, ids.wl_id);
+  t.assert_true(harness::flush(srv, rx, tx, state, session));
+  assert_offscreen_2x2(t, device, state, out, surface, xrgb2_exp);
 }

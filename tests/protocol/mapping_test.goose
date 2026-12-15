@@ -11,10 +11,10 @@ import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
+import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
-import tests.common.shm;
 
 fn test_replace_pending_and_committed_content(t: goosetest::Test&) {
   var srv = wire::Server {};
@@ -28,11 +28,11 @@ fn test_replace_pending_and_committed_content(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
   defer linux::close_fd(fd);
-  let pool = shm_util::stage_pool(t, srv, s, fd);
-  let argb = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
-  let xrgb = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
+  let pool = harness::stage_shm_pool(t, srv, s, fd);
+  let argb = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
+  let xrgb = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
   let top, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
   t.assert_false(core::is_set(state.surfaces[0].image));
   t.assert_eq(1, state.surfaces[0].commit_seq);
@@ -113,9 +113,9 @@ fn test_unmap_resets_role_and_reparents_children(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let root_top = shm_util::map_toplevel(t, srv, rx, tx, state, s);
-  let parent = shm_util::map_toplevel(t, srv, rx, tx, state, s);
-  let child = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+  let root_top = harness::map_toplevel(t, srv, rx, tx, state, s);
+  let parent = harness::map_toplevel(t, srv, rx, tx, state, s);
+  let child = harness::map_toplevel(t, srv, rx, tx, state, s);
   let buffer = s.released_buffers[1];
   let role, ok = core::resolve_object(srv, state, s.slot, parent.role_id, core::ObjectKind.XdgToplevel);
   t.assert_true(ok);
@@ -177,19 +177,19 @@ fn test_dead_pending_buffer_cannot_target_reused_id(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let top = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+  let top = harness::map_toplevel(t, srv, rx, tx, state, s);
   let image = state.surfaces[0].image;
-  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
   defer linux::close_fd(fd);
-  let pool = shm_util::stage_pool(t, srv, s, fd);
-  let dead = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
+  let pool = harness::stage_shm_pool(t, srv, s, fd);
+  let dead = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
   harness::clear_events(s);
   wl_req::req_surface_attach(s.req, top.wl_id, dead, 0, 0);
   wl_req::req_buffer_destroy(s.req, dead);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(dead, s.deleted_ids[0]);
 
-  let _ = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_XRGB8888, dead);
+  let _ = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_XRGB8888, dead);
   wl_req::req_surface_commit(s.req, top.wl_id);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   t.assert_eq(0, s.released_buffers.len);
@@ -210,8 +210,8 @@ fn test_remap_leaves_child_unparented(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let parent = shm_util::map_toplevel(t, srv, rx, tx, state, s);
-  let child = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+  let parent = harness::map_toplevel(t, srv, rx, tx, state, s);
+  let child = harness::map_toplevel(t, srv, rx, tx, state, s);
   let buffer = s.released_buffers[0];
   xdg_req::req_toplevel_set_parent(s.req, child.role_id, parent.role_id);
   t.assert_true(harness::sync(srv, rx, tx, state, s));

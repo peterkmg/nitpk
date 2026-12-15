@@ -13,8 +13,9 @@ import src.runtime.scheduler;
 import src.wire.client;
 import src.wire.codec;
 import src.wire.server;
+import tests.common.live.peer;
+import tests.common.os_fd;
 import tests.common.proto.wayland_client;
-import tests.common.socket_peer;
 import tests.linux.fd_dispatch_test;
 
 // Opens 33 nonblocking pipes into `read_fds` and `write_fds` for truncation and overflow tests.
@@ -26,7 +27,7 @@ import tests.linux.fd_dispatch_test;
 // - `write_fds` — Destination array receiving the 33 write ends.
 fn make_pipe_batch(t: goosetest::Test&, read_fds: i32[:], write_fds: i32[:]) {
   for i in read_fds.len {
-    let read_fd, write_fd = fd_dispatch_test::make_pipe(t);
+    let read_fd, write_fd = os_fd::make_pipe(t);
     read_fds[i] = read_fd;
     write_fds[i] = write_fd;
   }
@@ -34,27 +35,25 @@ fn make_pipe_batch(t: goosetest::Test&, read_fds: i32[:], write_fds: i32[:]) {
 
 fn test_eof_missing_rights_skips_later_requests(t: goosetest::Test&) {
   var srv = wire::Server {};
-  fd_dispatch_test::init_test_server(t, srv, true);
+  live::init_server(t, srv, true);
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
   var rt = runtime::Loop {};
   var rec = fd_dispatch_test::ShmRecorder {};
 
-  var eof_peer = socket_peer::Peer {};
-  var healthy = socket_peer::Peer {};
-  t.assert_true(socket_peer::attach(srv, eof_peer));
-  t.assert_true(socket_peer::attach(srv, healthy));
+  var eof_peer = live::Peer {};
+  var healthy = live::Peer {};
+  t.assert_true(live::attach(srv, eof_peer));
+  t.assert_true(live::attach(srv, healthy));
   defer {
-    socket_peer::close_fd(eof_peer);
-    socket_peer::close_fd(healthy);
-    core::disconnect_client(srv, rx, tx, state, eof_peer.slot);
-    core::disconnect_client(srv, rx, tx, state, healthy.slot);
-    linux::close_fd(srv.epfd);
+    live::close_fd(eof_peer);
+    live::close_fd(healthy);
+    live::teardown_server(srv, rx, tx, state);
   }
 
-  let first_sync = socket_peer::alloc_id(eof_peer);
-  let trailing_sync = socket_peer::alloc_id(eof_peer);
+  let first_sync = live::alloc_id(eof_peer);
+  let trailing_sync = live::alloc_id(eof_peer);
   var batch: u8[>..] = [];
   t.assert_true(wl_req::req_display_sync(batch, wire::DISPLAY_ID, first_sync));
   t.assert_true(fd_dispatch_test::append_create_pool_bytes(batch, 60, 4096));
@@ -65,43 +64,40 @@ fn test_eof_missing_rights_skips_later_requests(t: goosetest::Test&) {
 
   // half-close flushes first_sync, skips suspended create_pool and trailing_sync, and disconnects
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
-  t.assert_true(socket_peer::drain(eof_peer) > 0);
-  t.assert_eq(1, eof_peer.done_ids.len);
-  t.assert_eq(first_sync, eof_peer.done_ids[0]);
+  t.assert_true(live::drain(eof_peer) > 0);
+  live::assert_sync_done(t, eof_peer, first_sync);
   t.assert_eq(0, rec.pool_ids.len);
   t.assert_false(srv.clients[eof_peer.slot].active);
 
   // healthy peer continues cleanly
-  let sync_id, sent = socket_peer::send_sync(healthy);
+  let sync_id, sent = live::send_sync(healthy);
   t.assert_true(sent);
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
-  t.assert_true(socket_peer::drain(healthy) > 0);
-  t.assert_eq(sync_id, healthy.done_ids[0]);
+  t.assert_true(live::drain(healthy) > 0);
+  live::assert_sync_done(t, healthy, sync_id);
 }
 
 fn test_disconnect_closes_queued_fds(t: goosetest::Test&) {
   var srv = wire::Server {};
-  fd_dispatch_test::init_test_server(t, srv, true);
+  live::init_server(t, srv, true);
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
   var rt = runtime::Loop {};
   var rec = fd_dispatch_test::ShmRecorder {};
 
-  var drop_peer = socket_peer::Peer {};
-  var healthy = socket_peer::Peer {};
-  t.assert_true(socket_peer::attach(srv, drop_peer));
-  t.assert_true(socket_peer::attach(srv, healthy));
+  var drop_peer = live::Peer {};
+  var healthy = live::Peer {};
+  t.assert_true(live::attach(srv, drop_peer));
+  t.assert_true(live::attach(srv, healthy));
   defer {
-    socket_peer::close_fd(drop_peer);
-    socket_peer::close_fd(healthy);
-    core::disconnect_client(srv, rx, tx, state, drop_peer.slot);
-    core::disconnect_client(srv, rx, tx, state, healthy.slot);
-    linux::close_fd(srv.epfd);
+    live::close_fd(drop_peer);
+    live::close_fd(healthy);
+    live::teardown_server(srv, rx, tx, state);
   }
 
-  let read_a, write_a = fd_dispatch_test::make_pipe(t);
-  let read_b, write_b = fd_dispatch_test::make_pipe(t);
+  let read_a, write_a = os_fd::make_pipe(t);
+  let read_b, write_b = os_fd::make_pipe(t);
   defer linux::close_fd(read_a);
   defer linux::close_fd(read_b);
 
@@ -113,42 +109,40 @@ fn test_disconnect_closes_queued_fds(t: goosetest::Test&) {
 
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
   t.assert_eq(2, io::fd_count(srv.clients[drop_peer.slot].recv_fds));
-  t.assert_false(fd_dispatch_test::is_pipe_eof(read_a));
-  t.assert_false(fd_dispatch_test::is_pipe_eof(read_b));
+  t.assert_false(os_fd::is_pipe_eof(read_a));
+  t.assert_false(os_fd::is_pipe_eof(read_b));
 
-  socket_peer::close_fd(drop_peer);
+  live::close_fd(drop_peer);
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
   t.assert_false(srv.clients[drop_peer.slot].active);
-  t.assert_true(fd_dispatch_test::is_pipe_eof(read_a));
-  t.assert_true(fd_dispatch_test::is_pipe_eof(read_b));
+  t.assert_true(os_fd::is_pipe_eof(read_a));
+  t.assert_true(os_fd::is_pipe_eof(read_b));
 
   // healthy peer continues cleanly
-  let sync_id, sent = socket_peer::send_sync(healthy);
+  let sync_id, sent = live::send_sync(healthy);
   t.assert_true(sent);
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
-  t.assert_true(socket_peer::drain(healthy) > 0);
-  t.assert_eq(sync_id, healthy.done_ids[0]);
+  t.assert_true(live::drain(healthy) > 0);
+  live::assert_sync_done(t, healthy, sync_id);
 }
 
 fn test_truncation_closes_all_fds(t: goosetest::Test&) {
   var srv = wire::Server {};
-  fd_dispatch_test::init_test_server(t, srv, true);
+  live::init_server(t, srv, true);
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
   var rt = runtime::Loop {};
   var rec = fd_dispatch_test::ShmRecorder {};
 
-  var trunc_peer = socket_peer::Peer {};
-  var healthy = socket_peer::Peer {};
-  t.assert_true(socket_peer::attach(srv, trunc_peer));
-  t.assert_true(socket_peer::attach(srv, healthy));
+  var trunc_peer = live::Peer {};
+  var healthy = live::Peer {};
+  t.assert_true(live::attach(srv, trunc_peer));
+  t.assert_true(live::attach(srv, healthy));
   defer {
-    socket_peer::close_fd(trunc_peer);
-    socket_peer::close_fd(healthy);
-    core::disconnect_client(srv, rx, tx, state, trunc_peer.slot);
-    core::disconnect_client(srv, rx, tx, state, healthy.slot);
-    linux::close_fd(srv.epfd);
+    live::close_fd(trunc_peer);
+    live::close_fd(healthy);
+    live::teardown_server(srv, rx, tx, state);
   }
 
   var read_fds: i32[33] = [-1; 33];
@@ -166,36 +160,34 @@ fn test_truncation_closes_all_fds(t: goosetest::Test&) {
 
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
   t.assert_false(srv.clients[trunc_peer.slot].active);
-  for i in 33 { t.assert_true(fd_dispatch_test::is_pipe_eof(read_fds[i])); }
+  for i in 33 { t.assert_true(os_fd::is_pipe_eof(read_fds[i])); }
 
   // healthy peer continues cleanly
-  let sync_id, sent = socket_peer::send_sync(healthy);
+  let sync_id, sent = live::send_sync(healthy);
   t.assert_true(sent);
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
-  t.assert_true(socket_peer::drain(healthy) > 0);
-  t.assert_eq(sync_id, healthy.done_ids[0]);
+  t.assert_true(live::drain(healthy) > 0);
+  live::assert_sync_done(t, healthy, sync_id);
   t.assert_eq(1, srv.live_clients);
 }
 
 fn test_fd_queue_overflow_closes_all_fds(t: goosetest::Test&) {
   var srv = wire::Server {};
-  fd_dispatch_test::init_test_server(t, srv, true);
+  live::init_server(t, srv, true);
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
   var rt = runtime::Loop {};
   var rec = fd_dispatch_test::ShmRecorder {};
 
-  var over_peer = socket_peer::Peer {};
-  var healthy = socket_peer::Peer {};
-  t.assert_true(socket_peer::attach(srv, over_peer));
-  t.assert_true(socket_peer::attach(srv, healthy));
+  var over_peer = live::Peer {};
+  var healthy = live::Peer {};
+  t.assert_true(live::attach(srv, over_peer));
+  t.assert_true(live::attach(srv, healthy));
   defer {
-    socket_peer::close_fd(over_peer);
-    socket_peer::close_fd(healthy);
-    core::disconnect_client(srv, rx, tx, state, over_peer.slot);
-    core::disconnect_client(srv, rx, tx, state, healthy.slot);
-    linux::close_fd(srv.epfd);
+    live::close_fd(over_peer);
+    live::close_fd(healthy);
+    live::teardown_server(srv, rx, tx, state);
   }
 
   var read_fds: i32[33] = [-1; 33];
@@ -215,59 +207,48 @@ fn test_fd_queue_overflow_closes_all_fds(t: goosetest::Test&) {
 
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
   t.assert_false(srv.clients[over_peer.slot].active);
-  for i in 33 { t.assert_true(fd_dispatch_test::is_pipe_eof(read_fds[i])); }
+  for i in 33 { t.assert_true(os_fd::is_pipe_eof(read_fds[i])); }
 
   // healthy peer continues cleanly
-  let sync_id, sent = socket_peer::send_sync(healthy);
+  let sync_id, sent = live::send_sync(healthy);
   t.assert_true(sent);
   t.assert_true(fd_dispatch_test::step_shm(srv, rx, tx, state, rt, rec));
-  t.assert_true(socket_peer::drain(healthy) > 0);
-  t.assert_eq(sync_id, healthy.done_ids[0]);
+  t.assert_true(live::drain(healthy) > 0);
+  live::assert_sync_done(t, healthy, sync_id);
   t.assert_eq(1, srv.live_clients);
 }
 
 fn test_default_fd_rejection_keeps_healthy_peer(t: goosetest::Test&) {
   var srv = wire::Server {};
-  fd_dispatch_test::init_test_server(t, srv, wire::ALLOW_CLIENT_FDS);
+  live::init_server(t, srv, wire::ALLOW_CLIENT_FDS);
   t.assert_false(srv.allow_client_fds);
 
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var state = core::State {};
   var rt = runtime::Loop {};
-  var bad_peer = socket_peer::Peer {};
-  var healthy = socket_peer::Peer {};
-  t.assert_true(socket_peer::attach(srv, bad_peer));
-  t.assert_true(socket_peer::attach(srv, healthy));
+  var bad_peer = live::Peer {};
+  var healthy = live::Peer {};
+  t.assert_true(live::attach(srv, bad_peer));
+  t.assert_true(live::attach(srv, healthy));
   defer {
-    socket_peer::close_fd(bad_peer);
-    socket_peer::close_fd(healthy);
-    core::disconnect_client(srv, rx, tx, state, bad_peer.slot);
-    core::disconnect_client(srv, rx, tx, state, healthy.slot);
-    linux::close_fd(srv.epfd);
+    live::close_fd(bad_peer);
+    live::close_fd(healthy);
+    live::teardown_server(srv, rx, tx, state);
   }
 
-  let read_fd, write_fd = fd_dispatch_test::make_pipe(t);
+  let read_fd, write_fd = os_fd::make_pipe(t);
   defer linux::close_fd(read_fd);
 
   var one_byte: u8[1] = [1];
   t.assert_eq(1, linux::send_msg(bad_peer.peer_fd, one_byte, [write_fd]));
   linux::close_fd(write_fd);
 
-  var events: linux::PollEvent[32] = [linux::PollEvent {
-    tag: 0,
-    events: 0
-  }; 32];
-
-  t.assert_true(runtime::step(srv, rx, tx, state, rt, events, core::drain_requests));
+  t.assert_true(live::step(srv, rx, tx, state, rt));
   t.assert_false(srv.clients[bad_peer.slot].active);
-  t.assert_true(fd_dispatch_test::is_pipe_eof(read_fd));
+  t.assert_true(os_fd::is_pipe_eof(read_fd));
 
   // healthy peer continues cleanly under the default FD-rejection policy
-  let sync_id, sent = socket_peer::send_sync(healthy);
-  t.assert_true(sent);
-  t.assert_true(runtime::step(srv, rx, tx, state, rt, events, core::drain_requests));
-  t.assert_true(socket_peer::drain(healthy) > 0);
-  t.assert_eq(sync_id, healthy.done_ids[0]);
+  live::assert_sync(t, srv, rx, tx, state, healthy);
   t.assert_eq(1, srv.live_clients);
 }

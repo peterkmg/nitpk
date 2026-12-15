@@ -12,10 +12,10 @@ import src.proto.xdg_shell;
 import src.scene.latch;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
+import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
-import tests.common.shm;
 
 fn test_reject_buffer_before_configure_ack(t: goosetest::Test&) {
   var srv = wire::Server {};
@@ -25,15 +25,15 @@ fn test_reject_buffer_before_configure_ack(t: goosetest::Test&) {
   var pixels = slice_pool<u8> {};
   var state = core::State {};
   state.pixels .= pixels;
-  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
   defer linux::close_fd(fd);
 
   for phase in 3 {
     var s = harness::Session {};
     harness::open_session(t, srv, rx, tx, state, s);
     defer core::disconnect_client(srv, rx, tx, state, s.slot);
-    let pool = shm_util::stage_pool(t, srv, s, fd);
-    let buffer = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
+    let pool = harness::stage_shm_pool(t, srv, s, fd);
+    let buffer = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
     let top = harness::create_toplevel(s);
     if phase > 0 {
       wl_req::req_surface_commit(s.req, top.wl_id);
@@ -66,15 +66,15 @@ fn test_reject_xdg_on_buffered_surface(t: goosetest::Test&) {
   var pixels = slice_pool<u8> {};
   var state = core::State {};
   state.pixels .= pixels;
-  let fd, _ = shm_util::make_backing_file(t, 64, false);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
   defer linux::close_fd(fd);
 
   for phase in 2 {
     var s = harness::Session {};
     harness::open_session(t, srv, rx, tx, state, s);
     defer core::disconnect_client(srv, rx, tx, state, s.slot);
-    let pool = shm_util::stage_pool(t, srv, s, fd);
-    let buffer = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
+    let pool = harness::stage_shm_pool(t, srv, s, fd);
+    let buffer = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_XRGB8888);
     let surface = harness::alloc_id(s);
     let shell = harness::alloc_id(s);
     wl_req::req_compositor_create_surface(s.req, s.compositor, surface);
@@ -103,13 +103,13 @@ fn test_failed_replacement_preserves_revision(t: goosetest::Test&) {
     var s = harness::Session {};
     harness::open_session(t, srv, rx, tx, state, s);
     defer core::disconnect_client(srv, rx, tx, state, s.slot);
-    let top = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+    let top = harness::map_toplevel(t, srv, rx, tx, state, s);
     let copied = state.shm.total_copied_bytes;
     let image = state.surfaces[0].image;
-    let fd, _ = shm_util::make_backing_file(t, 64, false);
+    let fd, _ = os_fd::make_backing_file(t, 64, false);
     defer linux::close_fd(fd);
-    let pool = shm_util::stage_pool(t, srv, s, fd);
-    let next_buffer = shm_util::stage_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
+    let pool = harness::stage_shm_pool(t, srv, s, fd);
+    let next_buffer = harness::stage_shm_buffer(s, pool, wl::SHM_FORMAT_ARGB8888);
     xdg_req::req_toplevel_set_maximized(s.req, top.role_id);
     wl_req::req_surface_attach(s.req, top.wl_id, next_buffer, 3, 5);
     t.assert_true(harness::sync(srv, rx, tx, state, s));
@@ -167,7 +167,7 @@ fn test_delayed_reader_after_surface_destroy(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let top = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+  let top = harness::map_toplevel(t, srv, rx, tx, state, s);
   let buffer = s.released_buffers[0];
   let source, live = core::resolve_object(srv, state, s.slot, buffer, core::ObjectKind.Buffer);
   t.assert_true(live);
@@ -227,7 +227,7 @@ fn test_callback_limit_rolls_back_private_copy(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let top = shm_util::map_toplevel(t, srv, rx, tx, state, s);
+  let top = harness::map_toplevel(t, srv, rx, tx, state, s);
   let buffer = s.released_buffers[0];
   let image = state.surfaces[0].image;
   for _ in core::MAX_SURFACE_FRAME_BATCHES {

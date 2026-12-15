@@ -11,7 +11,7 @@ import src.wire.client;
 import src.wire.codec;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
 
 fn test_handle_presence_and_liveness(t: goosetest::Test&) {
   var state = core::State {};

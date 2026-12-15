@@ -1,18 +1,25 @@
 // Shared nonblocking Unix socketpair peer helpers for live epoll integration tests.
-namespace socket_peer;
+namespace live;
 
 import binary;
+import slice_pool;
 
+import .server;
+import .shm;
 import native.linux;
 import src.core.dispatch;
 import src.core.state;
+import src.io.fd_queue;
 import src.proto.wayland;
 import src.proto.xdg_shell;
+import src.runtime.event_loop;
+import src.runtime.scheduler;
 import src.wire.client;
 import src.wire.codec;
 import src.wire.objects;
 import src.wire.server;
 import tests.common.proto.wayland_client;
+import tests.common.proto.xdg_shell_client;
 
 // Live Unix socketpair peer attached to an in-process wire::Server and epoll instance.
 root struct Peer {
@@ -35,18 +42,18 @@ root struct Peer {
   error_code: u32 = 0,
 }
 
-// Allocates the next dense client-side Wayland object ID for `p`.
+// Allocates the next dense client-side Wayland object ID for `peer`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 //
 // **Returns**
 //
 // Fresh object ID (`>= 2`).
-fn alloc_id(p: Peer&) -> u32 {
-  let id = p.next_id;
-  p.next_id += 1;
+fn alloc_id(peer: Peer&) -> u32 {
+  let id = peer.next_id;
+  peer.next_id += 1;
   return id;
 }
 
@@ -55,14 +62,15 @@ fn alloc_id(p: Peer&) -> u32 {
 // **Parameters**
 //
 // - `srv` — Wire server owning `epfd` and client slots.
-// - `p` — Socket peer initialized with the client slot and peer descriptor.
+// - `peer` — Socket peer initialized with the client slot and peer descriptor.
 //
 // **Returns**
 //
 // `true` on success.
 // `false` for an attached peer, a full server or a socketpair or epoll failure.
-fn attach(srv: wire::Server&, p: Peer&) -> bool {
-  guard srv.live_clients < wire::MAX_CLIENTS && p.peer_fd < 0 else { return false; }
+fn attach(srv: wire::Server&, peer: Peer&) -> bool {
+  guard srv.live_clients < wire::MAX_CLIENTS && peer.peer_fd < 0 else { return false; }
+
   var socks: i32[2] = [-1; 2];
   let flags = linux::SOCK_STREAM | linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC;
   guard linux::socketpair(linux::AF_UNIX, flags, 0, socks[0]) == 0 else { return false; }
@@ -108,128 +116,128 @@ fn attach(srv: wire::Server&, p: Peer&) -> bool {
     },
   );
 
-  p.slot = slot;
-  p.peer_fd = peer_fd;
-  p.next_id = 2;
-  p.registry_id = 0;
-  p.shm_id = 0;
-  p.xdg_id = 0;
+  peer.slot = slot;
+  peer.peer_fd = peer_fd;
+  peer.next_id = 2;
+  peer.registry_id = 0;
+  peer.shm_id = 0;
+  peer.xdg_id = 0;
 
-  p.rx_buf.clear();
-  clear_events(p);
+  peer.rx_buf.clear();
+  clear_events(peer);
 
   return true;
 }
 
-// Closes the client-side descriptor of `p` if open.
+// Closes the client-side descriptor of `peer` if open.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer to close.
-fn close_fd(p: Peer&) {
-  if p.peer_fd >= 0 {
-    linux::close_fd(p.peer_fd);
-    p.peer_fd = -1;
+// - `peer` — Live socket peer to close.
+fn close_fd(peer: Peer&) {
+  if peer.peer_fd >= 0 {
+    linux::close_fd(peer.peer_fd);
+    peer.peer_fd = -1;
   }
 }
 
-// Reads all currently available nonblocking bytes from `p.peer_fd` and parses Wayland events.
+// Reads all currently available nonblocking bytes from `peer.peer_fd` and parses Wayland events.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer whose incoming frames are drained and decoded.
+// - `peer` — Live socket peer whose incoming frames are drained and decoded.
 //
 // **Returns**
 //
 // Number of bytes read from the kernel socket buffer.
-fn drain(p: Peer&) -> i64 {
+fn drain(peer: Peer&) -> i64 {
   var total: i64 = 0;
   var chunk: u8[4096] = [0; 4096];
 
   loop {
-    let n = linux::socket_read(p.peer_fd, chunk);
+    let n = linux::socket_read(peer.peer_fd, chunk);
     if n <= 0 { break; }
-    p.rx_buf.append(chunk[..n]);
+    peer.rx_buf.append(chunk[..n]);
     total += n;
   }
 
   var off: i64 = 0;
-  while p.rx_buf.len - off >= wire::HEADER_BYTES {
-    let id = binary::u32le(p.rx_buf, off);
-    let word = binary::u32le(p.rx_buf, off + 4);
+  while peer.rx_buf.len - off >= wire::HEADER_BYTES {
+    let id = binary::u32le(peer.rx_buf, off);
+    let word = binary::u32le(peer.rx_buf, off + 4);
     let size = (word >> 16) as i64;
     let op = word as! u16;
 
-    if size < wire::HEADER_BYTES || p.rx_buf.len - off < size { break; }
+    if size < wire::HEADER_BYTES || peer.rx_buf.len - off < size { break; }
 
     if id == wire::DISPLAY_ID {
       if op == wl::DISPLAY_EVT_DELETE_ID && size == 12 {
-        p.deleted_ids.push(binary::u32le(p.rx_buf, off + 8));
+        peer.deleted_ids.push(binary::u32le(peer.rx_buf, off + 8));
       } else if op == wl::DISPLAY_EVT_ERROR && size >= 16 {
-        p.has_error = true;
-        p.error_id = binary::u32le(p.rx_buf, off + 8);
-        p.error_code = binary::u32le(p.rx_buf, off + 12);
+        peer.has_error = true;
+        peer.error_id = binary::u32le(peer.rx_buf, off + 8);
+        peer.error_code = binary::u32le(peer.rx_buf, off + 12);
       }
-    } else if p.registry_id != 0 && id == p.registry_id && op == wl::REGISTRY_EVT_GLOBAL && size >= 12 {
-      p.global_names.push(binary::u32le(p.rx_buf, off + 8));
-    } else if p.shm_id != 0 && id == p.shm_id && op == wl::SHM_EVT_FORMAT && size == 12 {
-      p.shm_formats.push(binary::u32le(p.rx_buf, off + 8));
-    } else if p.xdg_id != 0 && id == p.xdg_id && op == xdg::SURFACE_EVT_CONFIGURE && size == 12 {
-      p.configure_serial = binary::u32le(p.rx_buf, off + 8);
+    } else if peer.registry_id != 0 && id == peer.registry_id && op == wl::REGISTRY_EVT_GLOBAL && size >= 12 {
+      peer.global_names.push(binary::u32le(peer.rx_buf, off + 8));
+    } else if peer.shm_id != 0 && id == peer.shm_id && op == wl::SHM_EVT_FORMAT && size == 12 {
+      peer.shm_formats.push(binary::u32le(peer.rx_buf, off + 8));
+    } else if peer.xdg_id != 0 && id == peer.xdg_id && op == xdg::SURFACE_EVT_CONFIGURE && size == 12 {
+      peer.configure_serial = binary::u32le(peer.rx_buf, off + 8);
     } else if op == wl::BUFFER_EVT_RELEASE && size == 8 {
-      p.released_buffers.push(id);
+      peer.released_buffers.push(id);
     } else if op == wl::CALLBACK_EVT_DONE && size == 12 {
-      p.done_ids.push(id);
-      p.done_times.push(binary::u32le(p.rx_buf, off + 8));
+      peer.done_ids.push(id);
+      peer.done_times.push(binary::u32le(peer.rx_buf, off + 8));
     }
 
     off += size;
   }
 
   if off > 0 {
-    let remaining = p.rx_buf.len - off;
+    let remaining = peer.rx_buf.len - off;
     if remaining > 0 {
-      p.rx_buf[..remaining].move_from(p.rx_buf[off..]);
+      peer.rx_buf[..remaining].move_from(peer.rx_buf[off..]);
     }
 
-    p.rx_buf.resize(remaining, 0);
+    peer.rx_buf.resize(remaining, 0);
   }
 
   return total;
 }
 
-// Clears decoded event logs on `p` without dropping unread partial wire bytes.
+// Clears decoded event logs on `peer` without dropping unread partial wire bytes.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer whose decoded event vectors are cleared.
-fn clear_events(p: Peer&) {
-  p.done_ids.clear();
-  p.done_times.clear();
-  p.deleted_ids.clear();
-  p.global_names.clear();
-  p.shm_formats.clear();
-  p.released_buffers.clear();
-  p.configure_serial = 0;
-  p.has_error = false;
-  p.error_id = 0;
-  p.error_code = 0;
+// - `peer` — Live socket peer whose decoded event vectors are cleared.
+fn clear_events(peer: Peer&) {
+  peer.done_ids.clear();
+  peer.done_times.clear();
+  peer.deleted_ids.clear();
+  peer.global_names.clear();
+  peer.shm_formats.clear();
+  peer.released_buffers.clear();
+  peer.configure_serial = 0;
+  peer.has_error = false;
+  peer.error_id = 0;
+  peer.error_code = 0;
 }
 
-// Writes `wl_registry`, `wl_compositor` v1, `create_surface`, and `wl_display.sync` onto `p.peer_fd`.
+// Writes `wl_registry`, `wl_compositor` v1, `create_surface`, and `wl_display.sync` onto `peer.peer_fd`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 //
 // **Returns**
 //
 // Created `wl_surface` ID, trailing `wl_display.sync` ID, and write success flag.
-fn send_bind_surface(p: Peer&) -> u32, u32, bool {
-  let reg = alloc_id(p);
-  let comp = alloc_id(p);
-  let surf = alloc_id(p);
-  let sync_cb = alloc_id(p);
+fn send_bind_surface(peer: Peer&) -> u32, u32, bool {
+  let reg = alloc_id(peer);
+  let comp = alloc_id(peer);
+  let surf = alloc_id(peer);
+  let sync_cb = alloc_id(peer);
 
   var req: u8[>..] = [];
   wl_req::req_display_get_registry(req, wire::DISPLAY_ID, reg);
@@ -237,59 +245,59 @@ fn send_bind_surface(p: Peer&) -> u32, u32, bool {
   wl_req::req_compositor_create_surface(req, comp, surf);
   wl_req::req_display_sync(req, wire::DISPLAY_ID, sync_cb);
 
-  return surf, sync_cb, linux::socket_write(p.peer_fd, req);
+  return surf, sync_cb, linux::socket_write(peer.peer_fd, req);
 }
 
-// Writes a `wl_display.sync` request onto `p.peer_fd`.
+// Writes a `wl_display.sync` request onto `peer.peer_fd`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 //
 // **Returns**
 //
 // Allocated callback ID and write success flag.
-fn send_sync(p: Peer&) -> u32, bool {
-  let scb = alloc_id(p);
+fn send_sync(peer: Peer&) -> u32, bool {
+  let scb = alloc_id(peer);
   var req: u8[>..] = [];
 
   wl_req::req_display_sync(req, wire::DISPLAY_ID, scb);
 
-  return scb, linux::socket_write(p.peer_fd, req);
+  return scb, linux::socket_write(peer.peer_fd, req);
 }
 
-// Writes a burst of 64 `wl_display.sync` requests onto `p.peer_fd`.
+// Writes a burst of 64 `wl_display.sync` requests onto `peer.peer_fd`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 //
 // **Returns**
 //
 // `true` if the full burst was written to the socket.
-fn send_sync_burst(p: Peer&) -> bool {
+fn send_sync_burst(peer: Peer&) -> bool {
   var batch: u8[>..] = [];
   for _ in 64 {
-    wl_req::req_display_sync(batch, wire::DISPLAY_ID, alloc_id(p));
+    wl_req::req_display_sync(batch, wire::DISPLAY_ID, alloc_id(peer));
   }
 
-  return linux::socket_write(p.peer_fd, batch);
+  return linux::socket_write(peer.peer_fd, batch);
 }
 
-// Writes two frame callbacks, a commit, and a trailing `wl_display.sync` onto `p.peer_fd`.
+// Writes two frame callbacks, a commit, and a trailing `wl_display.sync` onto `peer.peer_fd`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 // - `surf` — Target `wl_surface` object ID.
 //
 // **Returns**
 //
 // First frame callback ID, second frame callback ID, and sync callback ID (`0` on write failure).
-fn send_two_frames_and_sync(p: Peer&, surf: u32) -> u32, u32, u32 {
-  let cb1 = alloc_id(p);
-  let cb2 = alloc_id(p);
-  let sync1 = alloc_id(p);
+fn send_two_frames_and_sync(peer: Peer&, surf: u32) -> u32, u32, u32 {
+  let cb1 = alloc_id(peer);
+  let cb2 = alloc_id(peer);
+  let sync1 = alloc_id(peer);
 
   var req: u8[>..] = [];
   wl_req::req_surface_frame(req, surf, cb1);
@@ -297,29 +305,29 @@ fn send_two_frames_and_sync(p: Peer&, surf: u32) -> u32, u32, u32 {
   wl_req::req_surface_commit(req, surf);
   wl_req::req_display_sync(req, wire::DISPLAY_ID, sync1);
 
-  if !linux::socket_write(p.peer_fd, req) {
+  if !linux::socket_write(peer.peer_fd, req) {
     return 0, 0, 0;
   }
 
   return cb1, cb2, sync1;
 }
 
-// Writes `wl_surface.frame(cb)` followed by `wl_surface.commit()` onto `p.peer_fd`.
+// Writes `wl_surface.frame(cb)` followed by `wl_surface.commit()` onto `peer.peer_fd`.
 //
 // **Parameters**
 //
-// - `p` — Live socket peer.
+// - `peer` — Live socket peer.
 // - `surf` — Target `wl_surface` object ID.
 //
 // **Returns**
 //
 // Allocated `wl_callback` ID and write success flag.
-fn send_frame_commit(p: Peer&, surf: u32) -> u32, bool {
-  let cb = alloc_id(p);
+fn send_frame_commit(peer: Peer&, surf: u32) -> u32, bool {
+  let cb = alloc_id(peer);
   var req: u8[>..] = [];
 
   wl_req::req_surface_frame(req, surf, cb);
   wl_req::req_surface_commit(req, surf);
 
-  return cb, linux::socket_write(p.peer_fd, req);
+  return cb, linux::socket_write(peer.peer_fd, req);
 }

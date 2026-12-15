@@ -4,19 +4,7 @@ namespace io_fd_queue_test;
 import goosetest;
 import native.linux;
 import src.io.fd_queue;
-
-// Creates a nonblocking close-on-exec pipe pair for FD ownership tests.
-fn make_pipe(t: goosetest::Test&) -> i32, i32 {
-  var p: i32[2] = [-1; 2];
-  t.assert_eq(0, linux::pipe2(p[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
-  return p[0], p[1];
-}
-
-// Returns true when reading from a pipe read-end hits EOF (all write-ends closed).
-fn is_pipe_eof(read_fd: i32) -> bool {
-  var buf: u8[1] = [0; 1];
-  return linux::read(read_fd, buf[0], 1) == 0;
-}
+import tests.common.os_fd;
 
 fn test_fifo_order_and_empty_reset(t: goosetest::Test&) {
   var q = io::FdQueue {};
@@ -27,8 +15,8 @@ fn test_fifo_order_and_empty_reset(t: goosetest::Test&) {
   t.assert_false(io::push_fd(q, -1));
   t.assert_eq(0, io::fd_count(q));
 
-  let r0, w0 = make_pipe(t);
-  let r1, w1 = make_pipe(t);
+  let r0, w0 = os_fd::make_pipe(t);
+  let r1, w1 = os_fd::make_pipe(t);
   defer linux::close_fd(r0);
   defer linux::close_fd(r1);
 
@@ -56,7 +44,7 @@ fn test_lazy_compaction_and_overflow_closes_fd(t: goosetest::Test&) {
 
   // push 20 then pop 10 so q.head == 10 and q.fds.len == 20 (non-empty, non-zero head)
   for _ in 20 {
-    let r, w = make_pipe(t);
+    let r, w = os_fd::make_pipe(t);
     linux::close_fd(r);
     t.assert_true(io::push_fd(q, w));
   }
@@ -70,7 +58,7 @@ fn test_lazy_compaction_and_overflow_closes_fd(t: goosetest::Test&) {
 
   // push 22 more: hitting len == 32 with head == 10 triggers compact_fd_queue and fills to 32
   for _ in 22 {
-    let r, w = make_pipe(t);
+    let r, w = os_fd::make_pipe(t);
     linux::close_fd(r);
     t.assert_true(io::push_fd(q, w));
   }
@@ -78,10 +66,10 @@ fn test_lazy_compaction_and_overflow_closes_fd(t: goosetest::Test&) {
   t.assert_eq(io::FD_QUEUE_CAP, io::fd_count(q));
 
   // overflowing push must return false and close the rejected write-end immediately
-  let extra_r, extra_w = make_pipe(t);
+  let extra_r, extra_w = os_fd::make_pipe(t);
   defer linux::close_fd(extra_r);
   t.assert_false(io::push_fd(q, extra_w));
-  t.assert_true(is_pipe_eof(extra_r));
+  t.assert_true(os_fd::is_pipe_eof(extra_r));
 }
 
 fn test_transfer_fds_atomic_and_overflow_rollback(t: goosetest::Test&) {
@@ -95,7 +83,7 @@ fn test_transfer_fds_atomic_and_overflow_rollback(t: goosetest::Test&) {
 
   // populate dst with 20 descriptors (after consuming 10 so dst.head > 0)
   for _ in 10 {
-    let r, w = make_pipe(t);
+    let r, w = os_fd::make_pipe(t);
     linux::close_fd(r);
     t.assert_true(io::push_fd(dst, w));
   }
@@ -105,14 +93,14 @@ fn test_transfer_fds_atomic_and_overflow_rollback(t: goosetest::Test&) {
     linux::close_fd(fd);
   }
   for _ in 20 {
-    let r, w = make_pipe(t);
+    let r, w = os_fd::make_pipe(t);
     linux::close_fd(r);
     t.assert_true(io::push_fd(dst, w));
   }
 
   // transfer 12 descriptors: fits exactly (20 + 12 == 32)
   for _ in 12 {
-    let r, w = make_pipe(t);
+    let r, w = os_fd::make_pipe(t);
     linux::close_fd(r);
     t.assert_true(io::push_fd(src, w));
   }
@@ -121,11 +109,11 @@ fn test_transfer_fds_atomic_and_overflow_rollback(t: goosetest::Test&) {
   t.assert_eq(0, io::fd_count(src));
 
   // overflowing transfer closes every fd in src and leaves dst untouched
-  let overflow_r, overflow_w = make_pipe(t);
+  let overflow_r, overflow_w = os_fd::make_pipe(t);
   defer linux::close_fd(overflow_r);
   t.assert_true(io::push_fd(src, overflow_w));
   t.assert_false(io::transfer_fds(dst, src));
   t.assert_eq(32, io::fd_count(dst));
   t.assert_eq(0, io::fd_count(src));
-  t.assert_true(is_pipe_eof(overflow_r));
+  t.assert_true(os_fd::is_pipe_eof(overflow_r));
 }

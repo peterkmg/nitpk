@@ -1,18 +1,18 @@
 // Rotating-image oracle with a separate discard-and-clear attachment.
-namespace oracle_test;
+namespace damage_oracle_test;
 
 import goosetest;
 import src.core.pixels;
 import src.geom.geom;
 import src.render.texture;
 import src.scene.damage;
-import tests.vulkan.target_test;
+import tests.common.vulkan;
 
 // Separate reference and candidate attachments share only the input scene.
 struct Oracle {
   targets: render::Target[3] = [render::Target {}; 3],
   reference: render::Target = render::Target {},
-  layers: target_test::Layers = target_test::Layers {},
+  layers: vk_harness::Layers = vk_harness::Layers {},
 }
 
 // Creates an asymmetric opaque base and a premultiplied half-red overlay.
@@ -22,7 +22,7 @@ struct Oracle {
 // - `t` — Test assertions.
 // - `device` — Open device.
 // - `layers` — Scene owning both uploads and textures.
-fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: target_test::Layers&) {
+fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: vk_harness::Layers&) {
   var bytes: u8[140] = [0; 140];
   for i in 35 {
     bytes[4 * i] = (2 * i) as u8;
@@ -74,8 +74,12 @@ fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: ta
 // - `index` — Stable target index in the rotation.
 // - `omit_old` — Expect stale pixels only in the deliberate negative control.
 fn compare_frame(
-  t: goosetest::Test&, device: const render::Device&, oracle: Oracle&,
-  revision: u64, index: i64, omit_old: bool = false,
+  t: goosetest::Test&,
+  device: const render::Device&,
+  oracle: Oracle&,
+  revision: u64,
+  index: i64,
+  omit_old: bool = false,
 ) {
   let target .= oracle.targets[index];
   let reference .= oracle.reference;
@@ -84,12 +88,12 @@ fn compare_frame(
   var actual: u8[192] = [0; 192];
   var expected: u8[192] = [0; 192];
 
-  let partial = target_test::draw_and_read(t, device, target, layers, actual[..size]);
+  let partial = vk_harness::draw_and_read(t, device, target, layers, actual[..size]);
   if layers.back_upload.buffer != 0 {
     render::close_upload(device, layers.back_upload);
     render::close_upload(device, layers.front_upload);
   }
-  let full = target_test::draw_and_read(t, device, reference, layers, expected[..size]);
+  let full = vk_harness::draw_and_read(t, device, reference, layers, expected[..size]);
 
   var differences: i64 = 0;
   for i in size {
@@ -242,7 +246,12 @@ fn exercise_rotation(t: goosetest::Test&, device: const render::Device&, oracle:
 // - `y` — Pixel row.
 // - `width` — Reported damage width before clipping.
 fn add_marker(
-  layers: target_test::Layers&, targets: render::Target[:], extent: geom::Rect, x: i32, y: i32, width: i32,
+  layers: vk_harness::Layers&,
+  targets: render::Target[:],
+  extent: geom::Rect,
+  x: i32,
+  y: i32,
+  width: i32,
 ) {
   layers.quads.push(render::Quad {
     descriptor: layers.front.descriptor,

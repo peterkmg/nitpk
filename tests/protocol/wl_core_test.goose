@@ -13,7 +13,7 @@ import src.proto.xdg_shell;
 import src.wire.codec;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
 import tests.common.proto.wayland_client;
 
 fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
@@ -239,32 +239,19 @@ fn test_frame_callbacks_lifecycle(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let surf = harness::alloc_id(s);
-  let cb = harness::alloc_id(s);
-  harness::track(s, cb, harness::TrackKind.Callback);
-  wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
+  let surf = harness::create_surface(s);
+  let cb = harness::alloc_callback(s);
   wl_req::req_surface_frame(s.req, surf, cb);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
 
   // frame callback must not fire before commit
-  var fired = false;
-  for id in s.done_callbacks {
-    if id == cb {
-      fired = true;
-    }
-  }
-  t.assert_false(fired);
+  t.assert_false(harness::has_done_callback(s, cb));
 
   wl_req::req_surface_commit(s.req, surf);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
 
   // commit alone does not grant a frame; wl_display.sync completes independently first
-  for id in s.done_callbacks {
-    if id == cb {
-      fired = true;
-    }
-  }
-  t.assert_false(fired);
+  t.assert_false(harness::has_done_callback(s, cb));
   t.assert_eq(1, state.live_frame_batches);
 
   harness::clear_events(s);

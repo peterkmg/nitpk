@@ -10,7 +10,7 @@ import src.geom.geom;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
 

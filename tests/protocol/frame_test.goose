@@ -14,8 +14,7 @@ import src.runtime.scheduler;
 import src.wire.client;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.events;
-import tests.common.harness;
+import tests.common.harness.harness;
 import tests.common.proto.wayland_client;
 
 enum Reuse {
@@ -229,19 +228,12 @@ fn exercise_reuse(t: goosetest::Test&, reuse: Reuse) {
   harness::open_session(t, srv, rx, tx, state, s);
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
 
-  let id = harness::alloc_id(s);
-  let cb = harness::alloc_id(s);
-  harness::track(s, cb, harness::TrackKind.Callback);
-  wl_req::req_compositor_create_surface(s.req, s.compositor, id);
-  wl_req::req_surface_frame(s.req, id, cb);
-  wl_req::req_surface_commit(s.req, id);
+  let id = harness::create_surface(s);
+  let cb = harness::commit_frame(s, id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(0, s.done_callbacks.len);
 
-  let original, found = core::resolve_object(srv, state, s.slot, id, core::ObjectKind.Surface);
-  t.assert_true(found);
-  let first_batch, has_first = core::latest_frame_batch(state, original);
-  t.assert_true(has_first);
+  let original, first_batch = harness::latest_surface_batch(t, srv, state, s.slot, id);
   let first_client_gen = srv.clients[s.slot].gen;
   if reuse != Reuse.Callback {
     t.assert_true(core::detach_frame_batch(state, first_batch));
@@ -305,25 +297,15 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
   defer core::disconnect_client(srv, rx, tx, state, s.slot);
   defer runtime::retire_all_completions(state, rt);
 
-  let surf = harness::alloc_id(s);
-  let first = harness::alloc_id(s);
-  let second = harness::alloc_id(s);
-  harness::track(s, first, harness::TrackKind.Callback);
-  harness::track(s, second, harness::TrackKind.Callback);
-  wl_req::req_compositor_create_surface(s.req, s.compositor, surf);
-  wl_req::req_surface_frame(s.req, surf, first);
-  wl_req::req_surface_commit(s.req, surf);
+  let surf = harness::create_surface(s);
+  let first = harness::commit_frame(s, surf);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  let h, found = core::resolve_object(srv, state, s.slot, surf, core::ObjectKind.Surface);
-  t.assert_true(found);
-  let batch, valid = core::latest_frame_batch(state, h);
-  t.assert_true(valid);
+  let h, batch = harness::latest_surface_batch(t, srv, state, s.slot, surf);
   let _, scheduled = runtime::schedule_frame_completion(rt, state, batch, 10_000_000);
   t.assert_true(scheduled);
   let _, duplicate = runtime::schedule_frame_completion(rt, state, batch, 1);
   t.assert_false(duplicate);
-  wl_req::req_surface_frame(s.req, surf, second);
-  wl_req::req_surface_commit(s.req, surf);
+  let second = harness::commit_frame(s, surf);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
   // a repaint on another surface cannot let the second callback overtake the first

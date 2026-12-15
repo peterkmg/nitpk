@@ -12,6 +12,7 @@ import src.proto.xdg_shell;
 import src.wire.client;
 import src.wire.codec;
 import src.wire.server;
+import tests.common.os_fd;
 import tests.common.proto.output;
 import tests.common.proto.presentation;
 import tests.common.proto.wayland_client;
@@ -19,17 +20,14 @@ import tests.common.proto.xdg_shell_client;
 import tests.probe_client.probe_client;
 
 fn test_scm_rights(t: goosetest::Test&) {
-  var sockets: i32[2] = [-1; 2];
-  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, linux::SOCK_STREAM | linux::SOCK_CLOEXEC, 0, sockets[0]));
-  defer linux::close_fd(sockets[0]);
-  defer linux::close_fd(sockets[1]);
-  let tx = sockets[0];
-  let rx = sockets[1];
+  let tx, rx = os_fd::make_socketpair(t, false);
+  defer linux::close_fd(tx);
+  defer linux::close_fd(rx);
 
-  var pipe: i32[2] = [-1; 2];
-  t.assert_eq(0, linux::pipe2(pipe[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
-  defer linux::close_fd(pipe[0]);
-  defer linux::close_fd(pipe[1]);
+  let pipe_r, pipe_w = os_fd::make_pipe(t);
+  var pipe_write = pipe_w;
+  defer linux::close_fd(pipe_r);
+  defer linux::close_fd(pipe_write);
 
   let message = "ab";
   var bytes: u8[2] = [0; 2];
@@ -39,48 +37,44 @@ fn test_scm_rights(t: goosetest::Test&) {
   t.assert_eq(-1, linux::recv_msg(rx, bytes, received, nfds));
   t.assert_eq(0, nfds);
 
-  t.assert_eq(message.len as i32, linux::send_msg(tx, message, [pipe[1]]));
+  t.assert_eq(message.len as i32, linux::send_msg(tx, message, [pipe_write]));
   t.assert_eq(message.len as i32, linux::recv_msg(rx, bytes, received, nfds));
   t.assert_eq(1, nfds);
   t.assert_true(bytes[..] == message);
   t.assert_true(linux::write_fd(received[0], bytes));
   linux::close_fd(received[0]);
   received[0] = -1;
-  t.assert_eq(message.len, linux::read(pipe[0], bytes[0], bytes.len as u64));
+  t.assert_eq(message.len, linux::read(pipe_r, bytes[0], bytes.len as u64));
   t.assert_true(bytes[..] == message);
 
-  t.assert_eq(message.len as i32, linux::send_msg(tx, message, [pipe[1], pipe[1]]));
-  linux::close_fd(pipe[1]);
-  pipe[1] = -1;
+  t.assert_eq(message.len as i32, linux::send_msg(tx, message, [pipe_write, pipe_write]));
+  linux::close_fd(pipe_write);
+  pipe_write = -1;
   t.assert_eq(-2, linux::recv_msg(rx, bytes, received, nfds));
   t.assert_eq(1, nfds);
   linux::close_fd(received[0]);
   received[0] = -1;
 
   // excess descriptor must already be closed for the pipe to reach EOF
-  t.assert_eq(0, linux::read(pipe[0], bytes[0], bytes.len as u64));
+  t.assert_true(os_fd::is_pipe_eof(pipe_r));
 }
 
 fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
-  var socks: i32[2] = [-1; 2];
-  t.assert_eq(
-    0,
-    linux::socketpair(linux::AF_UNIX, linux::SOCK_STREAM | linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC, 0, socks[0]),
-  );
-  defer linux::close_fd(socks[0]);
-  defer linux::close_fd(socks[1]);
+  let server_fd, peer_fd = os_fd::make_socketpair(t);
+  defer linux::close_fd(server_fd);
+  defer linux::close_fd(peer_fd);
 
   let epfd = linux::epoll_create();
   t.assert_true(epfd >= 0);
   defer linux::close_fd(epfd);
-  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, socks[0], linux::EPOLLIN, wire::client_tag(0, 1)));
+  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, server_fd, linux::EPOLLIN, wire::client_tag(0, 1)));
 
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};
   var c = wire::Client {
     active: true,
     gen: 1,
-    fd: socks[0],
+    fd: server_fd,
     ..
   };
   defer wire::free_client_buffers(rx, tx, c);
@@ -92,7 +86,7 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   });
 
   // peer write arrives via read_chunk directly into rx span
-  t.assert_true(linux::socket_write(socks[1], "hello-wire"));
+  t.assert_true(linux::socket_write(peer_fd, "hello-wire"));
   t.assert_true(match wire::read_chunk(rx, c) {
     Read => true,
     _ => false
@@ -106,59 +100,26 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
   t.assert_true(wire::flush_client(epfd, tx, 0, c));
   t.assert_eq(0, io::pending_bytes(c.send));
   var got: u8[10] = [0; 10];
-  t.assert_eq(10, linux::socket_read(socks[1], got));
+  t.assert_eq(10, linux::socket_read(peer_fd, got));
   t.assert_true(got[..] == "reply-wire");
 
   // unexpected SCM_RIGHTS fd while ALLOW_CLIENT_FDS is false returns Err and closes received fd
-  var pipe: i32[2] = [-1; 2];
-  t.assert_eq(0, linux::pipe2(pipe[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
-  defer linux::close_fd(pipe[0]);
-  t.assert_eq(1, linux::send_msg(socks[1], "x", [pipe[1]]));
-  linux::close_fd(pipe[1]);
+  let pipe_r, pipe_w = os_fd::make_pipe(t);
+  defer linux::close_fd(pipe_r);
+  t.assert_eq(1, linux::send_msg(peer_fd, "x", [pipe_w]));
+  linux::close_fd(pipe_w);
   t.assert_true(match wire::read_chunk(rx, c) {
     Err => true,
     _ => false
   });
-  var eof_byte: u8[1] = [0; 1];
-  t.assert_eq(0, linux::read(pipe[0], eof_byte[0], 1));
+  t.assert_true(os_fd::is_pipe_eof(pipe_r));
 
   // peer closing write side reports Eof
-  t.assert_true(linux::shut_write(socks[1]));
+  t.assert_true(linux::shut_write(peer_fd));
   t.assert_true(match wire::read_chunk(rx, c) {
     Eof => true,
     _ => false
   });
-}
-
-// Creates a nonblocking close-on-exec `AF_UNIX` stream socketpair.
-//
-// **Parameters**
-//
-// - `t` — Test context for assertions.
-//
-// **Returns**
-//
-// Pair of connected socket descriptors.
-fn make_nonblock_pair(t: goosetest::Test&) -> i32, i32 {
-  var socks: i32[2] = [-1; 2];
-  let flags = linux::SOCK_STREAM | linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC;
-  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, socks[0]));
-  return socks[0], socks[1];
-}
-
-// Creates a nonblocking close-on-exec pipe pair.
-//
-// **Parameters**
-//
-// - `t` — Test context for assertions.
-//
-// **Returns**
-//
-// Pipe read and write descriptors.
-fn make_pipe(t: goosetest::Test&) -> i32, i32 {
-  var ends: i32[2] = [-1; 2];
-  t.assert_eq(0, linux::pipe2(ends[0], linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC));
-  return ends[0], ends[1];
 }
 
 // Fills the send buffer of nonblocking `fd` until `EAGAIN` and returns the bytes written.
@@ -211,7 +172,7 @@ fn drain_socket_with_fds(fd: i32, bytes_out: i64&, fds_out: i64&) {
 }
 
 fn test_probe_client_short_writes_with_fds(t: goosetest::Test&) {
-  let client_fd, peer_fd = make_nonblock_pair(t);
+  let client_fd, peer_fd = os_fd::make_socketpair(t);
   defer linux::close_fd(peer_fd);
 
   var client = probe_client::Client {
@@ -221,8 +182,8 @@ fn test_probe_client_short_writes_with_fds(t: goosetest::Test&) {
   defer probe_client::disconnect(client);
 
   let filled = saturate_socket(t, client.fd);
-  let read_a, write_a = make_pipe(t);
-  let read_b, write_b = make_pipe(t);
+  let read_a, write_a = os_fd::make_pipe(t);
+  let read_b, write_b = os_fd::make_pipe(t);
   defer linux::close_fd(read_a);
   defer linux::close_fd(read_b);
 
@@ -270,13 +231,12 @@ fn test_probe_client_short_writes_with_fds(t: goosetest::Test&) {
   t.assert_eq(filled + total_payload, total_bytes);
   t.assert_eq(2, total_fds);
 
-  var eof_byte: u8[1] = [0; 1];
-  t.assert_eq(0, linux::read(read_a, eof_byte[0], 1));
-  t.assert_eq(0, linux::read(read_b, eof_byte[0], 1));
+  t.assert_true(os_fd::is_pipe_eof(read_a));
+  t.assert_true(os_fd::is_pipe_eof(read_b));
 }
 
 fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
-  let server_fd, peer_fd = make_nonblock_pair(t);
+  let server_fd, peer_fd = os_fd::make_socketpair(t);
   defer linux::close_fd(server_fd);
   defer linux::close_fd(peer_fd);
 
@@ -299,7 +259,7 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
   }
 
   let filled = saturate_socket(t, server_fd);
-  let read_fd, write_fd = make_pipe(t);
+  let read_fd, write_fd = os_fd::make_pipe(t);
   defer linux::close_fd(read_fd);
   t.assert_true(io::push_fd(client.send_fds, write_fd));
 
@@ -340,12 +300,11 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
   t.assert_eq(filled + big_msg.len, received_bytes);
   t.assert_eq(1, received_fds);
 
-  var eof_byte: u8[1] = [0; 1];
-  t.assert_eq(0, linux::read(read_fd, eof_byte[0], 1));
+  t.assert_true(os_fd::is_pipe_eof(read_fd));
 }
 
 fn test_probe_client_recv_fds_trunc_and_disconnect(t: goosetest::Test&) {
-  let client_fd, peer_fd = make_nonblock_pair(t);
+  let client_fd, peer_fd = os_fd::make_socketpair(t);
   defer linux::close_fd(peer_fd);
 
   var client = probe_client::Client {
@@ -353,8 +312,8 @@ fn test_probe_client_recv_fds_trunc_and_disconnect(t: goosetest::Test&) {
     ..
   };
 
-  let rx_read, rx_write = make_pipe(t);
-  let tx_read, tx_write = make_pipe(t);
+  let rx_read, rx_write = os_fd::make_pipe(t);
+  let tx_read, tx_write = os_fd::make_pipe(t);
   defer linux::close_fd(rx_read);
   defer linux::close_fd(tx_read);
 
@@ -372,7 +331,7 @@ fn test_probe_client_recv_fds_trunc_and_disconnect(t: goosetest::Test&) {
   var write_fds: i32[33] = [-1; 33];
   defer io::close_fds(read_fds);
   for i in 33 {
-    let read_fd, write_fd = make_pipe(t);
+    let read_fd, write_fd = os_fd::make_pipe(t);
     read_fds[i] = read_fd;
     write_fds[i] = write_fd;
   }
@@ -381,13 +340,12 @@ fn test_probe_client_recv_fds_trunc_and_disconnect(t: goosetest::Test&) {
   io::close_fds(write_fds);
 
   t.assert_true(probe_client::read_chunk(client) == probe_client::RecvStatus.Err);
-  var eof_byte: u8[1] = [0; 1];
-  for i in 33 { t.assert_eq(0, linux::read(read_fds[i], eof_byte[0], 1)); }
+  for i in 33 { t.assert_true(os_fd::is_pipe_eof(read_fds[i])); }
 
   // disconnect closes all queued rx_fds and tx_fds cleanly
   probe_client::disconnect(client);
   t.assert_eq(0, io::fd_count(client.rx_fds));
   t.assert_eq(0, io::fd_count(client.tx_fds));
-  t.assert_eq(0, linux::read(rx_read, eof_byte[0], 1));
-  t.assert_eq(0, linux::read(tx_read, eof_byte[0], 1));
+  t.assert_true(os_fd::is_pipe_eof(rx_read));
+  t.assert_true(os_fd::is_pipe_eof(tx_read));
 }

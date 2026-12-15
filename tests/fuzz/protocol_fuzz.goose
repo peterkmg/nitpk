@@ -12,7 +12,7 @@ import src.log.level;
 import src.wire.client;
 import src.wire.objects;
 import src.wire.server;
-import tests.common.harness;
+import tests.common.harness.harness;
 
 const MAX_DRAIN_ROUNDS: i64 = 32;
 

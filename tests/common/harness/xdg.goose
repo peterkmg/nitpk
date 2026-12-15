@@ -28,17 +28,17 @@ struct PopupSpec {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 //
 // **Returns**
 //
 // Allocated surface and wrapper IDs with no role.
-fn create_xdg_surface(s: Session&) -> SurfaceIds {
-  let wl_id = alloc_id(s);
-  let xdg_id = alloc_id(s);
-  track(s, xdg_id, TrackKind.XdgSurface);
-  wl_req::req_compositor_create_surface(s.req, s.compositor, wl_id);
-  xdg_req::req_wm_base_get_xdg_surface(s.req, s.wm_base, xdg_id, wl_id);
+fn create_xdg_surface(session: Session&) -> SurfaceIds {
+  let wl_id = alloc_id(session);
+  let xdg_id = alloc_id(session);
+  track(session, xdg_id, TrackKind.XdgSurface);
+  wl_req::req_compositor_create_surface(session.req, session.compositor, wl_id);
+  xdg_req::req_wm_base_get_xdg_surface(session.req, session.wm_base, xdg_id, wl_id);
   return SurfaceIds {
     wl_id,
     xdg_id
@@ -49,12 +49,12 @@ fn create_xdg_surface(s: Session&) -> SurfaceIds {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `ids` — Surface IDs updated with the new role ID.
-fn attach_toplevel(s: Session&, ids: SurfaceIds&) {
-  let role_id = alloc_id(s);
-  track(s, role_id, TrackKind.Toplevel);
-  xdg_req::req_surface_get_toplevel(s.req, ids.xdg_id, role_id);
+fn attach_toplevel(session: Session&, ids: SurfaceIds&) {
+  let role_id = alloc_id(session);
+  track(session, role_id, TrackKind.Toplevel);
+  xdg_req::req_surface_get_toplevel(session.req, ids.xdg_id, role_id);
   ids.role_id = role_id;
 }
 
@@ -62,14 +62,14 @@ fn attach_toplevel(s: Session&, ids: SurfaceIds&) {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 //
 // **Returns**
 //
 // Allocated surface, wrapper and role IDs.
-fn create_toplevel(s: Session&) -> SurfaceIds {
-  var ids = create_xdg_surface(s);
-  attach_toplevel(s, ids);
+fn create_toplevel(session: Session&) -> SurfaceIds {
+  var ids = create_xdg_surface(session);
+  attach_toplevel(session, ids);
   return ids;
 }
 
@@ -83,7 +83,7 @@ fn create_toplevel(s: Session&) -> SurfaceIds {
 // - `rx` — Receive byte pool.
 // - `tx` — Transmit byte pool.
 // - `state` — Protocol state.
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 //
 // **Returns**
 //
@@ -94,14 +94,14 @@ fn create_configured_toplevel<C>(
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  s: Session&,
+  session: Session&,
 ) -> SurfaceIds, u32 {
-  let ids = create_toplevel(s);
-  wl_req::req_surface_commit(s.req, ids.wl_id);
-  t.assert_true(flush(srv, rx, tx, state, s));
-  t.assert_false(s.has_error);
+  let ids = create_toplevel(session);
+  wl_req::req_surface_commit(session.req, ids.wl_id);
+  t.assert_true(flush(srv, rx, tx, state, session));
+  t.assert_false(session.has_error);
 
-  let serial, found = latest_configure_serial(s, ids.xdg_id);
+  let serial, found = latest_configure_serial(session, ids.xdg_id);
   t.assert_true(found);
   t.assert_ne(0, serial);
   return ids, serial;
@@ -111,39 +111,46 @@ fn create_configured_toplevel<C>(
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `ids` — Popup surface IDs updated with the new role ID.
 // - `parent_xdg_id` — Parent xdg_surface ID.
 // - `spec` — Positioner geometry and constraints.
-fn attach_popup(s: Session&, ids: SurfaceIds&, parent_xdg_id: u32, spec: PopupSpec) {
-  let pos = alloc_id(s);
-  xdg_req::req_wm_base_create_positioner(s.req, s.wm_base, pos);
-  xdg_req::req_positioner_set_size(s.req, pos, spec.width, spec.height);
+fn attach_popup(session: Session&, ids: SurfaceIds&, parent_xdg_id: u32, spec: PopupSpec) {
+  let pos = alloc_id(session);
+  xdg_req::req_wm_base_create_positioner(session.req, session.wm_base, pos);
+  xdg_req::req_positioner_set_size(session.req, pos, spec.width, spec.height);
 
   if spec.set_anchor_rect {
-    xdg_req::req_positioner_set_anchor_rect(s.req, pos, spec.anchor_x, spec.anchor_y, spec.anchor_w, spec.anchor_h);
+    xdg_req::req_positioner_set_anchor_rect(
+      session.req,
+      pos,
+      spec.anchor_x,
+      spec.anchor_y,
+      spec.anchor_w,
+      spec.anchor_h,
+    );
   }
 
   if spec.offset_x != 0 || spec.offset_y != 0 {
-    xdg_req::req_positioner_set_offset(s.req, pos, spec.offset_x, spec.offset_y);
+    xdg_req::req_positioner_set_offset(session.req, pos, spec.offset_x, spec.offset_y);
   }
 
   if spec.anchor != 0 {
-    xdg_req::req_positioner_set_anchor(s.req, pos, spec.anchor);
+    xdg_req::req_positioner_set_anchor(session.req, pos, spec.anchor);
   }
 
   if spec.gravity != 0 {
-    xdg_req::req_positioner_set_gravity(s.req, pos, spec.gravity);
+    xdg_req::req_positioner_set_gravity(session.req, pos, spec.gravity);
   }
 
   if spec.constraint != 0 {
-    xdg_req::req_positioner_set_constraint_adjustment(s.req, pos, spec.constraint);
+    xdg_req::req_positioner_set_constraint_adjustment(session.req, pos, spec.constraint);
   }
 
-  let role_id = alloc_id(s);
-  track(s, role_id, TrackKind.Popup);
-  xdg_req::req_surface_get_popup(s.req, ids.xdg_id, role_id, parent_xdg_id, pos);
-  xdg_req::req_positioner_destroy(s.req, pos);
+  let role_id = alloc_id(session);
+  track(session, role_id, TrackKind.Popup);
+  xdg_req::req_surface_get_popup(session.req, ids.xdg_id, role_id, parent_xdg_id, pos);
+  xdg_req::req_positioner_destroy(session.req, pos);
   ids.role_id = role_id;
 }
 
@@ -151,17 +158,17 @@ fn attach_popup(s: Session&, ids: SurfaceIds&, parent_xdg_id: u32, spec: PopupSp
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `xdg_id` — Target xdg_surface ID.
 //
 // **Returns**
 //
 // Latest matching serial and `true`.
 // `(0, false)` if no configure was recorded.
-fn latest_configure_serial(s: Session&, xdg_id: u32) -> u32, bool {
+fn latest_configure_serial(session: Session&, xdg_id: u32) -> u32, bool {
   var serial: u32 = 0;
   var found = false;
-  for ev in s.xdg_configures {
+  for ev in session.xdg_configures {
     if ev.xdg_id == xdg_id {
       serial = ev.serial;
       found = true;
@@ -175,19 +182,19 @@ fn latest_configure_serial(s: Session&, xdg_id: u32) -> u32, bool {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `xdg_id` — Target xdg_surface ID.
 //
 // **Returns**
 //
 // Number of matching configure events.
-fn count_configures(s: Session&, xdg_id: u32) -> i64 {
-  var n: i64 = 0;
-  for ev in s.xdg_configures {
+fn count_configures(session: Session&, xdg_id: u32) -> i64 {
+  var count: i64 = 0;
+  for ev in session.xdg_configures {
     if ev.xdg_id == xdg_id {
-      n += 1;
+      count += 1;
     }
   }
 
-  return n;
+  return count;
 }

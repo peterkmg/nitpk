@@ -5,8 +5,10 @@ import binary;
 import slice_pool;
 
 import .events;
+import .surface;
 import .xdg;
 import goosetest;
+import native.linux;
 import src.core.dispatch;
 import src.core.state;
 import src.io.span;
@@ -16,6 +18,7 @@ import src.wire.client;
 import src.wire.codec;
 import src.wire.objects;
 import src.wire.server;
+import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
 
@@ -92,18 +95,18 @@ root struct Session {
   ping_serials: u32[>..] = [],
 }
 
-// Allocates the next dense client-side Wayland object ID for `s`.
+// Allocates the next dense client-side Wayland object ID for `session`.
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 //
 // **Returns**
 //
 // Fresh client-allocated Wayland object ID (`>= 2`).
-fn alloc_id(s: Session&) -> u32 {
-  let id = s.next_id;
-  s.next_id += 1;
+fn alloc_id(session: Session&) -> u32 {
+  let id = session.next_id;
+  session.next_id += 1;
   return id;
 }
 
@@ -111,18 +114,18 @@ fn alloc_id(s: Session&) -> u32 {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `id` — Wayland object ID to track.
 // - `kind` — Expected event interface for `id`.
-fn track(s: Session&, id: u32, kind: TrackKind) {
-  for &entry in s.tracked {
+fn track(session: Session&, id: u32, kind: TrackKind) {
+  for &entry in session.tracked {
     if entry.id == id {
       entry.kind = kind;
       return;
     }
   }
 
-  s.tracked.push(TrackedId {
+  session.tracked.push(TrackedId {
     id,
     kind
   });
@@ -132,42 +135,42 @@ fn track(s: Session&, id: u32, kind: TrackKind) {
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `id` — Wayland object ID from an emitted event header.
 //
 // **Returns**
 //
 // Matching `TrackKind` and `true` if tracked, or `(TrackKind.Callback, false)` otherwise.
-fn lookup_track(s: Session&, id: u32) -> TrackKind, bool {
-  for i in s.tracked.len {
-    if s.tracked[i].id == id {
-      return s.tracked[i].kind, true;
+fn lookup_track(session: Session&, id: u32) -> TrackKind, bool {
+  for i in session.tracked.len {
+    if session.tracked[i].id == id {
+      return session.tracked[i].kind, true;
     }
   }
 
   return TrackKind.Callback, false;
 }
 
-// Clears all decoded event arrays and error flags on `s` without resetting object bindings.
+// Clears all decoded event arrays and error flags on `session` without resetting object bindings.
 //
 // **Parameters**
 //
-// - `s` — Synthetic client session whose event log is cleared.
-fn clear_events(s: Session&) {
-  s.has_error = false;
-  s.error_id = 0;
-  s.error_code = 0;
-  s.deleted_ids.clear();
-  s.released_buffers.clear();
-  s.done_callbacks.clear();
-  s.done_timestamps.clear();
-  s.globals.clear();
-  s.xdg_configures.clear();
-  s.toplevel_configures.clear();
-  s.popup_configures.clear();
-  s.popup_dones.clear();
-  s.toplevel_closes.clear();
-  s.ping_serials.clear();
+// - `session` — Synthetic client session whose event log is cleared.
+fn clear_events(session: Session&) {
+  session.has_error = false;
+  session.error_id = 0;
+  session.error_code = 0;
+  session.deleted_ids.clear();
+  session.released_buffers.clear();
+  session.done_callbacks.clear();
+  session.done_timestamps.clear();
+  session.globals.clear();
+  session.xdg_configures.clear();
+  session.toplevel_configures.clear();
+  session.popup_configures.clear();
+  session.popup_dones.clear();
+  session.toplevel_closes.clear();
+  session.ping_serials.clear();
 }
 
 // Attaches a synthetic in-process client (`fd = -1`) with `wl_display` pre-bound at ID 1.
@@ -175,8 +178,8 @@ fn clear_events(s: Session&) {
 // **Parameters**
 //
 // - `srv` — Wire server receiving the synthetic client slot.
-// - `s` — Session reset and bound to the newly allocated client slot.
-fn attach_client(srv: wire::Server&, s: Session&) {
+// - `session` — Session reset and bound to the newly allocated client slot.
+fn attach_client(srv: wire::Server&, session: Session&) {
   var slot: i32 = -1;
   var gen: u32 = 1;
   if srv.free_clients.len > 0 {
@@ -205,18 +208,18 @@ fn attach_client(srv: wire::Server&, s: Session&) {
     },
   );
 
-  s.slot = slot;
-  s.next_id = 2;
-  s.registry = 0;
-  s.compositor = 0;
-  s.wm_base = 0;
-  s.req.clear();
-  s.tracked.clear();
-  clear_events(s);
+  session.slot = slot;
+  session.next_id = 2;
+  session.registry = 0;
+  session.compositor = 0;
+  session.wm_base = 0;
+  session.req.clear();
+  session.tracked.clear();
+  clear_events(session);
 }
 
-// Appends staged requests in `s.req` into `rx`, drains all complete frames through `core::drain_requests`,
-// and decodes every emitted event from `tx` into `s`.
+// Appends staged requests in `session.req` into `rx`, drains complete frames through `core::drain_requests`,
+// and decodes every emitted event from `tx` into `session`.
 //
 // **Parameters**
 //
@@ -224,7 +227,7 @@ fn attach_client(srv: wire::Server&, s: Session&) {
 // - `rx` — Shared receive byte pool.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
-// - `s` — Synthetic client session whose staged requests are sent.
+// - `session` — Synthetic client session whose staged requests are sent.
 //
 // **Returns**
 //
@@ -234,28 +237,28 @@ fn flush(
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  s: Session&,
+  session: Session&,
 ) -> bool {
-  if s.req.len > 0 {
-    let ok = io::append_bytes(rx, srv.clients[s.slot].recv, s.req, wire::RECV_BUF_CAP, wire::RECV_BUF_CAP);
-    s.req.clear();
+  if session.req.len > 0 {
+    let ok = io::append_bytes(rx, srv.clients[session.slot].recv, session.req, wire::RECV_BUF_CAP, wire::RECV_BUF_CAP);
+    session.req.clear();
 
     // if receive buffer rejected staged request bytes, fail flush
     guard ok else { return false; }
   }
 
   loop {
-    let more = core::drain_requests(srv, rx, tx, state, s.slot);
+    let more = core::drain_requests(srv, rx, tx, state, session.slot);
     if !more {
       break;
     }
   }
 
-  return drain_outbound(srv, tx, s);
+  return drain_outbound(srv, tx, session);
 }
 
 // Attaches a synthetic client, binds `wl_registry`, `wl_compositor` v1, and `xdg_wm_base` v1,
-// and clears setup events so `s` starts clean.
+// and clears setup events so `session` starts clean.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
 //
 // **Parameters**
@@ -265,30 +268,44 @@ fn flush(
 // - `rx` — Receive byte pool.
 // - `tx` — Transmit byte pool.
 // - `state` — Protocol state.
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 fn open_session<C>(
   t: C&,
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  s: Session&,
+  session: Session&,
 ) {
-  attach_client(srv, s);
-  s.registry = alloc_id(s);
-  wl_req::req_display_get_registry(s.req, wire::DISPLAY_ID, s.registry);
-  t.assert_true(flush(srv, rx, tx, state, s));
+  attach_client(srv, session);
+  session.registry = alloc_id(session);
+  wl_req::req_display_get_registry(session.req, wire::DISPLAY_ID, session.registry);
+  t.assert_true(flush(srv, rx, tx, state, session));
 
-  s.compositor = alloc_id(s);
-  s.wm_base = alloc_id(s);
-  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, s.compositor);
-  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, s.wm_base);
-  t.assert_true(flush(srv, rx, tx, state, s));
-  t.assert_false(s.has_error);
-  clear_events(s);
+  session.compositor = alloc_id(session);
+  session.wm_base = alloc_id(session);
+  wl_req::req_registry_bind(
+    session.req,
+    session.registry,
+    core::GLOBAL_COMPOSITOR,
+    wl::COMPOSITOR_INTERFACE,
+    1,
+    session.compositor,
+  );
+  wl_req::req_registry_bind(
+    session.req,
+    session.registry,
+    core::GLOBAL_XDG_WM_BASE,
+    xdg::WM_BASE_INTERFACE,
+    1,
+    session.wm_base,
+  );
+  t.assert_true(flush(srv, rx, tx, state, session));
+  t.assert_false(session.has_error);
+  clear_events(session);
 }
 
-// Tears down `s` and asserts that zero core objects, wire objects, and clients remain live.
+// Tears down `session` and asserts that zero core objects, wire objects, and clients remain live.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
 //
 // **Parameters**
@@ -298,16 +315,16 @@ fn open_session<C>(
 // - `rx` — Receive byte pool.
 // - `tx` — Transmit byte pool.
 // - `state` — Protocol state.
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 fn close_session<C>(
   t: C&,
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  s: Session&,
+  session: Session&,
 ) {
-  core::disconnect_client(srv, rx, tx, state, s.slot);
+  core::disconnect_client(srv, rx, tx, state, session.slot);
   t.assert_eq(0, core::object_count(state));
   t.assert_eq(0, wire::object_count(srv));
   t.assert_eq(0, srv.live_clients);
@@ -321,7 +338,7 @@ fn close_session<C>(
 // - `rx` — Receive byte pool.
 // - `tx` — Transmit byte pool.
 // - `state` — Protocol state.
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 //
 // **Returns**
 //
@@ -331,43 +348,36 @@ fn sync(
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  s: Session&,
+  session: Session&,
 ) -> bool {
-  let cb = alloc_id(s);
-  track(s, cb, TrackKind.Callback);
-  wl_req::req_display_sync(s.req, wire::DISPLAY_ID, cb);
+  let cb = alloc_callback(session);
+  wl_req::req_display_sync(session.req, wire::DISPLAY_ID, cb);
 
   // if flush failed or server posted a protocol error, sync failed
-  guard flush(srv, rx, tx, state, s) && !s.has_error else { return false; }
+  guard flush(srv, rx, tx, state, session) && !session.has_error else { return false; }
 
-  for id in s.done_callbacks {
-    if id == cb {
-      return true;
-    }
-  }
-
-  return false;
+  return has_done_callback(session, cb);
 }
 
-// Asserts that `s` received a fatal `wl_display.error` matching `expected_id` and `expected_code`.
+// Asserts that `session` received a fatal `wl_display.error` matching `expected_id` and `expected_code`.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
 //
 // **Parameters**
 //
 // - `t` — Test context for assertions.
 // - `srv` — Wire server.
-// - `s` — Synthetic client session.
+// - `session` — Synthetic client session.
 // - `expected_id` — Expected offending object ID.
 // - `expected_code` — Expected protocol error code.
 fn assert_error<C>(
   t: C&,
   srv: wire::Server&,
-  s: Session&,
+  session: Session&,
   expected_id: u32,
   expected_code: u32,
 ) {
-  t.assert_true(s.has_error);
-  t.assert_eq(expected_id, s.error_id);
-  t.assert_eq(expected_code, s.error_code);
-  t.assert_true(srv.clients[s.slot].closing);
+  t.assert_true(session.has_error);
+  t.assert_eq(expected_id, session.error_id);
+  t.assert_eq(expected_code, session.error_code);
+  t.assert_true(srv.clients[session.slot].closing);
 }
