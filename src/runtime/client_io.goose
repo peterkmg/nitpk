@@ -44,10 +44,11 @@ fn drain_client_input<DrainRequests>(
   ev: ClientEvent,
 ) -> InputDrain {
   let slot = ev.slot;
+  let start_bytes = state.shm.total_copied_bytes;
 
   // service the previous read first so a burst cannot grow the receive pool on every revisit
   if (srv.buffered_mask & wire::slot_bit(slot)) != 0 {
-    if DrainRequests(srv, rx, tx, state, slot) { return InputDrain.Buffered; }
+    if DrainRequests(srv, rx, tx, state, slot, 0 as u64) { return InputDrain.Buffered; }
 
     let drained_client = wire::live_client(srv, slot, ev.gen);
     if !drained_client || drained_client.closing { return InputDrain.Drained; }
@@ -94,7 +95,9 @@ fn drain_client_input<DrainRequests>(
       },
 
       Read => {
-        if DrainRequests(srv, rx, tx, state, slot) {
+        // a new recvmsg does not start a fresh copy budget
+        let prior_bytes = state.shm.total_copied_bytes - start_bytes;
+        if DrainRequests(srv, rx, tx, state, slot, prior_bytes) {
           return InputDrain.Buffered;
         }
 

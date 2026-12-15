@@ -23,6 +23,7 @@ import src.log.log;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 
+const SHM_BYTES_PER_TURN: u64 = 4 * 1024 * 1024;
 const MAX_REQUESTS_PER_DRAIN: i64 = 64;
 
 // Resolves the generated request signature metadata for `obj` at `(opcode, version)`.
@@ -189,7 +190,37 @@ fn dispatch_request(
   }
 }
 
-// Dispatches up to `MAX_REQUESTS_PER_DRAIN` complete requests per client turn.
+// Checks for a pending replacement before consuming a commit from an over-budget client.
+//
+// **Parameters**
+//
+// - `srv` — Wire object table.
+// - `state` — Owner of pending surface attachments.
+// - `slot` — Client sending the request.
+// - `hdr` — Header of the next complete frame.
+//
+// **Returns**
+//
+// `true` for a surface commit with a staged replacement. Other requests, including
+// detach and sync, can still run without copying pixels.
+fn pending_shm_copy(srv: wire::Server&, state: State&, slot: i32, hdr: wire::Header) -> bool {
+  if hdr.opcode != wl::SURFACE_REQ_COMMIT { return false; }
+
+  let entry = wire::lookup_object(srv, slot, hdr.object_id);
+  guard entry else { return false; }
+
+  match entry.obj {
+    Surface target => {
+      let surface = live_slot(state.surfaces, make_handle(target.slot, target.gen));
+      guard surface else { return false; }
+
+      return surface.attachment.kind == AttachmentKind.Replace;
+    },
+    _ => { return false; },
+  }
+}
+
+// Dispatches up to `MAX_REQUESTS_PER_DRAIN` complete requests per drain.
 // Borrows request payloads zero-copy directly from `rx` while handlers stage replies into `tx`.
 //
 // **Parameters**
@@ -199,23 +230,32 @@ fn dispatch_request(
 // - `tx` — Shared transmit byte pool receiving generated events.
 // - `state` — Core protocol entity state.
 // - `client_slot` — Client slot index to drain.
+// - `prior_bytes` — Private pixels copied in earlier drains of this client turn.
 //
 // **Returns**
 //
-// `true` if a complete or malformed frame remains after hitting the drain cap.
+// `true` if a complete or malformed frame remains after reaching the request or copy budget.
 fn drain_requests(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: State&,
   client_slot: i32,
+  prior_bytes: u64 = 0,
 ) -> bool {
+  let before = state.shm.total_copied_bytes;
   let drained = wire::drain_frames(srv, rx, tx, client_slot, MAX_REQUESTS_PER_DRAIN) {
     wire_srv,
     wire_tx,
     slot,
     hdr,
-    payload => dispatch_request(wire_srv, wire_tx, state, slot, hdr, payload)
+    payload =>
+      let copied = prior_bytes + (state.shm.total_copied_bytes - before);
+    if copied >= SHM_BYTES_PER_TURN && pending_shm_copy(wire_srv, state, slot, hdr) {
+      wire::FrameDispatch.Yield
+    } else {
+      dispatch_request(wire_srv, wire_tx, state, slot, hdr, payload)
+    }
   };
 
   return drained == wire::DrainResult.MoreBuffered;

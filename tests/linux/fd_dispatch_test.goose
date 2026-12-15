@@ -130,7 +130,8 @@ fn step_shm(
     wire_rx,
     wire_tx,
     proto_state,
-    slot =>
+    slot,
+    _ =>
       let drained = wire::drain_frames(wire_srv, wire_rx, wire_tx, slot, core::MAX_REQUESTS_PER_DRAIN) {
         frame_srv, frame_tx, frame_slot, hdr, payload =>
           rec.client_slot = frame_slot;

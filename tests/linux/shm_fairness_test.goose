@@ -8,6 +8,7 @@ import native.linux;
 import src.core.state;
 import src.proto.wayland;
 import src.proto.xdg_shell;
+import src.runtime.scheduler;
 import src.wire.server;
 import tests.common.live.peer;
 import tests.common.os_fd;
@@ -279,4 +280,56 @@ fn test_large_contiguous_shm_copy_fairness(t: goosetest::Test&) {
   }
 
   t.assert_eq(fd_base, os_fd::probe_lowest_fd(t));
+}
+
+// Leaves only the next replacement commit buffered and resumes it without another socket write.
+fn test_copy_budget_revisit(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  live::init_server(t, srv, true);
+  defer live::teardown_server(srv, rx, tx, state);
+
+  var peer = live::Peer {};
+  let _ = live::attach_and_bind_shm(t, srv, rx, tx, state, peer);
+  defer live::close_fd(peer);
+
+  let size = 4 * 1024 * 1024;
+  let fd = os_fd::make_memfd(t, size);
+  defer linux::close_fd(fd);
+  let surface, buffer = send_custom_initial_commit(t, peer, fd, size as i32, live::ShmBufferSpec {
+    width: 1024,
+    height: 1024,
+    stride: 4096,
+    ..
+  });
+  live::pump(t, srv, rx, tx, state);
+  let _ = live::drain(peer);
+
+  var req: u8[>..] = [];
+  xdg_req::req_surface_ack_configure(req, peer.xdg_id, peer.configure_serial);
+  wl_req::req_surface_attach(req, surface, buffer, 0, 0);
+  wl_req::req_surface_commit(req, surface);
+  wl_req::req_surface_attach(req, surface, buffer, 0, 0);
+  wl_req::req_surface_commit(req, surface);
+  let sync_id = live::alloc_id(peer);
+  wl_req::req_display_sync(req, wire::DISPLAY_ID, sync_id);
+  t.assert_true(linux::socket_write(peer.peer_fd, req));
+
+  var rt = runtime::Loop {};
+  t.assert_true(live::step(srv, rx, tx, state, rt));
+  let _ = live::drain(peer);
+  t.assert_eq(wire::slot_bit(peer.slot), srv.buffered_mask);
+  t.assert_eq(1, peer.released_buffers.len);
+  t.assert_eq(size as u64, state.shm.total_copied_bytes);
+
+  t.assert_true(live::step(srv, rx, tx, state, rt));
+  let _ = live::drain(peer);
+  t.assert_eq(0, srv.buffered_mask);
+  t.assert_eq(2, peer.released_buffers.len);
+  t.assert_eq((size * 2) as u64, state.shm.total_copied_bytes);
+  live::assert_sync_done(t, peer, sync_id);
 }

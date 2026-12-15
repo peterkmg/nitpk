@@ -15,6 +15,7 @@ enum ReadStatus {
 // Outcome of attempting to dispatch the head wire frame in a client receive buffer.
 enum FrameDispatch {
   Consumed,
+  Yield,
   NeedFds,
 }
 
@@ -305,7 +306,7 @@ fn read_chunk(rx: slice_pool<u8>&, client: Client&, allow_fds: bool = ALLOW_CLIE
 // **Returns**
 //
 // `DrainResult.WaitingFds` if the head frame is suspended awaiting ancillary descriptors.
-// `DrainResult.MoreBuffered` if another complete or malformed frame remains after hitting `max_requests`.
+// `DrainResult.MoreBuffered` if another complete or malformed frame remains after hitting `max_requests` or yielding.
 // `DrainResult.Done` if no further frame can be dispatched now or the client is closing.
 fn drain_frames<Dispatch>(
   srv: Server&,
@@ -345,6 +346,8 @@ fn drain_frames<Dispatch>(
           NeedFds => {
             return DrainResult.WaitingFds;
           },
+          // the full frame stays at the head of rx until the next turn
+          Yield => { return DrainResult.MoreBuffered; },
           Consumed => {
             io::consume_span(srv.clients[client_slot].recv, msg_len);
             processed += 1;
