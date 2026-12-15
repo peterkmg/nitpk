@@ -67,6 +67,7 @@ fn commit_shm_image(
   copy_bytes: i64,
 ) -> Handle {
   let img_handle = next_handle(state.shm_images, state.free_shm_images);
+
   commit_slot(
     state.shm_images,
     state.free_shm_images,

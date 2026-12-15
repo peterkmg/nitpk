@@ -308,7 +308,7 @@ fn test_missing_rights_no_spin_and_late_rights(t: goosetest::Test&) {
   t.assert_true(step_shm(srv, rx, tx, state, rt, rec));
   t.assert_eq(0, rec.pool_ids.len);
   t.assert_eq(0, socket_peer::drain(peer));
-  t.assert_eq(28, wire::recv_pending(srv.clients[peer.slot]));
+  t.assert_eq(28, io::pending_bytes(srv.clients[peer.slot].recv));
   t.assert_eq(0, srv.buffered_mask);
   t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
   t.assert_eq(0, rt.stats.idle_wakeups);
@@ -324,7 +324,7 @@ fn test_missing_rights_no_spin_and_late_rights(t: goosetest::Test&) {
   t.assert_eq(1, rec.pool_ids.len);
   t.assert_eq(43, rec.pool_ids[0]);
   t.assert_eq(16384, rec.pool_sizes[0]);
-  t.assert_eq(0, wire::recv_pending(srv.clients[peer.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[peer.slot].recv));
 
   t.assert_true(socket_peer::drain(peer) > 0);
   t.assert_eq(2, peer.done_ids.len);

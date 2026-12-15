@@ -35,6 +35,13 @@ fn unlink_surface_batch(state: State&, batch: Handle) {
   }
 
   surface.batch_count -= 1;
+
+  // clear links on the unlinked batch so detached slots never retain stale neighbors
+  let unlinked = live_slot(state.frame_batches, batch);
+  if unlinked {
+    unlinked.prev = Handle {};
+    unlinked.next = Handle {};
+  }
 }
 
 // Compacts retired batch handles out of `state.frame_queue` in place.
@@ -70,7 +77,6 @@ fn compact_frame_queue(state: State&) {
 // - `state` — Core state owning the committed batch pool.
 // - `batch` — Generation-checked committed batch handle to release.
 fn release_frame_batch(state: State&, batch: Handle) {
-  // if batch handle is stale, ignore release
   let entry = live_slot(state.frame_batches, batch);
   guard entry;
 
@@ -127,7 +133,6 @@ fn retire_surface_callbacks(
   client_slot: i32,
   notify_client: bool,
 ) {
-  // if surface handle is stale, nothing to retire
   let initial = live_slot(state.surfaces, surface);
   guard initial;
 
@@ -135,7 +140,7 @@ fn retire_surface_callbacks(
   var handle = initial.first_batch;
   loop {
     let entry = live_slot(state.frame_batches, handle);
-    guard entry else { break; }
+    if !entry { break; }
 
     let next = entry.next;
     let detached = entry.detached;

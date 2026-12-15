@@ -203,7 +203,7 @@ fn complete_ready_batches(
     }
 
     let following = core::live_slot(state.frame_batches, next);
-    guard following && following.ready else { return; }
+    if !following || !following.ready { return; }
 
     current = next;
   }

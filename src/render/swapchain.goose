@@ -270,7 +270,7 @@ fn present_scene(device: const Device&, out: Presenter&) -> FrameResult {
   let start = if log::enabled(log::Level.Debug) { clock_ns() } else { 0 };
   let acquired = vk::acquire(handle, out.chain, 0, out.acquired, index);
 
-  guard has_image(acquired) else {
+  if !has_image(acquired) {
     log_call("acquire", start, acquired);
     if acquired == vk::NOT_READY || acquired == vk::TIMEOUT { return FrameResult.Retry; }
     if acquired == vk::OUT_OF_DATE { return FrameResult.Recreate; }

@@ -82,11 +82,9 @@ fn dispatch_display(
   match call.opcode {
     wl::DISPLAY_REQ_SYNC => {
       let req, ok = wl::decode_display_sync(reader);
-
-      // if sync payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      // if callback id fails to bind, error was already posted so return
+      // bind_object already posted an error on failure, so return Ok without a duplicate error
       guard wire::bind_object(srv, tx, call.client_slot, req.callback, wire::Object.Callback, 1) else {
         return DispatchResult.Ok;
       }
@@ -94,19 +92,19 @@ fn dispatch_display(
       wl::send_callback_done(srv.out_buf, req.callback, 0);
       wire::destroy_object(srv, tx, call.client_slot, req.callback, true);
     },
+
     wl::DISPLAY_REQ_GET_REGISTRY => {
       let req, ok = wl::decode_display_get_registry(reader);
-
-      // if get_registry payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
-      // if registry id fails to bind, error was already posted so return
+      // bind_object already posted an error on failure, so return Ok without a duplicate error
       guard wire::bind_object(srv, tx, call.client_slot, req.registry, wire::Object.Registry, 1) else {
         return DispatchResult.Ok;
       }
 
       advertise_globals(srv, tx, call.client_slot, req.registry, can_bind_shm(srv, state));
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 
@@ -150,6 +148,21 @@ fn validate_global_bind(
   return true;
 }
 
+// Logs a completed `wl_registry.bind` request at debug level.
+//
+// **Parameters**
+//
+// - `client_slot` — Owning client slot index.
+// - `req` — Decoded `wl_registry.bind` request fields.
+fn log_global_bound(client_slot: i32, req: wl::RegistryBind) {
+  log::debug("core", "bound global") {
+    it.int("client", client_slot)
+    .str("iface", req.interface_name)
+    .uint("version", req.version)
+    .uint("id", req.id);
+  };
+}
+
 // Decodes and executes `wl_registry.bind` requests, verifying global ID, interface name, and version.
 //
 // **Parameters**
@@ -170,64 +183,50 @@ fn dispatch_registry(
   call: Call,
   reader: binary::Reader&,
 ) -> DispatchResult {
-  // if opcode is not wl_registry.bind, report bad opcode
   guard call.opcode == wl::REGISTRY_REQ_BIND else { return DispatchResult.BadOpcode; }
 
   let req, ok = wl::decode_registry_bind(reader);
-
-  // if bind payload is malformed, report bad args
   guard ok else { return DispatchResult.BadArgs; }
 
   match req.name {
     GLOBAL_COMPOSITOR => {
-      // if interface or version check failed, error was already posted so return
+      // validate_global_bind already posted invalid_object on failure
       guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, wl::COMPOSITOR_VERSION) else {
         return DispatchResult.Ok;
       }
 
       if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Compositor, req.version) {
-        log::debug("core", "bound global") {
-          it.int("client", call.client_slot)
-          .str("iface", req.interface_name)
-          .uint("version", req.version)
-          .uint("id", req.id);
-        };
+        log_global_bound(call.client_slot, req);
       }
     },
+
     GLOBAL_XDG_WM_BASE => {
-      // if interface or version check failed, error was already posted so return
+      // validate_global_bind already posted invalid_object on failure
       guard validate_global_bind(srv, tx, call, req, xdg::WM_BASE_INTERFACE, xdg::WM_BASE_VERSION) else {
         return DispatchResult.Ok;
       }
 
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
-      log::debug("core", "bound global") {
-        it.int("client", call.client_slot)
-        .str("iface", req.interface_name)
-        .uint("version", req.version)
-        .uint("id", req.id);
-      };
+      log_global_bound(call.client_slot, req);
     },
+
     GLOBAL_SHM => {
       guard can_bind_shm(srv, state) else {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");
         return DispatchResult.Ok;
       }
 
+      // validate_global_bind already posted invalid_object on failure
       guard validate_global_bind(srv, tx, call, req, wl::SHM_INTERFACE, wl::SHM_VERSION) else {
         return DispatchResult.Ok;
       }
 
       if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Shm, req.version) {
         advertise_shm_formats(srv, tx, call.client_slot, req.id);
-        log::debug("core", "bound global") {
-          it.int("client", call.client_slot)
-          .str("iface", req.interface_name)
-          .uint("version", req.version)
-          .uint("id", req.id);
-        };
+        log_global_bound(call.client_slot, req);
       }
     },
+
     _ => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding"),
   }
 

@@ -184,7 +184,7 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_eq(17, wire::tag_slot(tag));
   t.assert_eq(5, wire::tag_gen(tag));
 
-  // queue_bytes stops at SEND_LIMIT while leaving ERROR_RESERVE intact for queue_error_bytes
+  // queue_bytes stops at SEND_LIMIT while leaving ERROR_RESERVE intact for fatal error frames
   var tx = slice_pool<u8> {};
   var c = wire::Client {
     active: true,
@@ -203,8 +203,8 @@ fn test_client_tags_and_error_reserve(t: goosetest::Test&) {
   t.assert_true(c.closing);
 
   var err_frame: u8[64] = [0xEE; 64];
-  t.assert_true(wire::queue_error_bytes(tx, c, err_frame));
-  t.assert_eq(65600, wire::send_pending(c));
+  t.assert_true(io::append_bytes(tx, c.send, err_frame, wire::SEND_BUF_CAP, wire::SEND_BUF_CAP));
+  t.assert_eq(65600, io::pending_bytes(c.send));
 
   // arm_close_deadline sets a non-zero deadline once and preserves it on subsequent calls
   wire::arm_close_deadline(c, 1_000_000);

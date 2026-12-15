@@ -64,7 +64,7 @@ fn push_fd(queue: FdQueue&, fd: i32) -> bool {
     compact_fd_queue(queue);
   }
 
-  // if queue is full even after compaction, close fd and return false
+  // close fd on overflow because ownership already transferred to push_fd
   guard queue.fds.len < FD_QUEUE_CAP else {
     linux::close_fd(fd);
     return false;
@@ -117,11 +117,9 @@ checkfree fn pop_fd(queue: FdQueue&) -> i32, bool {
 // `false` on capacity overflow.
 fn transfer_fds(dst: FdQueue&, src: FdQueue&) -> bool {
   let needed = fd_count(src);
+  if needed == 0 { return true; }
 
-  // if src has no queued descriptors, nothing to transfer so return true
-  guard needed > 0 else { return true; }
-
-  // if combined fd count exceeds dst capacity, close all src fds and return false
+  // close all src fds without modifying dst when the combined batch would overflow
   guard fd_count(dst) + needed <= FD_QUEUE_CAP else {
     close_fd_queue(src);
     return false;

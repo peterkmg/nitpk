@@ -30,7 +30,9 @@ fn reset_history(history: History&, revision: u64) {
 // - `area` — Changed physical pixels.
 // - `Edit` — Region operation with the signature of geom::apply_region_rect.
 fn damage_rect<Edit>(history: History&, extent: geom::Rect, area: geom::Rect) {
-  guard history.revision != 0;
+  // revision 0 already forces a full redraw, so incremental damage is a no-op
+  if history.revision == 0 { return; }
+
   let clipped = geom::intersect(area, extent);
   if clipped.width > 0 && !Edit(history.dirty, geom::RegionOp.Add, clipped) {
     log::debug("scene", "damage region overflow; widening to full redraw") {

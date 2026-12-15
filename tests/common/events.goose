@@ -255,7 +255,7 @@ fn decode_event(s: Session&, hdr: wire::Header, payload: const u8[:]) -> bool {
 // `true` if every buffered outbound frame was complete and valid, `false` otherwise.
 fn drain_outbound(srv: wire::Server&, tx: slice_pool<u8>&, s: Session&) -> bool {
   let c .= srv.clients[s.slot];
-  while wire::send_pending(c) > 0 {
+  while io::pending_bytes(c.send) > 0 {
     let view = tx.items[c.send.off + c.send.head..c.send.off + c.send.tail];
     match wire::peek_msg(view) {
       Complete frame => {

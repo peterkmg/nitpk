@@ -151,6 +151,8 @@ fn copy_shm_buffer_with<ReadAt>(
     row_bytes,
     ReadAt,
   );
+
+  // defer frees the provisional pixel slice whenever reading fails before commit
   guard read_status == ShmCopyStatus.Ok else { return Handle {}, read_status; }
 
   let img_handle = commit_shm_image(state, owner, buf, row_bytes, pixel_off, copy_bytes);
@@ -222,6 +224,7 @@ fn post_shm_copy_error(
       wl::SHM_ERROR_INVALID_FD,
       "shm backing file truncated during read",
     ),
+
     ReadError => wire::post_error(
       srv,
       tx,
@@ -230,6 +233,7 @@ fn post_shm_copy_error(
       wl::SHM_ERROR_INVALID_FD,
       "shm backing read failed",
     ),
+
     LimitExceeded => wire::post_error(
       srv,
       tx,
@@ -238,6 +242,7 @@ fn post_shm_copy_error(
       wl::DISPLAY_ERROR_NO_MEMORY,
       "shm copy memory limit exceeded",
     ),
+
     OutOfRange => wire::post_error(
       srv,
       tx,
@@ -246,6 +251,7 @@ fn post_shm_copy_error(
       wl::SHM_ERROR_INVALID_STRIDE,
       "shm buffer layout out of range",
     ),
+
     Ok,
     InvalidBuffer => {},
   }

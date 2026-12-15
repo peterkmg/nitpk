@@ -144,7 +144,8 @@ fn begin_redraw(
 // - `device` — Device that created the target.
 // - `target` — Partially initialized or retired attachment, reset for reuse.
 fn close_target(device: const Device&, target: Target&) {
-  guard target.image != 0;
+  if target.image == 0 { return; }
+
   scene::reset_history(target.history, 0);
 
   vk::destroy_image_view(device.handle, target.view);

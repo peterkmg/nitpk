@@ -19,7 +19,6 @@ fn set_toplevel_flag(
   flag: ToplevelFlag,
   enabled: bool,
 ) {
-  // if toplevel handle is stale, do nothing
   let top = live_slot(state.toplevels, call.handle);
   guard top;
 
@@ -58,11 +57,9 @@ fn stage_size_limit(
   bound: SizeBound,
   size: geom::Size,
 ) {
-  // if toplevel handle is stale, do nothing
   let toplevel = live_slot(state.toplevels, call.handle);
   guard toplevel;
 
-  // if size hint width or height is negative, post invalid_size error
   guard size.width >= 0 && size.height >= 0 else {
     post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_SIZE, "toplevel size bound cannot be negative");
     return;
@@ -112,7 +109,6 @@ fn validate_resize_edge(srv: wire::Server&, tx: slice_pool<u8>&, call: Call, edg
 // - `call` — Request metadata targeting the child `xdg_toplevel`.
 // - `parent_obj_id` — Wayland object ID of the parent `xdg_toplevel` (`0` clears parent).
 fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, parent_obj_id: u32) {
-  // if toplevel handle is stale, do nothing
   let initial = live_slot(state.toplevels, call.handle);
   guard initial;
 
@@ -122,8 +118,6 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
   }
 
   let parent_handle, parent_ok = resolve_object(srv, state, call.client_slot, parent_obj_id, ObjectKind.XdgToplevel);
-
-  // if parent object id is unknown, wrong type, or defunct, post invalid_parent error
   guard parent_ok else {
     post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "invalid parent toplevel");
     return;
@@ -133,9 +127,9 @@ fn set_toplevel_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, c
   var cursor = parent_handle;
   loop {
     let ancestor = live_slot(state.toplevels, cursor);
-    guard ancestor else { break; }
+    if !ancestor { break; }
 
-    if same_handle(cursor, call.handle) {
+    guard !same_handle(cursor, call.handle) else {
       post_error(srv, tx, call, xdg::TOPLEVEL_ERROR_INVALID_PARENT, "parent cycle detected");
       return;
     }
@@ -189,6 +183,7 @@ fn dispatch_toplevel_state(
       guard xdg::decode_toplevel_unset_fullscreen(reader) else { return DispatchResult.BadArgs; }
       set_toplevel_flag(srv, tx, state, call, ToplevelFlag.Fullscreen, false);
     },
+
     xdg::TOPLEVEL_REQ_SET_TITLE => {
       let _, ok = xdg::decode_toplevel_set_title(reader);
       guard ok else { return DispatchResult.BadArgs; }
@@ -208,6 +203,7 @@ fn dispatch_toplevel_state(
     xdg::TOPLEVEL_REQ_SET_MINIMIZED => {
       guard xdg::decode_toplevel_set_minimized(reader) else { return DispatchResult.BadArgs; }
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 
@@ -239,32 +235,41 @@ fn dispatch_toplevel(
       guard xdg::decode_toplevel_destroy(reader) else { return DispatchResult.BadArgs; }
       destroy_toplevel(srv, tx, state, call);
     },
+
     xdg::TOPLEVEL_REQ_SET_MIN_SIZE => {
       let req, ok = xdg::decode_toplevel_set_min_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
       stage_size_limit(srv, tx, state, call, SizeBound.Min, geom::Size {
         width: req.width,
         height: req.height
       });
     },
+
     xdg::TOPLEVEL_REQ_SET_MAX_SIZE => {
       let req, ok = xdg::decode_toplevel_set_max_size(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
       stage_size_limit(srv, tx, state, call, SizeBound.Max, geom::Size {
         width: req.width,
         height: req.height
       });
     },
+
     xdg::TOPLEVEL_REQ_SET_PARENT => {
       let req, ok = xdg::decode_toplevel_set_parent(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
       set_toplevel_parent(srv, tx, state, call, req.parent);
     },
+
     xdg::TOPLEVEL_REQ_RESIZE => {
       let req, ok = xdg::decode_toplevel_resize(reader);
       guard ok else { return DispatchResult.BadArgs; }
+
       validate_resize_edge(srv, tx, call, req.edges);
     },
+
     _ => { return dispatch_toplevel_state(srv, tx, state, call, reader); },
   }
 

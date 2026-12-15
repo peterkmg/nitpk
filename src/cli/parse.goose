@@ -28,12 +28,10 @@ struct Options {
 //
 // Parsed fd and `true` on success, or `(-1, false)` if malformed or out of range.
 fn parse_fd(text: const u8[:]) -> i32, bool {
-  // if empty or starts with a non-digit (like '+' or '-'), reject as invalid fd
+  // reject empty strings or leading signs ('+'/'-') before parsing base-10 digits
   guard text.len > 0 && text[0] >= '0' && text[0] <= '9' else { return -1, false; }
 
   let val, ok = parse_uint(text);
-
-  // if not a valid unsigned integer or exceeds i32 max, reject with -1
   guard ok && val <= MAX_FD_VALUE else { return -1, false; }
 
   return val as i32, true;
@@ -58,19 +56,15 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
   while i < argv.len {
     let arg = argv[i];
     if arg == "--socket" {
-      // if --socket has no following value, fail parsing
       guard i + 1 < argv.len else { return false; }
-
       i += 1;
 
-      // if socket name is empty, too long, or contains '/' or NUL, fail parsing
       guard wire::is_valid_socket_name(argv[i]) else { return false; }
 
       out.socket_name.clear();
       out.socket_name.append(argv[i]);
     } else if arg == "--nested" {
       guard i + 1 < argv.len else { return false; }
-
       i += 1;
 
       let name = argv[i];
@@ -80,26 +74,18 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
       out.display.clear();
       out.display.append(name);
     } else if arg == "--ready-fd" {
-      // if --ready-fd has no following value, fail parsing
       guard i + 1 < argv.len else { return false; }
-
       i += 1;
 
       let fd, ok = parse_fd(argv[i]);
-
-      // if --ready-fd is not a valid non-negative i32, fail parsing
       guard ok else { return false; }
 
       out.ready_fd = fd;
     } else if arg == "--log-level" {
-      // if --log-level has no following value, fail parsing
       guard i + 1 < argv.len else { return false; }
-
       i += 1;
 
       let lvl, ok = log::parse_level(argv[i]);
-
-      // if --log-level is not a recognized severity name, fail parsing
       guard ok else { return false; }
 
       out.log_level = lvl;

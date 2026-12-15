@@ -81,48 +81,39 @@ checkfree fn is_valid_utf8_no_nul(text: const u8[:]) -> bool {
   var i: i64 = 0;
   while i < text.len {
     let b0 = text[i];
-    if b0 == 0 {
-      return false;
-    }
+
+    // reject interior NUL bytes inside Wayland string bodies
+    guard b0 != 0 else { return false; }
 
     if b0 < 0x80 {
       i += 1;
     } else if b0 >= 0xC2 && b0 <= 0xDF {
-      // if 2-byte sequence is truncated at end of slice, reject
       guard i + 1 < text.len else { return false; }
 
       let b1 = text[i + 1];
-
-      // if second byte is not a valid 10xxxxxx continuation byte, reject
       guard (b1 & 0xC0) == 0x80 else { return false; }
 
       i += 2;
     } else if b0 >= 0xE0 && b0 <= 0xEF {
-      // if 3-byte sequence is truncated at end of slice, reject
       guard i + 2 < text.len else { return false; }
 
       let b1 = text[i + 1];
       let b2 = text[i + 2];
-
-      // if continuation bytes do not match 10xxxxxx, reject
       guard (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 else { return false; }
 
-      // if 3-byte sequence is overlong (< U+0800) or a UTF-16 surrogate (U+D800..U+DFFF), reject
+      // reject overlong 3-byte sequences (< U+0800) and UTF-16 surrogates (U+D800..U+DFFF)
       guard (b0 != 0xE0 || b1 >= 0xA0) && (b0 != 0xED || b1 < 0xA0) else { return false; }
 
       i += 3;
     } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      // if 4-byte sequence is truncated at end of slice, reject
       guard i + 3 < text.len else { return false; }
 
       let b1 = text[i + 1];
       let b2 = text[i + 2];
       let b3 = text[i + 3];
-
-      // if continuation bytes do not match 10xxxxxx, reject
       guard (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 else { return false; }
 
-      // if 4-byte sequence is overlong (< U+10000) or exceeds U+10FFFF, reject
+      // reject overlong 4-byte sequences (< U+10000) and code points above U+10FFFF
       guard (b0 != 0xF0 || b1 >= 0x90) && (b0 != 0xF4 || b1 <= 0x8F) else { return false; }
 
       i += 4;
@@ -147,8 +138,7 @@ checkfree fn is_valid_utf8_no_nul(text: const u8[:]) -> bool {
 // `PeekResult.Malformed` if header invariants fail.
 // `PeekResult.Complete` with the decoded header if the full frame is buffered.
 checkfree fn peek_msg(data: const u8[:]) -> PeekResult {
-  // if fewer than 8 header bytes are buffered, wait for more data
-  guard data.len >= HEADER_BYTES else { return PeekResult.Incomplete; }
+  if data.len < HEADER_BYTES { return PeekResult.Incomplete; }
 
   // length >= 8 is verified above, so direct little-endian reads stay checkfree even in debug builds
   let obj_id = data[0]
@@ -159,11 +149,10 @@ checkfree fn peek_msg(data: const u8[:]) -> PeekResult {
   let size = data[6] | ((data[7] as u16) << 8);
   let size_i = size as i64;
 
-  // if frame length is smaller than a header or not 4-byte aligned, report malformed
+  // frame length must include the 8-byte header and stay 4-byte word aligned
   guard size_i >= HEADER_BYTES && (size_i & 3) == 0 else { return PeekResult.Malformed; }
 
-  // if full frame payload has not arrived yet, wait for more data
-  guard data.len >= size_i else { return PeekResult.Incomplete; }
+  if data.len < size_i { return PeekResult.Incomplete; }
 
   return PeekResult.Complete {
     header: Header {
@@ -198,8 +187,6 @@ fn expect_empty(reader: binary::Reader&) -> bool { reader.pos == reader.data.len
 // Decoded `OptStr` borrowing from `reader.data` and `true`, or `(OptStr {}, false)` if malformed.
 fn read_opt_string(reader: binary::Reader&) -> OptStr, bool {
   let raw_len, ok0 = binary::read_u32le(reader);
-
-  // if string length prefix is truncated, return failure
   guard ok0 else { return OptStr {}, false; }
 
   if raw_len == 0 {
@@ -212,16 +199,12 @@ fn read_opt_string(reader: binary::Reader&) -> OptStr, bool {
   let len_i = raw_len as i64;
   let padded = align4(len_i);
   let bytes, ok1 = binary::read_bytes(reader, padded);
-
-  // if padded string bytes extend past end of frame, return failure
   guard ok1 else { return OptStr {}, false; }
 
-  // if trailing NUL terminator is missing, return failure
+  // require the Wayland trailing NUL terminator before slicing the body
   guard bytes[len_i - 1] == 0 else { return OptStr {}, false; }
 
   let text = bytes[..len_i - 1];
-
-  // if string body has invalid UTF-8 or embedded NUL, return failure
   guard is_valid_utf8_no_nul(text) else { return OptStr {}, false; }
 
   return OptStr {
@@ -242,7 +225,7 @@ fn read_opt_string(reader: binary::Reader&) -> OptStr, bool {
 fn read_string(reader: binary::Reader&) -> const u8[:], bool {
   let opt, ok = read_opt_string(reader);
 
-  // if string is malformed or wire-null where non-null is required, return failure
+  // reject wire-null strings where the protocol requires a non-null string
   guard ok && opt.present else { return ""[..0], false; }
 
   return opt.data, true;
@@ -259,15 +242,11 @@ fn read_string(reader: binary::Reader&) -> const u8[:], bool {
 // Unpadded byte slice borrowing from `reader.data` and `true`, or `("", false)` if truncated.
 fn read_array(reader: binary::Reader&) -> const u8[:], bool {
   let raw_len, ok0 = binary::read_u32le(reader);
-
-  // if array length prefix is truncated, return failure
   guard ok0 else { return ""[..0], false; }
 
   let len_i = raw_len as i64;
   let padded = align4(len_i);
   let bytes, ok1 = binary::read_bytes(reader, padded);
-
-  // if padded array bytes extend past end of frame, return failure
   guard ok1 else { return ""[..0], false; }
 
   return bytes[..len_i], true;

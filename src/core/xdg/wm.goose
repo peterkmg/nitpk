@@ -47,11 +47,9 @@ fn create_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, client
 // - `state` — Core state owning the `xdg_wm_base` pool.
 // - `call` — Request metadata targeting the `xdg_wm_base` to destroy.
 fn destroy_wm_base(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  // if wm_base handle is stale, do nothing
   let wm_base = live_slot(state.wm_bases, call.handle);
   guard wm_base;
 
-  // if any xdg_surface created from this wm_base is still alive, post defunct_surfaces error
   guard wm_base.live_surfaces == 0 else {
     post_error(
       srv,
@@ -107,33 +105,29 @@ fn dispatch_wm_base(
 ) -> DispatchResult {
   match call.opcode {
     xdg::WM_BASE_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, report bad args
       guard xdg::decode_wm_base_destroy(reader) else { return DispatchResult.BadArgs; }
-
       destroy_wm_base(srv, tx, state, call);
     },
+
     xdg::WM_BASE_REQ_CREATE_POSITIONER => {
       let req, ok = xdg::decode_wm_base_create_positioner(reader);
-
-      // if create_positioner payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       create_positioner(srv, tx, state, call, req.id);
     },
+
     xdg::WM_BASE_REQ_GET_XDG_SURFACE => {
       let req, ok = xdg::decode_wm_base_get_xdg_surface(reader);
-
-      // if get_xdg_surface payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       create_xdg_surface(srv, tx, state, call, req);
     },
+
     xdg::WM_BASE_REQ_PONG => {
       let _, ok = xdg::decode_wm_base_pong(reader);
-
-      // if pong payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 

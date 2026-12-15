@@ -221,7 +221,6 @@ fn emit_popup_configure(
 // - `state` — Core state owning `popup` and `xdg_surface` pools.
 // - `call` — Request metadata targeting the `xdg_popup` to destroy.
 fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  // if popup handle is stale, do nothing
   let popup = live_slot(state.popups, call.handle);
   guard popup;
 
@@ -229,7 +228,7 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 
   // enforce topmost-popup destruction order: no active child popup may reference this surface
   for other in state.popups {
-    if other.active && same_handle(other.parent, xdg_handle) {
+    guard !other.active || !same_handle(other.parent, xdg_handle) else {
       let wm_err_id = wm_error_target(state, xdg_handle, call.obj_id);
       wire::post_error(
         srv,
@@ -280,17 +279,15 @@ fn dispatch_popup(
 ) -> DispatchResult {
   match call.opcode {
     xdg::POPUP_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, report bad args
       guard xdg::decode_popup_destroy(reader) else { return DispatchResult.BadArgs; }
-
       destroy_popup(srv, tx, state, call);
     },
+
     xdg::POPUP_REQ_GRAB => {
       let _, ok = xdg::decode_popup_grab(reader);
-
-      // if grab payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 

@@ -121,6 +121,7 @@ fn dispatch_pending(window: Window&) -> bool {
         window.callback = 0;
         guard create_window(window) else { return false; }
       },
+
       parent::PING => {
         parent::pong(window.wm, event.serial);
       },
@@ -144,6 +145,7 @@ fn dispatch_pending(window: Window&) -> bool {
           it.uint("width", window.width).uint("height", window.height).uint("serial", event.serial);
         };
       },
+
       parent::CLOSE => {
         log::info("nested", "parent requested window close");
         window.closed = true;

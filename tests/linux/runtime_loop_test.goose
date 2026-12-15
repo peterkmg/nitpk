@@ -244,7 +244,7 @@ fn test_live_eagain_recovery(t: goosetest::Test&) {
   socket_peer::clear_events(slow);
 
   for _ in 600 {
-    if wire::send_pending(srv.clients[slow.slot]) > 0 { break; }
+    if io::pending_bytes(srv.clients[slow.slot].send) > 0 { break; }
     t.assert_true(socket_peer::send_sync_burst(slow));
     t.assert_true(step_drain(srv, rx, tx, state, rt));
   }
@@ -254,10 +254,10 @@ fn test_live_eagain_recovery(t: goosetest::Test&) {
   let paced_cb, ok_fc = socket_peer::send_frame_commit(slow, surf);
   t.assert_true(ok_fc);
   t.assert_true(step_loop(srv, rx, tx, state, rt));
-  let before = wire::send_pending(srv.clients[slow.slot]);
+  let before = io::pending_bytes(srv.clients[slow.slot].send);
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(step_loop(srv, rx, tx, state, rt));
-  t.assert_true(wire::send_pending(srv.clients[slow.slot]) > before);
+  t.assert_true(io::pending_bytes(srv.clients[slow.slot].send) > before);
 
   let h_cb, ok_h = socket_peer::send_sync(healthy);
   t.assert_true(ok_h);
@@ -272,11 +272,11 @@ fn test_live_eagain_recovery(t: goosetest::Test&) {
       if id == paced_cb { saw_paced = true; }
     }
     socket_peer::clear_events(slow);
-    if wire::send_pending(srv.clients[slow.slot]) == 0 && saw_paced { break; }
+    if io::pending_bytes(srv.clients[slow.slot].send) == 0 && saw_paced { break; }
     t.assert_true(step_loop(srv, rx, tx, state, rt));
   }
   t.assert_true(saw_paced);
-  t.assert_eq(0, wire::send_pending(srv.clients[slow.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[slow.slot].send));
   t.assert_false(srv.clients[slow.slot].want_out);
 }
 
@@ -400,7 +400,7 @@ fn test_full_hup_drains_multiple_turns(t: goosetest::Test&) {
   t.assert_true(srv.buffered_mask != 0);
   t.assert_eq(2 + (core::MAX_REQUESTS_PER_DRAIN as u32), srv.clients[peer.slot].next_client_id);
   t.assert_eq(0, srv.flush_mask);
-  t.assert_eq(0, wire::send_pending(srv.clients[peer.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[peer.slot].send));
   for _ in 8 {
     if srv.live_clients == 0 { break; }
     t.assert_true(step_loop(srv, rx, tx, state, rt));

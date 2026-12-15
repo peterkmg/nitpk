@@ -290,8 +290,6 @@ fn resolve_object(
   expected: ObjectKind,
 ) -> Handle, bool {
   let entry = wire::lookup_object(srv, client_slot, obj_id);
-
-  // if object id is unbound, return invalid handle and false
   guard entry else { return Handle {}, false; }
 
   match expected {
@@ -323,6 +321,7 @@ fn resolve_object(
       },
       _ => { return Handle {}, false; },
     },
+
     XdgPositioner => match entry.obj {
       XdgPositioner positioner => {
         let handle = make_handle(positioner.slot, positioner.gen);

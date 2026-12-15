@@ -50,11 +50,13 @@ fn activate_client(client: Client&, gen: u32, fd: i32) {
   client.peer_hup = false;
   client.want_in = true;
   client.want_out = false;
+
   client.gen = gen;
   client.fd = fd;
   client.close_deadline_ns = 0;
   client.next_client_id = 2;
   client.live_objects = 0;
+
   client.recv = io::Span {};
   client.send = io::Span {};
   client.recv_fds.fds.clear();
@@ -72,12 +74,14 @@ fn activate_client(client: Client&, gen: u32, fd: i32) {
 // - `client` — Client slot being retired back to the server free-list.
 fn deactivate_client(client: Client&) {
   client.owned_ids.clear();
+
   client.active = false;
   client.closing = false;
   client.read_eof = false;
   client.peer_hup = false;
   client.want_in = true;
   client.want_out = false;
+
   client.close_deadline_ns = 0;
   client.live_objects = 0;
   client.fd = -1;
@@ -193,33 +197,3 @@ fn recv_view(rx: slice_pool<u8>&, client: Client&) -> const u8[:] {
 
   return rx.items[client.recv.off + client.recv.head..client.recv.off + client.recv.tail];
 }
-
-// Returns the number of unread bytes currently buffered in a client's receive span.
-//
-// **Parameters**
-//
-// - `client` — Client whose receive span is inspected.
-//
-// **Returns**
-//
-// Buffered unread byte count.
-fn recv_pending(client: Client&) -> i64 { io::pending_bytes(client.recv) }
-
-// Returns the number of unsent bytes currently queued in a client's transmit span.
-//
-// **Parameters**
-//
-// - `client` — Client whose transmit span is inspected.
-//
-// **Returns**
-//
-// Queued unsent byte count.
-fn send_pending(client: Client&) -> i64 { io::pending_bytes(client.send) }
-
-// Advances a client's receive cursor past `count` consumed bytes after dispatching a frame.
-//
-// **Parameters**
-//
-// - `client` — Client whose receive cursor is advanced.
-// - `count` — Number of decoded frame bytes to consume.
-fn consume_recv(client: Client&, count: i64) { io::consume_span(client.recv, count); }

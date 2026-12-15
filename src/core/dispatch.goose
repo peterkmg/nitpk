@@ -83,6 +83,7 @@ fn dispatch_object(
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
     Shm => dispatch_shm(srv, tx, state, call, reader),
+
     ShmPool pool => {
       call.handle = make_handle(pool.slot, pool.gen);
       dispatch_shm_pool(srv, tx, state, call, reader)
@@ -99,6 +100,7 @@ fn dispatch_object(
       call.handle = make_handle(region.slot, region.gen);
       dispatch_region(srv, tx, state, call, reader)
     },
+
     XdgWmBase wm_base => {
       call.handle = make_handle(wm_base.slot, wm_base.gen);
       dispatch_wm_base(srv, tx, state, call, reader)
@@ -148,7 +150,7 @@ fn dispatch_request(
 ) -> wire::FrameDispatch {
   let entry = wire::lookup_object(srv, client_slot, hdr.object_id);
 
-  // if object id is unknown or destroyed, post invalid_object error
+  // consume the frame after posting invalid_object so drain_frames stops on closing
   guard entry else {
     wire::post_error(srv, tx, client_slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown object id");
     return wire::FrameDispatch.Consumed;
@@ -236,7 +238,6 @@ fn disconnect_client(
   state: State&,
   client_slot: i32,
 ) {
-  // if client_slot is out of range or already inactive, skip teardown
   guard client_slot >= 0 && client_slot < srv.clients.len && srv.clients[client_slot].active;
 
   log::debug("core", "tearing down client") {
@@ -246,8 +247,6 @@ fn disconnect_client(
   for i in srv.clients[client_slot].owned_ids.len {
     let obj_id = srv.clients[client_slot].owned_ids[i];
     let entry = wire::lookup_object(srv, client_slot, obj_id);
-
-    // if owned_ids entry is already absent from srv.objects, skip it
     guard entry else { continue; }
 
     match entry.obj {
@@ -255,6 +254,7 @@ fn disconnect_client(
       Region region => release_region(state, make_handle(region.slot, region.gen)),
       ShmPool pool => release_shm_pool(state, make_handle(pool.slot, pool.gen)),
       Buffer buffer => release_shm_buffer(state, make_handle(buffer.slot, buffer.gen)),
+
       XdgWmBase wm_base => release_slot(
         state.wm_bases,
         state.free_wm_bases,

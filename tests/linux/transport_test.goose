@@ -98,13 +98,13 @@ fn test_wire_client_socket_read_flush_and_fd_policy(t: goosetest::Test&) {
     _ => false
   });
   t.assert_true(wire::recv_view(rx, c) == "hello-wire");
-  wire::consume_recv(c, 10);
-  t.assert_eq(0, wire::recv_pending(c));
+  io::consume_span(c.recv, 10);
+  t.assert_eq(0, io::pending_bytes(c.recv));
 
   // queue_bytes + flush_client delivers bytes to peer
   t.assert_true(wire::queue_bytes(tx, c, "reply-wire"));
   t.assert_true(wire::flush_client(epfd, tx, 0, c));
-  t.assert_eq(0, wire::send_pending(c));
+  t.assert_eq(0, io::pending_bytes(c.send));
   var got: u8[10] = [0; 10];
   t.assert_eq(10, linux::socket_read(socks[1], got));
   t.assert_true(got[..] == "reply-wire");
@@ -310,7 +310,7 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
 
   // EAGAIN before first byte keeps send_fds queued
   t.assert_true(wire::flush_client(epfd, tx_pool, 0, client));
-  t.assert_eq(big_msg.len, wire::send_pending(client));
+  t.assert_eq(big_msg.len, io::pending_bytes(client.send));
   t.assert_eq(1, io::fd_count(client.send_fds));
 
   var drain_buf: u8[4096] = [0; 4096];
@@ -319,7 +319,7 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
   var received_bytes: i64 = 0;
   var received_fds: i64 = 0;
 
-  while wire::send_pending(client) > 0 {
+  while io::pending_bytes(client.send) > 0 {
     let n = linux::recv_msg(peer_fd, drain_buf, got_fds, nfds);
     if n > 0 {
       received_bytes += n;
@@ -330,7 +330,7 @@ fn test_wire_flush_client_short_writes_with_fds(t: goosetest::Test&) {
     }
 
     t.assert_true(wire::flush_client(epfd, tx_pool, 0, client));
-    if wire::send_pending(client) < big_msg.len {
+    if io::pending_bytes(client.send) < big_msg.len {
       t.assert_eq(0, io::fd_count(client.send_fds));
     }
   }

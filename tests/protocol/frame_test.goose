@@ -139,7 +139,7 @@ fn verify_stale_and_current(
   t.assert_eq(1, pair.late.releases);
   t.assert_eq(0, pair.current.releases);
 
-  t.assert_eq(reply.len, wire::send_pending(srv.clients[s.slot]));
+  t.assert_eq(reply.len, io::pending_bytes(srv.clients[s.slot].send));
   let send = srv.clients[s.slot].send;
   for byte, i in reply {
     t.assert_eq(byte, tx.items[send.off + send.head + i]);
@@ -332,7 +332,7 @@ fn test_hidden_completion_holds_later_repaint(t: goosetest::Test&) {
   t.assert_true(core::set_surface_visible(state, h, false));
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(runtime::tick(srv, rx, tx, state, rt));
-  t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[s.slot].send));
   t.assert_eq(1, rt.stats.completions_retired);
   t.assert_false(core::detach_frame_batch(state, batch));
   t.assert_eq(-1, runtime::poll_timeout_ms(srv, state, rt));
@@ -409,8 +409,10 @@ fn test_destroy_retires_mixed_batches_once(t: goosetest::Test&) {
     if i < 4 { wl_req::req_surface_commit(s.req, surf); }
   }
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  let _, first = runtime::schedule_frame_completion(rt, state, state.frame_queue[0], 10);
-  let _, third = runtime::schedule_frame_completion(rt, state, state.frame_queue[2], 20);
+  let first_batch = state.frame_queue[0];
+  let third_batch = state.frame_queue[2];
+  let _, first = runtime::schedule_frame_completion(rt, state, first_batch, 10);
+  let _, third = runtime::schedule_frame_completion(rt, state, third_batch, 20);
   t.assert_true(first);
   t.assert_true(third);
   wl_req::req_surface_destroy(s.req, surf);
@@ -420,10 +422,14 @@ fn test_destroy_retires_mixed_batches_once(t: goosetest::Test&) {
   for i in 5 { t.assert_eq(surf + 1 + (i as u32), s.deleted_ids[i]); }
   t.assert_eq(surf, s.deleted_ids[5]);
   t.assert_eq(2, state.live_frame_batches);
+  t.assert_false(core::is_set(state.frame_batches[first_batch.slot].prev));
+  t.assert_false(core::is_set(state.frame_batches[first_batch.slot].next));
+  t.assert_false(core::is_set(state.frame_batches[third_batch.slot].prev));
+  t.assert_false(core::is_set(state.frame_batches[third_batch.slot].next));
 
   wire::advance_clock(srv, 20);
   t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, rt.stats.completions_stale);
-  t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[s.slot].send));
   harness::close_session(t, srv, rx, tx, state, s);
 }

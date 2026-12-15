@@ -248,7 +248,7 @@ fn accept_clients(srv: Server&) -> AcceptStatus {
       return AcceptStatus.Err;
     }
 
-    if srv.live_clients >= MAX_CLIENTS {
+    guard srv.live_clients < MAX_CLIENTS else {
       log::warn("wire", "client limit reached; rejecting connection") {
         it.int("max", MAX_CLIENTS);
       };
@@ -332,7 +332,8 @@ checkfree inline fn live_client(srv: Server&, slot: i32, gen: u32) -> Client? {
 // Single-bit `u64` mask for `slot`, or `0` if out of bitmask range.
 fn slot_bit(slot: i32) -> u64 {
   const assert MAX_CLIENTS <= 64, "client slot bitmasks require MAX_CLIENTS <= 64";
-  if slot < 0 || slot >= MAX_CLIENTS { return 0; }
+  guard slot >= 0 && slot < MAX_CLIENTS else { return 0; }
+
   return (1 as u64) << (slot as u64);
 }
 
@@ -383,10 +384,7 @@ fn track_close_deadline(srv: Server&, client_slot: i32) {
 // - `tx` — Shared transmit byte pool (trimmed when the last client disconnects).
 // - `client_slot` — Client slot index to disconnect.
 fn close_client(srv: Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, client_slot: i32) {
-  // if client_slot is out of range, ignore disconnect
   guard client_slot >= 0 && client_slot < srv.clients.len;
-
-  // if client slot is already inactive, skip double disconnect
   guard srv.clients[client_slot].active;
 
   for i in srv.clients[client_slot].owned_ids.len {
@@ -438,6 +436,7 @@ fn close_server(srv: Server&) {
   linux::unix_cleanup(srv.listen_fd, srv.lock_fd, srv.socket_path, srv.lock_path, srv.owns_socket, srv.owns_lock);
   io::close_fd_queue(srv.out_fds);
   srv.out_buf.clear();
+
   srv.epfd = -1;
   srv.listen_fd = -1;
   srv.lock_fd = -1;

@@ -24,8 +24,8 @@ import native.linux;
 // `true` if readiness was disabled or written in full.
 // `false` on write error.
 fn notify_ready(fd: i32, socket_name: const u8[:]) -> bool {
-  // if readiness fd is negative, readiness signaling is disabled so succeed immediately
-  guard fd >= 0 else { return true; }
+  // readiness signaling is disabled when --ready-fd was not passed
+  if fd < 0 { return true; }
 
   var line: u8[..wire::MAX_SOCKET_NAME + 1] = [];
   line.append(socket_name);
@@ -71,8 +71,10 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
   // connect before binding our listener, even if the caller supplied an absolute alias
   var parent_fd: i32 = -1;
   defer linux::close_fd(parent_fd);
+
   if opts.display.len != 0 {
     parent_fd = nested::connect_display(runtime_dir, opts.display);
+
     guard parent_fd >= 0 else {
       log::error("nested", "failed to connect to parent display");
       return false;
@@ -84,6 +86,7 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
   }
 
   if parent_fd >= 0 {
+    // unwind the open Wayland server if spawning the parent worker fails
     guard nested::start(output, parent_fd, srv.epfd, wire::TAG_PARENT) else {
       log::error("nested", "failed to start parent output worker");
       wire::close_server(srv);
@@ -93,6 +96,7 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
     parent_fd = -1;
   }
 
+  // tear down both the worker and server so startup failure leaks no resources
   guard notify_ready(ready_fd, opts.socket_name) else {
     log::error("compositor", "failed to signal readiness");
     nested::stop(output);
@@ -105,6 +109,29 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
   };
 
   return true;
+}
+
+// Prints final compositor object, client, SHM, and batch counters for `--log-stats`.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning client and wire object counts.
+// - `state` — Core state owning entity, SHM, and frame batch counts.
+fn print_stats(srv: wire::Server&, state: core::State&) {
+  print(
+    "nitpk stats: live_core_objects=",
+    core::object_count(state),
+    " live_wire_objects=",
+    wire::object_count(srv),
+    " live_clients=",
+    srv.live_clients,
+    " copied_bytes=",
+    state.shm.total_copied_bytes,
+    " retained_bytes=",
+    state.shm.total_copy_bytes,
+    " batches=",
+    state.live_frame_batches,
+  );
 }
 
 // Runs the full compositor lifecycle: parses CLI flags, allocates root I/O pools and state,
@@ -141,8 +168,9 @@ fn run() -> i32 {
   }
 
   let ok = {
-    // if server startup fails, exit immediately with status 1
     var output = nested::Output {};
+
+    // startup failure exits immediately with status 1 without entering teardown
     guard start_server(srv, output, opts) else { return 1; }
 
     // tear down active clients before closing server so epoll and wire tables stay valid
@@ -157,28 +185,17 @@ fn run() -> i32 {
     }
 
     let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
+
     log::info("compositor", "shutting down") {
       it.int("clients", srv.live_clients);
     };
+
     let stopped = nested::stop(output);
     served && stopped
   };
 
   if opts.log_stats {
-    print(
-      "nitpk stats: live_core_objects=",
-      core::object_count(state),
-      " live_wire_objects=",
-      wire::object_count(srv),
-      " live_clients=",
-      srv.live_clients,
-      " copied_bytes=",
-      state.shm.total_copied_bytes,
-      " retained_bytes=",
-      state.shm.total_copy_bytes,
-      " batches=",
-      state.live_frame_batches,
-    );
+    print_stats(srv, state);
   }
 
   return if ok { 0 } else { 1 };

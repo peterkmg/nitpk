@@ -155,7 +155,6 @@ fn unmap_toplevel(state: State&, handle: Handle) {
 // - `state` — Core state owning `toplevel` and `xdg_surface` pools.
 // - `call` — Request metadata targeting the `xdg_toplevel` to destroy.
 fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  // if toplevel handle is stale, do nothing
   let top = live_slot(state.toplevels, call.handle);
   guard top;
 

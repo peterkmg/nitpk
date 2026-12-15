@@ -55,7 +55,7 @@ fn drain_client_input<DrainRequests>(
 
   let readable = (ev.flags & (linux::EPOLLIN | linux::EPOLLHUP)) != 0;
   let initial_client = wire::live_client(srv, slot, ev.gen);
-  guard readable && initial_client && !initial_client.read_eof else { return InputDrain.Drained; }
+  if !readable || !initial_client || initial_client.read_eof { return InputDrain.Drained; }
 
   for _ in MAX_READ_ROUNDS {
     let client = wire::live_client(srv, slot, ev.gen);
@@ -69,6 +69,7 @@ fn drain_client_input<DrainRequests>(
         core::disconnect_client(srv, rx, tx, state, slot);
         return InputDrain.Disconnected;
       },
+
       BufferFull => {
         // a full span with no dispatchable frame cannot make further progress
         log::warn("runtime", "client receive buffer full; disconnecting") {
@@ -77,6 +78,7 @@ fn drain_client_input<DrainRequests>(
         core::disconnect_client(srv, rx, tx, state, slot);
         return InputDrain.Disconnected;
       },
+
       Eof => {
         log::debug("runtime", "client reached EOF") {
           it.int("client", slot);
@@ -85,10 +87,12 @@ fn drain_client_input<DrainRequests>(
         wire::track_close_deadline(srv, slot);
         break;
       },
+
       WouldBlock => {
         if client.peer_hup { client.read_eof = true; }
         break;
       },
+
       Read => {
         if DrainRequests(srv, rx, tx, state, slot) {
           return InputDrain.Buffered;
@@ -138,7 +142,7 @@ fn finish_client_turn(
   // a half-closed peer can still read paced replies until its original close deadline
   let closing = client.closing
     || (eof && !core::has_client_batches(state, core::make_handle(slot, ev.gen)));
-  let pending = wire::send_pending(client);
+  let pending = io::pending_bytes(client.send);
 
   if closing && pending == 0 {
     core::disconnect_client(srv, rx, tx, state, slot);
@@ -159,7 +163,7 @@ fn finish_client_turn(
     };
   }
 
-  if !ok || (closing && wire::send_pending(client) == 0) {
+  if !ok || (closing && io::pending_bytes(client.send) == 0) {
     core::disconnect_client(srv, rx, tx, state, slot);
   }
 }
@@ -187,7 +191,9 @@ fn handle_client_event<DrainRequests>(
   guard client;
 
   let hup = (ev.flags & linux::EPOLLHUP) != 0;
-  if !hup && (ev.flags & linux::EPOLLERR) != 0 {
+
+  // disconnect immediately on bare EPOLLERR, but preserve EPOLLHUP pre-hangup drain
+  guard hup || (ev.flags & linux::EPOLLERR) == 0 else {
     log::warn("runtime", "client socket error event; disconnecting") {
       it.int("client", ev.slot);
     };

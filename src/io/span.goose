@@ -115,8 +115,7 @@ fn reserve_span(pool: slice_pool<u8>&, span: Span&, min_cap: i64, max_cap: i64) 
 // - `pool` — Shared byte pool backing `span`.
 // - `span` — Span descriptor to shift in place.
 fn compact_span(pool: slice_pool<u8>&, span: Span&) {
-  // if head is already at 0, nothing to shift
-  guard span.head > 0;
+  if span.head <= 0 { return; }
 
   let remain = span.tail - span.head;
   if remain <= 0 {
@@ -153,6 +152,8 @@ fn append_bytes(
 ) -> bool {
   let ceiling = min(limit, max_cap);
   let pending = pending_bytes(span);
+
+  // enforce limit without touching the span when the append would cross into reserved headroom
   guard pending <= ceiling && bytes.len <= ceiling - pending else { return false; }
 
   // reclaim consumed bytes before growing or crossing into reserved capacity

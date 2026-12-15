@@ -21,7 +21,7 @@ struct Repaint {
 // `true` for an eligible surface.
 // `false` for stale, hidden or pending content.
 fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
-  guard is_surface_visible(state, surface) else { return false; }
+  if !is_surface_visible(state, surface) { return false; }
 
   let current = live_slot(state.surfaces, surface);
   guard current else { return false; }
@@ -47,7 +47,7 @@ fn latest_frame_batch(state: State&, surface: Handle) -> Handle, bool {
   var handle = target.last_batch;
   loop {
     let batch = live_slot(state.frame_batches, handle);
-    guard batch else { break; }
+    if !batch { break; }
 
     if !batch.detached && !batch.ready { return handle, true; }
     handle = batch.prev;
@@ -103,7 +103,6 @@ fn complete_frame_batch(
   batch: Handle,
   time_ms: u32,
 ) -> FrameDelivery {
-  // if batch was already retired, do nothing
   let entry = live_slot(state.frame_batches, batch);
   guard entry else { return FrameDelivery.AlreadyRetired; }
 
@@ -119,7 +118,8 @@ fn complete_frame_batch(
     && surface.client_slot == slot
     && entry.callbacks.len > 0;
 
-  if !authorized {
+  // retire the batch slot without emitting callbacks once connection or surface authority is lost
+  guard authorized else {
     release_frame_batch(state, batch);
     return FrameDelivery.Stale;
   }
@@ -171,11 +171,11 @@ fn complete_frame_batch(
 //
 // `true` while a live surface on the connection still owns committed callbacks.
 fn has_client_batches(state: State&, client: Handle) -> bool {
-  guard state.live_frame_batches > 0 else { return false; }
+  if state.live_frame_batches == 0 { return false; }
 
   for handle in state.frame_queue {
     let batch = live_slot(state.frame_batches, handle);
-    guard batch else { continue; }
+    if !batch { continue; }
 
     if same_handle(batch.client, client) && batch.callbacks.len > 0 { return true; }
   }
@@ -196,7 +196,7 @@ fn has_client_batches(state: State&, client: Handle) -> bool {
 // `true` if at least one committed batch is eligible for the next repaint opportunity, `false` otherwise.
 fn has_repaint_batches(srv: wire::Server&, state: State&, repaint: Repaint = Repaint {}) -> bool {
   // short-circuit in O(1) when no committed frame batches exist
-  guard state.live_frame_batches > 0 else { return false; }
+  if state.live_frame_batches == 0 { return false; }
 
   for i in state.frame_queue.len {
     let handle = state.frame_queue[i];
@@ -240,7 +240,7 @@ fn deliver_repaint_batches(
   for i in state.frame_queue.len {
     let handle = state.frame_queue[i];
     let batch = live_slot(state.frame_batches, handle);
-    guard batch else { continue; }
+    if !batch { continue; }
 
     // a detached or earlier unretired batch blocks this surface only
     let surface = batch.surface;

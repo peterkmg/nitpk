@@ -137,7 +137,8 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
           initial = false;
         }
 
-        // return exactly one credit, even across a resize or acquisition retry
+        // return exactly one credit, even across a resize or acquisition retry;
+        // a closed control socket signals normal shutdown from the main thread
         if notify && !linux::socket_write(control, [1 as u8]) { return true; }
         notify = false;
       },
@@ -232,7 +233,8 @@ fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
 //
 // `true` for headless mode or clean shutdown, `false` after a parent failure.
 fn stop(output: Output&) -> bool {
-  guard output.control >= 0 else { return true; }
+  // headless mode never starts a worker thread
+  if output.control < 0 { return true; }
 
   linux::close_fd(output.control);
   output.control = -1;

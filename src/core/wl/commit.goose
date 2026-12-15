@@ -148,19 +148,20 @@ fn validate_commit(
   call: Call,
   kind: AttachmentKind,
 ) -> geom::Rect, bool {
+  // stale or roleless surfaces have no xdg limits or geometry to violate
   let surface = live_slot(state.surfaces, call.handle);
   guard surface else { return geom::Rect {}, true; }
 
   let shell = live_slot(state.xdg_surfaces, surface.xdg_surface);
-  guard shell else { return geom::Rect {}, true; }
+  if !shell { return geom::Rect {}, true; }
 
   let top = live_slot(state.toplevels, shell.toplevel);
   if top {
     let limits = top.pending_limits;
+    let valid_limits = (limits.maximum.width == 0 || limits.minimum.width <= limits.maximum.width)
+      && (limits.maximum.height == 0 || limits.minimum.height <= limits.maximum.height);
 
-    if (limits.maximum.width > 0 && limits.minimum.width > limits.maximum.width)
-      || (limits.maximum.height > 0 && limits.minimum.height > limits.maximum.height)
-    {
+    guard valid_limits else {
       wire::post_error(
         srv,
         tx,
@@ -183,8 +184,9 @@ fn validate_commit(
     size.width = buffer.width;
     size.height = buffer.height;
   } else if kind == AttachmentKind.Unchanged {
+    // initial empty commits have no committed image yet, so skip geometry clipping
     let image = live_slot(state.shm_images, surface.image);
-    guard image else { return shell.pending_geometry, true; }
+    if !image { return shell.pending_geometry, true; }
 
     size.width = image.width;
     size.height = image.height;
@@ -272,6 +274,7 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     kind = AttachmentKind.Unchanged;
   }
 
+  // validate_commit already posted a fatal size error when valid is false
   let geometry, valid = validate_commit(srv, tx, state, call, kind);
   guard valid;
 
@@ -288,6 +291,7 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     image = next_image;
   }
 
+  // release the newly copied private image if frame batch limits reject this commit
   guard commit_frame_callbacks(srv, tx, state, call) else {
     if replace { release_shm_image(state, image); }
     return;

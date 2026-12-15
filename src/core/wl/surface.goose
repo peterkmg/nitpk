@@ -13,7 +13,6 @@ namespace core;
 //
 // `true` if the surface handle was live and updated, `false` otherwise.
 fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
-  // if surface handle is stale, report failure
   let target = live_slot(state.surfaces, surface);
   guard target else { return false; }
 
@@ -55,6 +54,42 @@ struct Attachment {
   y: i32 = 0,
 }
 
+// Reinitializes a `Surface` slot in place to avoid zero-initializing and copying a 325 B temporary.
+//
+// **Parameters**
+//
+// - `surface` — Fresh or recycled surface slot to initialize.
+// - `gen` — Non-zero generation counter assigned to this slot lifecycle.
+// - `client_slot` — Owning client slot index.
+// - `object_id` — Bound `wl_surface` wire object ID.
+fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u32) {
+  surface.active = true;
+  surface.gen = gen;
+  surface.client_slot = client_slot;
+  surface.object_id = object_id;
+
+  surface.xdg_surface = Handle {};
+  surface.role = SurfaceRole.None;
+  surface.commit_seq = 0;
+  surface.attachment = Attachment {};
+  surface.image = Handle {};
+  surface.offset_x = 0;
+  surface.offset_y = 0;
+
+  clear_surface_regions(surface.pending);
+  clear_surface_regions(surface.current);
+  surface.pending.default_input = true;
+  surface.current.default_input = true;
+  surface.input_changed = false;
+  surface.opaque_changed = false;
+  surface.visible = true;
+
+  surface.first_batch = Handle {};
+  surface.last_batch = Handle {};
+  surface.batch_count = 0;
+  surface.pending_frame_cbs.clear();
+}
+
 // Allocates a `wl_surface` entity and binds `new_id` in the client's wire object table.
 //
 // **Parameters**
@@ -67,7 +102,7 @@ struct Attachment {
 fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_id: u32) {
   let handle = next_handle(state.surfaces, state.free_surfaces);
 
-  // if wire object binding fails, error was already posted so return without allocating
+  // bind_object posts the wire error on failure, so skip slot allocation
   guard wire::bind_object(
     srv,
     tx,
@@ -77,18 +112,15 @@ fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     call.version,
   );
 
-  commit_slot(
-    state.surfaces,
-    state.free_surfaces,
-    state.live_surfaces,
-    Surface {
-      active: true,
-      gen: handle.gen,
-      client_slot: call.client_slot,
-      object_id: new_id,
-      ..
-    },
-  );
+  // reset recycled slots in place instead of copying a fresh Surface literal
+  if state.free_surfaces.len > 0 {
+    let _ = state.free_surfaces.pop();
+  } else {
+    state.surfaces.push(Surface {});
+  }
+
+  init_surface_slot(state.surfaces[handle.slot], handle.gen, call.client_slot, new_id);
+  state.live_surfaces += 1;
 }
 
 // Destroys a `wl_surface` after verifying no `xdg_surface` still references it,
@@ -101,11 +133,9 @@ fn create_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 // - `state` — Core state owning the surface pool.
 // - `call` — Request metadata targeting the `wl_surface` to destroy.
 fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
-  // if surface handle is stale, do nothing
   let surface = live_slot(state.surfaces, call.handle);
   guard surface;
 
-  // if an xdg_surface still references this surface, post defunct_role_object error
   guard !is_set(surface.xdg_surface) else {
     post_error(
       srv,
@@ -133,17 +163,15 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
 // - `call` — Request metadata targeting the `wl_surface`.
 // - `callback_id` — Newly allocated `wl_callback` object ID from the client.
 fn stage_frame(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, callback_id: u32) {
-  // if surface handle is stale, do nothing
   let surface = live_slot(state.surfaces, call.handle);
   guard surface;
 
-  // if pending frame callback queue is full, post no_memory error
   guard surface.pending_frame_cbs.len < MAX_PENDING_FRAME_CBS else {
     post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "too many pending frame callbacks");
     return;
   }
 
-  // if callback object id fails to bind, error was already posted so return
+  // bind_object already posted the wire error on failure
   guard wire::bind_object(srv, tx, call.client_slot, callback_id, wire::Object.Callback, 1);
 
   surface.pending_frame_cbs.push(callback_id);
@@ -216,10 +244,10 @@ fn stage_surface_region(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, 
   guard is_live(state.surfaces, call.handle);
 
   var snapshot = geom::Region {};
+  defer geom::clear_region(snapshot);
 
   if region_id != 0 {
     let handle, ok = resolve_object(srv, state, call.client_slot, region_id, ObjectKind.Region);
-
     guard ok else {
       post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "invalid wl_region");
       return;
@@ -270,20 +298,18 @@ fn dispatch_compositor(
   match call.opcode {
     wl::COMPOSITOR_REQ_CREATE_SURFACE => {
       let req, ok = wl::decode_compositor_create_surface(reader);
-
-      // if create_surface payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       create_surface(srv, tx, state, call, req.id);
     },
+
     wl::COMPOSITOR_REQ_CREATE_REGION => {
       let req, ok = wl::decode_compositor_create_region(reader);
-
-      // if create_region payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       create_region(srv, tx, state, call, req.id);
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 
@@ -312,64 +338,56 @@ fn dispatch_surface(
 ) -> DispatchResult {
   match call.opcode {
     wl::SURFACE_REQ_DESTROY => {
-      // if trailing payload bytes exist on destroy, report bad args
       guard wl::decode_surface_destroy(reader) else { return DispatchResult.BadArgs; }
-
       destroy_surface(srv, tx, state, call);
     },
-    wl::SURFACE_REQ_COMMIT => {
-      // if trailing payload bytes exist on commit, report bad args
-      guard wl::decode_surface_commit(reader) else { return DispatchResult.BadArgs; }
 
+    wl::SURFACE_REQ_COMMIT => {
+      guard wl::decode_surface_commit(reader) else { return DispatchResult.BadArgs; }
       commit_surface(srv, tx, state, call);
     },
+
     wl::SURFACE_REQ_ATTACH => {
       let req, ok = wl::decode_surface_attach(reader);
-
-      // if attach payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       stage_attach(srv, tx, state, call, req);
     },
+
     wl::SURFACE_REQ_DAMAGE => {
       let req, ok = wl::decode_surface_damage(reader);
-
-      // if damage payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       let surface = live_slot(state.surfaces, call.handle);
       guard surface else { return DispatchResult.Ok; }
 
       let area = geom::rect(req.x, req.y, req.width, req.height);
-
       if !geom::apply_region_rect(surface.pending.damage, geom::RegionOp.Add, area) {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store surface damage");
       }
     },
+
     wl::SURFACE_REQ_FRAME => {
       let req, ok = wl::decode_surface_frame(reader);
-
-      // if frame payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       stage_frame(srv, tx, state, call, req.callback);
     },
+
     wl::SURFACE_REQ_SET_OPAQUE_REGION => {
       let req, ok = wl::decode_surface_set_opaque_region(reader);
-
-      // if set_opaque_region payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       stage_surface_region(srv, tx, state, call, req.region);
     },
+
     wl::SURFACE_REQ_SET_INPUT_REGION => {
       let req, ok = wl::decode_surface_set_input_region(reader);
-
-      // if set_input_region payload is malformed, report bad args
       guard ok else { return DispatchResult.BadArgs; }
 
       stage_surface_region(srv, tx, state, call, req.region);
     },
+
     _ => { return DispatchResult.BadOpcode; },
   }
 

@@ -199,10 +199,19 @@ fn test_surface_and_region_slot_reuse(t: goosetest::Test&) {
     t.assert_eq(1, state.regions.len);
     t.assert_eq(1, state.xdg_surfaces.len);
     t.assert_eq(1, state.surfaces[0].commit_seq);
+    t.assert_true(state.surfaces[0].visible);
+    t.assert_true(state.surfaces[0].pending.default_input);
     t.assert_true(state.surfaces[0].current.default_input);
+    t.assert_false(state.surfaces[0].input_changed);
+    t.assert_false(state.surfaces[0].opaque_changed);
+    t.assert_eq(0, state.surfaces[0].batch_count);
+    t.assert_eq(0, state.surfaces[0].pending_frame_cbs.len);
     t.assert_eq(0, state.xdg_surfaces[0].current_configure.serial);
     t.assert_eq(0, state.xdg_surfaces[0].current_geometry.width);
     t.assert_eq(0, state.regions[0].value.rect_count);
+
+    // dirty mutable flags on the surface slot before teardown so slot reuse must reset them
+    state.surfaces[0].visible = false;
 
     xdg_req::req_surface_ack_configure(s.req, top.xdg_id, serial);
     xdg_req::req_surface_set_window_geometry(s.req, top.xdg_id, 0, 0, 64, 64);

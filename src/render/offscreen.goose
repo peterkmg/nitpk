@@ -85,6 +85,7 @@ fn open_offscreen(device: const Device&, out: Offscreen&, width: u32, height: u3
       && check_result("vkAllocateCommandBuffers", vk::allocate_command_buffer(handle, slot.pool, slot.cmd))
       && check_result("vkCreateFence", vk::create_fence(handle, slot.fence));
 
+    // roll back the pipeline and all previously created slots on partial setup failure
     guard ready else {
       destroy_slots(device, out);
       return false;
@@ -235,7 +236,7 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
     if out.slots[index].pending.id != 0 { continue; }
 
     let snapshot = scene::latch(state, surface, out.last);
-    guard core::is_set(snapshot.image) else { return Redraw.Unchanged; }
+    if !core::is_set(snapshot.image) { return Redraw.Unchanged; }
 
     out.latched += 1;
     var frame = Submission {
@@ -243,6 +244,8 @@ fn redraw<Submit>(device: const Device&, state: core::State&, out: Offscreen&, s
       snapshot: snapshot,
       ..
     };
+
+    // release provisional texture, upload, and image references if any step fails before submit
     defer if frame.id == 0 { release_submission(device, state, out.samples, frame); }
 
     guard acquire_sample(device, state, out, frame) else { return Redraw.Failed; }
@@ -376,6 +379,7 @@ fn close_offscreen(device: const Device&, state: core::State&, out: Offscreen&) 
     let id = out.slots[i].pending.id;
     if id == 0 { continue; }
 
+    // preserve outstanding resources when fence completion cannot be proven
     guard retire_submission(device, state, out, id, vk::WAIT_FOREVER) == Retirement.Retired else { return false; }
   }
 

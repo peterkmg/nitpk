@@ -28,7 +28,7 @@ struct Snapshot {
 // A snapshot whose image the caller must release after the final use.
 // An empty snapshot for absent, hidden, unchanged or unavailable content.
 fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> Snapshot {
-  guard core::is_surface_visible(state, surface) else { return Snapshot {}; }
+  if !core::is_surface_visible(state, surface) { return Snapshot {}; }
 
   let current = core::live_slot(state.surfaces, surface);
   guard current else { return Snapshot {}; }
@@ -67,7 +67,7 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
 fn damage_surface(
   history: History&, extent: geom::Rect, prev: const Snapshot&, next: const Snapshot&, damage: const geom::Region&,
 ) {
-  guard history.revision != 0;
+  if history.revision == 0 { return; }
 
   let old = prev.bounds;
   let bounds = next.bounds;

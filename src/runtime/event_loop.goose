@@ -41,6 +41,69 @@ fn tick(
   return ran_work || flushed || expired;
 }
 
+// Dispatches one ready `epoll_wait` event to the parent link, signal fd, listener, or client slot.
+//
+// **Parameters**
+//
+// - `srv` — Open wire server owning signalfd, listening socket, and client slots.
+// - `rx` — Shared receive byte pool.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core protocol entity state.
+// - `rt` — Runtime scheduler owning the nested handoff link.
+// - `ev` — Ready poll event returned by `linux::epoll_wait`.
+// - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
+//
+// **Returns**
+//
+// Slot bit for a serviced client event, or `0` for non-client events.
+fn dispatch_poll_event<DrainRequests>(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  rt: Loop&,
+  ev: linux::PollEvent,
+) -> u64 {
+  match ev.tag {
+    wire::TAG_PARENT => {
+      if !accept_credit(rt.link) {
+        log::warn("runtime", "nested output worker channel closed");
+        srv.running = false;
+      }
+    },
+
+    wire::TAG_SIGNAL => {
+      if linux::signalfd_drain(srv.sig_fd) {
+        log::info("runtime", "received shutdown signal");
+        srv.running = false;
+      }
+    },
+
+    wire::TAG_LISTEN => {
+      match wire::accept_clients(srv) {
+        Drained => {},
+        Err => log::error("runtime", "accept4 failed"),
+      }
+    },
+
+    _ => {
+      if wire::is_client_tag(ev.tag) {
+        let slot = wire::tag_slot(ev.tag);
+
+        handle_client_event(srv, rx, tx, state, ClientEvent {
+          slot: slot,
+          gen: wire::tag_gen(ev.tag),
+          flags: ev.events,
+        }, DrainRequests);
+
+        return wire::slot_bit(slot);
+      }
+    },
+  }
+
+  return 0;
+}
+
 // Executes one full `epoll_wait` iteration of the runtime loop: waits up to the earliest
 // deadline, dispatches ready FDs, drains buffered frames, runs due repaints and completions,
 // flushes deferred outbound traffic, expires stalled closing clients, hands off nested scenes,
@@ -74,7 +137,6 @@ fn step_with_output<DrainRequests, ServiceOutput>(
 
   rt.stats.epoll_waits += 1;
 
-  // if epoll_wait fails with an unrecoverable error, log and abort event loop
   guard n >= 0 else {
     log::error("runtime", "epoll_wait failed");
     return false;
@@ -84,38 +146,7 @@ fn step_with_output<DrainRequests, ServiceOutput>(
   var serviced: u64 = 0;
 
   for i in n as i64 {
-    let ev = events[i];
-    match ev.tag {
-      wire::TAG_PARENT => {
-        if !accept_credit(rt.link) {
-          log::warn("runtime", "nested output worker channel closed");
-          srv.running = false;
-        }
-      },
-      wire::TAG_SIGNAL => {
-        if linux::signalfd_drain(srv.sig_fd) {
-          log::info("runtime", "received shutdown signal");
-          srv.running = false;
-        }
-      },
-      wire::TAG_LISTEN => {
-        match wire::accept_clients(srv) {
-          Drained => {},
-          Err => log::error("runtime", "accept4 failed"),
-        }
-      },
-      _ => {
-        if wire::is_client_tag(ev.tag) {
-          let slot = wire::tag_slot(ev.tag);
-          serviced = serviced | wire::slot_bit(slot);
-          handle_client_event(srv, rx, tx, state, ClientEvent {
-            slot: slot,
-            gen: wire::tag_gen(ev.tag),
-            flags: ev.events,
-          }, DrainRequests);
-        }
-      },
-    }
+    serviced = serviced | dispatch_poll_event(srv, rx, tx, state, rt, events[i], DrainRequests);
   }
 
   let pending_buffered = srv.buffered_mask & ~serviced;
@@ -126,11 +157,14 @@ fn step_with_output<DrainRequests, ServiceOutput>(
   if srv.running {
     let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
+
     guard send_scene(srv, tx, state, rt.link) else {
       log::error("runtime", "nested scene handoff failed");
       return false;
     }
+
     guard ServiceOutput(srv, state, rt) else { return false; }
+
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;
     }
@@ -198,7 +232,6 @@ fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core
   }; 64];
 
   while srv.running {
-    // if epoll_wait failed fatally, stop the event loop
     guard step(srv, rx, tx, state, rt, events, core::drain_requests) else { return false; }
   }
 

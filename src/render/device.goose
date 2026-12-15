@@ -110,7 +110,7 @@ fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i
   guard check_result("vkGetPhysicalDeviceQueueFamilyProperties", result) else { return -1; }
 
   for i in count as i64 {
-    guard (flags[i] & vk::QUEUE_GRAPHICS) != 0 else { continue; }
+    if (flags[i] & vk::QUEUE_GRAPHICS) == 0 { continue; }
     if surface == 0 { return i; }
 
     var supported: u32 = 0;
@@ -161,12 +161,14 @@ checkfree fn find_memory_type(device: const Device&, bits: u32, required: u32) -
 // `true` when the graphics queue is ready.
 // `false` if already open, unsupported or initialization failed.
 fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: bool = false) -> bool {
-  // if already open, preserve the current device and all resources referencing it
+  // preserve an already-open device and all resources referencing it
   guard device.instance == 0 else { return false; }
 
   guard (display == 0) == (window == 0) else { return false; }
+
   let nested: u32 = if display != 0 { 1 } else { 0 };
   var version: u32 = 0;
+
   guard check_result("vkEnumerateInstanceVersion", vk::instance_version(version)) else { return false; }
   guard vk::supports_1_3(version) else {
     log::error("render", "Vulkan 1.3 loader required");
@@ -187,6 +189,7 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: boo
   let status = vk::create_instance(vk::API_1_3, ext_bytes, ext_count, device.instance);
   guard check_result("vkCreateInstance", status) else { return false; }
 
+  // unwind partial instance and surface handles if surface creation or device selection fails
   defer if device.handle == 0 {
     close_device(device);
   }
@@ -291,6 +294,7 @@ fn close_device(device: Device&) {
     vk::destroy_surface(device.instance, device.surface);
     device.surface = 0;
   }
+
   device.physical = 0;
   device.memory_count = 0;
   device.max_width = 0;

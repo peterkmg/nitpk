@@ -54,6 +54,7 @@ fn begin_configure(state: State&, xdg_handle: Handle, configure: XdgConfigure) -
     xdg_surface.configure_head = 0;
   }
 
+  // defer configure emission when 64 serials are unacked; ack_configure retries it
   guard xdg_surface.pending_configures.len < MAX_PENDING_CONFIGURES else {
     xdg_surface.configure_deferred = true;
     log::warn("core", "configure queue full; deferring") {
@@ -114,7 +115,6 @@ fn finish_configure(
 //
 // `true` if a previously deferred configure should now be emitted, `false` otherwise.
 fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, serial: u32) -> bool {
-  // if xdg_surface handle is stale, return false
   let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
   guard xdg_surface else { return false; }
 
@@ -125,7 +125,6 @@ fn ack_configure(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
     index += 1;
   }
 
-  // if serial is not in this surface's unacked queue, post invalid_serial error and return false
   guard index < pending.len else {
     post_error(
       srv,
@@ -179,7 +178,6 @@ fn emit_role_configure(
   client_slot: i32,
   xdg_handle: Handle,
 ) -> bool {
-  // if xdg_surface handle is stale, return false
   let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
   guard xdg_surface else { return false; }
 

@@ -91,7 +91,8 @@ fn intersect(bounds: Rect, clip: Rect) -> Rect {
   let top = max(bounds.y, clip.y);
   let right = min((bounds.x as i64) + bounds.width, (clip.x as i64) + clip.width);
   let bottom = min((bounds.y as i64) + bounds.height, (clip.y as i64) + clip.height);
-  guard right > left && bottom > top else { return Rect {}; }
+
+  if right <= left || bottom <= top { return Rect {}; }
 
   return rect(left, top, (right - left) as i32, (bottom - top) as i32);
 }
@@ -146,6 +147,7 @@ fn copy_region(dest: Region&, source: const Region&) -> bool {
 
   pixman::init(next.native);
 
+  // release the provisional copy and leave dest unchanged on allocation failure
   guard pixman::copy(next.native, source.native) != 0 else {
     clear_region(next);
     return false;
@@ -172,7 +174,8 @@ fn apply_region_rect(region: Region&, op: RegionOp, area: Rect) -> bool {
   let right = min(I32_MAX, (area.x as i64) + area.width);
   let bottom = min(I32_MAX, (area.y as i64) + area.height);
 
-  guard right > area.x && bottom > area.y else { return true; }
+  // empty rectangles are valid no-ops
+  if right <= area.x || bottom <= area.y { return true; }
 
   var operand = Region {
     rect_count: 1,
@@ -193,7 +196,6 @@ fn apply_region_rect(region: Region&, op: RegionOp, area: Rect) -> bool {
   }
 
   var next = Region {};
-
   pixman::init(next.native);
 
   let ok = match op {
@@ -201,6 +203,7 @@ fn apply_region_rect(region: Region&, op: RegionOp, area: Rect) -> bool {
     Subtract => pixman::subtract(next.native, region.native, operand.native),
   };
 
+  // free the provisional Pixman record and leave region intact on allocation failure
   guard ok != 0 else {
     pixman::fini(next.native);
     return false;
@@ -208,6 +211,7 @@ fn apply_region_rect(region: Region&, op: RegionOp, area: Rect) -> bool {
 
   next.rect_count = pixman::count(next.native);
 
+  // reject over-fragmented edits while keeping the previous region untouched
   guard next.rect_count <= MAX_REGION_RECTS else {
     clear_region(next);
     return false;
@@ -256,10 +260,14 @@ fn region_rect(region: const Region&, index: i32) -> Rect {
   var top: i32 = 0;
   var right: i32 = 0;
   var bottom: i32 = 0;
+
   pixman::box_at(region.native, index, left, top, right, bottom);
-  guard right > 0 && bottom > 0 else { return Rect {}; }
+
+  // boxes entirely outside the positive quadrant clip to empty
+  if right <= 0 || bottom <= 0 { return Rect {}; }
 
   left = max(0, left);
   top = max(0, top);
+
   return rect(left, top, right - left, bottom - top);
 }

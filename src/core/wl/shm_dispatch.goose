@@ -245,6 +245,7 @@ fn create_shm_buffer(
   );
 
   backing.ref_count += 1;
+
   commit_slot(
     state.shm_buffers,
     state.free_shm_buffers,

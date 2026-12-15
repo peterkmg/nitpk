@@ -27,6 +27,8 @@ struct Handoff {
 // `false` on worker exit or a broken channel.
 fn accept_credit(link: Handoff&) -> bool {
   var signal: u8[1] = [0];
+
+  // reject worker EOF/error or a duplicate credit while one is already unspent
   guard linux::socket_read(link.control, signal) == 1 && !link.ready else { return false; }
 
   if link.limits.width == 0 {
@@ -93,7 +95,8 @@ fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -
 // `true` for normal progress, backpressure or unchanged content.
 // `false` on a broken worker channel.
 fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link: Handoff&) -> bool {
-  guard link.ready else { return true; }
+  // headless mode and worker backpressure are normal no-op turns
+  if !link.ready { return true; }
 
   let surface = select_surface(srv, state, link.last.surface);
   var update = scene::Update {};
@@ -102,14 +105,16 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
   if core::is_set(surface) {
     if log::enabled(log::Level.Debug) { latched = clock_ns(); }
     let snapshot = scene::latch(state, surface, link.last);
-    guard core::is_set(snapshot.image) else { return true; }
+    if !core::is_set(snapshot.image) { return true; }
     defer core::release_shm_image(state, snapshot.image);
 
     let current = core::live_slot(state.surfaces, surface);
     guard current else { return true; }
 
     let pixels = core::view_shm_image(state, snapshot.image);
-    if pixels.width as u32 > link.limits.width || pixels.height as u32 > link.limits.height {
+
+    // fail only the offending client; return true because the worker channel stays healthy
+    guard pixels.width as u32 <= link.limits.width && pixels.height as u32 <= link.limits.height else {
       wire::post_error(
         srv,
         tx,
@@ -144,7 +149,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
     it.int("bytes", update.bytes.len);
   };
 
-  // ownership of the cloned region passes with the message, before the wakeup
+  // ownership of the cloned region passes with the message; release it locally on failure
   guard qput(update) else {
     log::error("nested", "failed to enqueue scene update") {
       it.int("slot", surface.slot);

@@ -400,7 +400,7 @@ fn test_completions_preserve_commit_order(t: goosetest::Test&) {
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(runtime::tick(srv, rx, tx, state, rt));
   t.assert_eq(2, rt.stats.completions_retired);
-  t.assert_eq(0, wire::send_pending(srv.clients[s.slot]));
+  t.assert_eq(0, io::pending_bytes(srv.clients[s.slot].send));
   t.assert_eq(10, runtime::poll_timeout_ms(srv, state, rt));
   wire::advance_clock(srv, 10_000_000);
   t.assert_true(runtime::tick(srv, rx, tx, state, rt));
