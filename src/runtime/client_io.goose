@@ -230,8 +230,13 @@ fn handle_client_event<DrainRequests>(
 
   if srv.clients[ev.slot].paused {
     srv.buffered_mask = srv.buffered_mask & ~bit;
-  } else if state.shm_workers.wait_len > 0 && state.shm_workers.inflight < core::SHM_MAX_INFLIGHT {
-    core::wake_shm_waiters(srv, state);
+  } else {
+    if state.shm_workers.wait_len > 0 && state.shm_workers.inflight < core::SHM_MAX_INFLIGHT {
+      core::wake_shm_waiters(srv, state);
+    }
+    if state.shm_meta.wait_len > 0 && !state.shm_meta.inflight {
+      core::wake_shm_meta_waiters(srv, state);
+    }
   }
 
   finish_client_turn(srv, rx, tx, state, ev);

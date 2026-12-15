@@ -1,6 +1,9 @@
 // Bounded SHM copy worker lifecycle, job submission, completion handling, and teardown.
 namespace core;
 
+import os;
+
+import .shm_meta;
 import .shm_worker_io;
 import .shm_worker_queue;
 import src.log.log;
@@ -38,12 +41,16 @@ fn start_shm_workers(state: State&, epfd: i32) -> bool {
 
   qlimit<ShmCopyJob>(SHM_JOB_QUEUE_LIMIT);
   qlimit<ShmCopyResult>(SHM_RESULT_QUEUE_LIMIT);
+  qlimit<ShmMetaJob>(SHM_META_JOB_QUEUE_LIMIT);
+  qlimit<ShmMetaResult>(SHM_META_RESULT_QUEUE_LIMIT);
+  qlimit<ShmWorkerExit>(SHM_EXIT_QUEUE_LIMIT);
 
   state.shm_workers.wake_fd = wake_fd;
   state.shm_workers.started = true;
   for i in SHM_WORKER_COUNT {
-    state.shm_workers.workers[i] = thread_spawn(shm_copy_worker, wake_fd);
+    state.shm_workers.workers[i] = thread_spawn(shm_copy_worker, wake_fd, i as i32);
   }
+  state.shm_meta.worker = thread_spawn(shm_meta_worker, wake_fd, SHM_META_WORKER_SLOT as i32);
 
   return true;
 }
@@ -245,15 +252,23 @@ fn poll_shm_workers(srv: wire::Server&, state: State&) {
     let _ = apply_shm_copy_result(srv, state, res);
   }
 
+  loop {
+    let res, found = qpoll<ShmMetaResult>();
+    if !found { break; }
+
+    let _ = apply_shm_meta_result(srv, state, res);
+  }
+
   wake_shm_waiters(srv, state);
+  wake_shm_meta_waiters(srv, state);
 }
 
-// Cancels waiter registration and releases any unconsumed completed copy for a disconnecting client.
-// In-flight worker jobs for this client finish logically cancelled via generation checks.
+// Cancels waiter registration and releases any unconsumed completed copy or metadata state for a
+// disconnecting client. In-flight worker jobs finish logically cancelled via generation checks.
 //
 // **Parameters**
 //
-// - `state` — Core state owning the SHM worker pool and images.
+// - `state` — Core state owning the SHM worker pools and images.
 // - `client_slot` — Disconnecting client slot index.
 fn cancel_client_shm_work(state: State&, client_slot: i32) {
   guard client_slot >= 0 && client_slot < wire::MAX_CLIENTS;
@@ -265,9 +280,11 @@ fn cancel_client_shm_work(state: State&, client_slot: i32) {
   if is_set(ready.image) {
     let _ = release_shm_image(state, ready.image);
   }
+
+  cancel_client_shm_meta(state, client_slot);
 }
 
-// Drains remaining job and result queues after every worker thread has joined.
+// Drains remaining copy, metadata, and exit queues during worker teardown.
 fn drain_stopped_shm_queues(state: State&) {
   loop {
     let res, found = qpoll<ShmCopyResult>();
@@ -297,38 +314,52 @@ fn drain_stopped_shm_queues(state: State&) {
       linux::close_fd(job.fd);
     }
   }
+
+  drain_stopped_shm_meta_queues(state);
+
+  loop {
+    let _, found = qpoll<ShmWorkerExit>();
+    if !found { break; }
+  }
 }
 
-// Stops all SHM copy workers, joins every thread, reclaims any pending mappings, descriptors,
-// reservations, and ready images, and closes the completion eventfd.
-//
-// **Parameters**
-//
-// - `srv` — Wire server owning epoll and client pause flags.
-// - `state` — Core state owning the SHM worker pool, images, and accounting.
-fn stop_shm_workers(srv: wire::Server&, state: State&) {
-  if !state.shm_workers.started {
-    return;
-  }
-
-  for _ in SHM_WORKER_COUNT {
-    let _ = qput(ShmCopyJob {
-      quit: true,
-      ..
-    });
-  }
-
+// Waits up to `SHM_SHUTDOWN_GRACE_MS` for every started SHM copy and metadata worker to report exit.
+fn wait_shm_worker_exits(state: State&, exited: bool[:]) -> i64 {
+  var remaining: i64 = 0;
   for i in SHM_WORKER_COUNT {
-    let worker_id = state.shm_workers.workers[i];
-    if worker_id != 0 {
-      let _ = thread_wait(worker_id);
-      state.shm_workers.workers[i] = 0;
+    if state.shm_workers.workers[i] != 0 {
+      remaining += 1;
+    } else {
+      exited[i] = true;
+    }
+  }
+  if state.shm_meta.worker != 0 {
+    remaining += 1;
+  } else {
+    exited[SHM_META_WORKER_SLOT] = true;
+  }
+
+  let deadline_ns = clock_ns() + SHM_SHUTDOWN_GRACE_MS * 1_000_000;
+  while remaining > 0 {
+    let rem_ns = deadline_ns - clock_ns();
+    if rem_ns <= 0 { break; }
+
+    let wait_ms = (rem_ns + 999_999) / 1_000_000;
+    let exit_msg, ok = qget<ShmWorkerExit>(wait_ms);
+    if !ok { break; }
+
+    let slot = exit_msg.slot as i64;
+    if slot >= 0 && slot < exited.len && !exited[slot] {
+      exited[slot] = true;
+      remaining -= 1;
     }
   }
 
-  drain_stopped_shm_queues(state);
+  return remaining;
+}
 
-  // release any remaining in-flight reservations and unconsumed ready images
+// Releases remaining copy-pool reservations, ready images, client pause flags, and waiter state.
+fn reset_shm_copy_pool(srv: wire::Server&, state: State&) {
   for i in SHM_MAX_INFLIGHT {
     if state.shm_workers.jobs[i].active {
       let job = state.shm_workers.jobs[i];
@@ -355,6 +386,55 @@ fn stop_shm_workers(srv: wire::Server&, state: State&) {
   for i in 64 as i64 {
     state.shm_workers.wait_ring[i] = -1;
   }
+}
+
+// Stops all SHM copy and metadata workers with a bounded shutdown grace window, joins every
+// worker that exits in time, reclaims pending resources, and closes the completion eventfd.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning epoll and client pause flags.
+// - `state` — Core state owning the SHM worker pools, images, and accounting.
+fn stop_shm_workers(srv: wire::Server&, state: State&) {
+  if !state.shm_workers.started {
+    return;
+  }
+
+  for _ in SHM_WORKER_COUNT {
+    let _ = qput(ShmCopyJob {
+      quit: true,
+      ..
+    });
+  }
+  let _ = qput(ShmMetaJob {
+    quit: true,
+    ..
+  });
+
+  var exited: bool[SHM_TOTAL_WORKERS] = [false; SHM_TOTAL_WORKERS];
+  let timed_out = wait_shm_worker_exits(state, exited);
+
+  for i in SHM_WORKER_COUNT {
+    let worker_id = state.shm_workers.workers[i];
+    state.shm_workers.workers[i] = 0;
+    if worker_id != 0 && exited[i] {
+      let _ = thread_wait(worker_id);
+    }
+  }
+  let meta_id = state.shm_meta.worker;
+  state.shm_meta.worker = 0;
+  if meta_id != 0 && exited[SHM_META_WORKER_SLOT] {
+    let _ = thread_wait(meta_id);
+  }
+  if timed_out > 0 {
+    log::warn("core", "shm worker timed out during shutdown; exiting without join") {
+      it.int("workers", timed_out);
+    };
+  }
+
+  drain_stopped_shm_queues(state);
+  reset_shm_copy_pool(srv, state);
+  reset_shm_meta_pool(state);
 
   if state.shm_workers.wake_fd >= 0 {
     if srv.epfd >= 0 {

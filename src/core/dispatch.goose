@@ -11,6 +11,7 @@ import .wl.shm;
 import .wl.shm_copy;
 import .wl.shm_dispatch;
 import .wl.shm_image;
+import .wl.shm_meta;
 import .wl.shm_worker;
 import .wl.shm_worker_io;
 import .wl.shm_worker_queue;

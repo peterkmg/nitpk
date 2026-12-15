@@ -88,6 +88,9 @@ fn create_shm_pool(
   var owned_fd = req.fd;
   defer linux::close_fd(owned_fd);
 
+  let client_gen = srv.clients[call.client_slot].gen;
+  let ready = take_ready_shm_meta(state, call.client_slot, client_gen);
+
   // reject non-positive pool size on wl_shm with invalid_stride
   guard req.size > 0 else {
     post_error(srv, tx, call, wl::SHM_ERROR_INVALID_STRIDE, "shm pool size must be positive");
@@ -95,7 +98,6 @@ fn create_shm_pool(
   }
 
   let size = req.size as i64;
-  let client_gen = srv.clients[call.client_slot].gen;
   sync_shm_client(state, call.client_slot, client_gen);
 
   // enforce pool, per-client, and server-wide backing byte and FD limits on wl_display
@@ -111,10 +113,25 @@ fn create_shm_pool(
     return;
   }
 
-  // verify readable regular file and backing length on wl_shm with invalid_fd
-  guard validate_shm_fd(owned_fd, size) else {
+  guard owned_fd >= 0 && linux::is_fd_readable(owned_fd) else {
     post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FD, "invalid shm pool file descriptor");
     return;
+  }
+
+  // verify regular file and backing length, offloading non-shmem fstat to the metadata worker
+  let owner = make_handle(call.client_slot, client_gen);
+  match verify_shm_meta(srv, state, owner, owned_fd, size, ready) {
+    Deferred => {
+      state.shm_meta.pending_fd[call.client_slot] = owned_fd;
+      state.shm_meta.pending_gen[call.client_slot] = client_gen;
+      owned_fd = -1;
+      return;
+    },
+    Failed => {
+      post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FD, "invalid shm pool file descriptor");
+      return;
+    },
+    Sync => {},
   }
 
   let pool_handle = next_handle(state.shm_pools, state.free_shm_pools);
@@ -148,6 +165,9 @@ fn create_shm_pool(
 // - `call` — Request metadata targeting `wl_shm_pool`.
 // - `new_size` — Requested new pool capacity in bytes.
 fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, new_size: i32) {
+  let client_gen = srv.clients[call.client_slot].gen;
+  let ready = take_ready_shm_meta(state, call.client_slot, client_gen);
+
   let pool = live_slot(state.shm_pools, call.handle);
   guard pool;
 
@@ -184,9 +204,14 @@ fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   }
 
   // verify backing file has grown to at least target_size before expanding logical pool capacity
-  guard validate_shm_fd(fd, target_size) else {
-    post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FD, "shm backing file smaller than resized pool");
-    return;
+  let owner = make_handle(call.client_slot, client_gen);
+  match verify_shm_meta(srv, state, owner, fd, target_size, ready) {
+    Deferred => { return; },
+    Failed => {
+      post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FD, "shm backing file smaller than resized pool");
+      return;
+    },
+    Sync => {},
   }
 
   let updated = live_slot(state.shm_backings, backing_handle);
@@ -270,6 +295,25 @@ fn create_shm_buffer(
   );
 }
 
+// Decodes `wl_shm.create_pool` arguments without popping `recv_fds` when resuming a paused request.
+fn decode_resumed_shm_create_pool(reader: binary::Reader&, fd: i32) -> wl::ShmCreatePool, bool {
+  let empty = wl::ShmCreatePool {
+    id: 0,
+    fd: -1,
+    size: 0,
+  };
+  let id, ok_0 = binary::read_u32le(reader);
+  guard ok_0 else { return empty, false; }
+  let size, ok_1 = binary::read_i32le(reader);
+  guard ok_1 && reader.pos == reader.data.len else { return empty, false; }
+
+  return wl::ShmCreatePool {
+    id: id,
+    fd: fd,
+    size: size,
+  }, true;
+}
+
 // Decodes and executes `wl_shm` v1 requests (`create_pool`).
 //
 // **Parameters**
@@ -292,7 +336,29 @@ fn dispatch_shm(
 ) -> DispatchResult {
   guard call.opcode == wl::SHM_REQ_CREATE_POOL else { return DispatchResult.BadOpcode; }
 
-  let req, status = wl::decode_shm_create_pool(reader, srv.clients[call.client_slot].recv_fds);
+  let slot = call.client_slot;
+  let client_gen = srv.clients[slot].gen;
+  if state.shm_meta.pending_fd[slot] >= 0 {
+    let saved_fd = state.shm_meta.pending_fd[slot];
+    let saved_gen = state.shm_meta.pending_gen[slot];
+    state.shm_meta.pending_fd[slot] = -1;
+    state.shm_meta.pending_gen[slot] = 0;
+
+    if saved_gen == client_gen {
+      let req, ok = decode_resumed_shm_create_pool(reader, saved_fd);
+      guard ok else {
+        linux::close_fd(saved_fd);
+        return DispatchResult.BadArgs;
+      }
+
+      create_shm_pool(srv, tx, state, call, req);
+      return DispatchResult.Ok;
+    }
+
+    linux::close_fd(saved_fd);
+  }
+
+  let req, status = wl::decode_shm_create_pool(reader, srv.clients[slot].recv_fds);
   return match status {
     NeedFds => DispatchResult.NeedFds,
     BadPayload => DispatchResult.BadArgs,

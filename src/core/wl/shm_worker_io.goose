@@ -35,6 +35,11 @@ struct ShmCopyResult {
   read_ns: i64 = 0,
 }
 
+// Flat exit notice posted by copy and metadata workers immediately before returning.
+struct ShmWorkerExit {
+  slot: i32 = -1,
+}
+
 // Reads `len` bytes from `fd` at `file_off` into anonymous mapping `(addr, dst_off)` via `ReadAt`,
 // retrying short reads and rejecting premature EOF or read errors.
 //
@@ -241,7 +246,8 @@ fn execute_shm_copy_job(job: ShmCopyJob) -> ShmCopyResult {
 // **Parameters**
 //
 // - `wake_fd` — Eventfd signaled on each completed job to wake the compositor epoll loop.
-thread_fn shm_copy_worker(wake_fd: i32) {
+// - `exit_slot` — Worker exit slot index reported on `ShmWorkerExit` before returning.
+thread_fn shm_copy_worker(wake_fd: i32, exit_slot: i32) {
   let _ = linux::set_thread_name(SHM_WORKER_NAME[0]);
 
   loop {
@@ -254,4 +260,8 @@ thread_fn shm_copy_worker(wake_fd: i32) {
     qput(result);
     let _ = linux::eventfd_signal(wake_fd);
   }
+
+  let _ = qput(ShmWorkerExit {
+    slot: exit_slot
+  });
 }
