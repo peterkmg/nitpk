@@ -1,3 +1,6 @@
+# Default to Clang for all Goose builds, tests, LLVM coverage, and libFuzzer (override with GOOSE_CC=gcc).
+export GOOSE_CC := env("GOOSE_CC", "clang")
+
 default:
     @just --list
 
@@ -10,7 +13,7 @@ lint:
     goosefmt lint src/compositor.goose src/cli/ src/geom/ src/io/ src/log/ src/render/ src/runtime/ src/scene/ src/wire/ src/core/ native/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/ bench/motion/
+    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/harness.goose tests/common/events.goose tests/common/xdg.goose tests/common/shm.goose tests/probe_client/ tests/probe/ tests/vulkan/ tests/fuzz/ bench/motion/
 
 # Run all Goose linters across src, native, lib, and tests.
 lint-all: lint lint-tests
@@ -41,7 +44,7 @@ test-vulkan: _parent-protocol _shaders
 test-nested:
     python3 scripts/run-probe.py nested
 
-# Run the unit, protocol and Linux suites without requiring a GPU.
+# Run the unit, protocol and Linux suites plus fuzz seed replay without requiring a GPU.
 test-suites: _parent-protocol _shaders
     goosetest test --project . --target nitpk --no-coverage
 
@@ -93,3 +96,11 @@ _build-probe build *flags:
 profile entry:
     @mkdir -p build
     goose-pprof record -o build/profile.gsprof {{ quote(entry) }}
+
+# List fuzz targets and their stable IDs.
+fuzz-list:
+    goosetest list --project . --target nitpk --suite fuzz
+
+# Run each libFuzzer target for a bounded time, optionally filtering by stable ID.
+fuzz seconds="3" filter="": _parent-protocol _shaders
+    goosetest fuzz --project . --target nitpk --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}

@@ -6,7 +6,8 @@
       "tests": [
         { "path": "tests/unit", "kind": "unit" },
         { "path": "tests/protocol", "kind": "unit" },
-        { "path": "tests/linux", "kind": "integration" }
+        { "path": "tests/linux", "kind": "integration" },
+        { "path": "tests/fuzz", "kind": "fuzz", "seeds": "tests/data" }
       ],
       "build": "app.build",
       "mirror": { "policy": "off", "pairs": [] }

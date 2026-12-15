@@ -9,6 +9,7 @@ c_sources_linux = [
   "native/linux/sys_socket_shim.c",
   "native/linux/sys_stat_shim.c",
   "native/linux/time_shim.c",
+  "native/linux/unistd_shim.c",
   "native/pixman/pixman_shim.c",
   "native/wayland/wayland_client_shim.c",
   "build/xdg-shell.c",
