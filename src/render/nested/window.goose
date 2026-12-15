@@ -22,6 +22,7 @@ enum Wake {
 // Parent proxies and size negotiated by the last configure.
 struct Window {
   display: u64 = 0,
+  display_events: u32 = linux::EPOLLIN,
   registry: u64 = 0,
   callback: u64 = 0,
   compositor: u64 = 0,
@@ -160,7 +161,7 @@ fn dispatch_pending(window: Window&) -> bool {
 //
 // **Parameters**
 //
-// - `window` — Parent connection and redraw state.
+// - `window` — Parent connection, registered display events and redraw state.
 // - `epfd` — Worker epoll instance.
 // - `fd` — Display file descriptor.
 //
@@ -171,7 +172,7 @@ fn dispatch_pending(window: Window&) -> bool {
 // `Retry` for a writable socket, timeout or interrupted wait.
 // `Stop` when the compositor requests shutdown.
 // `Failed` on a lost connection or system error.
-fn poll_parent(window: const Window&, epfd: i32, fd: i32) -> Wake {
+fn poll_parent(window: Window&, epfd: i32, fd: i32) -> Wake {
   var mask = linux::EPOLLIN;
 
   if parent::flush(window.display) < 0 {
@@ -179,7 +180,10 @@ fn poll_parent(window: const Window&, epfd: i32, fd: i32) -> Wake {
     mask = mask | linux::EPOLLOUT;
   }
 
-  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_MOD, fd, mask, TAG_DISPLAY) else { return Wake.Failed; }
+  if mask != window.display_events {
+    guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_MOD, fd, mask, TAG_DISPLAY) else { return Wake.Failed; }
+    window.display_events = mask;
+  }
 
   var events: linux::PollEvent[2] = [linux::PollEvent {
     tag: 0,

@@ -69,7 +69,7 @@ fn run_output(fd: i32, stop: i32) -> bool {
   guard epfd >= 0 else { return false; }
   defer linux::close_fd(epfd);
 
-  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, TAG_DISPLAY) &&
+  guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, window.display_events, TAG_DISPLAY) &&
     linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, stop, linux::EPOLLIN, TAG_STOP) else { return false; }
 
   window.registry = parent::registry(window.display);

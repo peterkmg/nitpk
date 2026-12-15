@@ -29,10 +29,6 @@ fn test_parent_retry_cancels_read_before_sync_reply(t: goosetest::Test&) {
 
   defer linux::close_fd(epfd);
 
-  // a failed interest update must cancel the prepared read before we retry
-  t.assert_false(nested::wait_events(window, epfd, pair[0]));
-  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, pair[0], linux::EPOLLIN, nested::TAG_DISPLAY));
-
   // fill the outgoing socket so the sync must survive a failed flush
   var bytes: u8[4096] = [0; 4096];
   while linux::send(pair[0], bytes[0], 4096, linux::MSG_DONTWAIT) > 0 {}
@@ -40,12 +36,20 @@ fn test_parent_retry_cancels_read_before_sync_reply(t: goosetest::Test&) {
 
   window.callback = parent::sync(window.display);
   t.assert_true(window.callback != 0);
+
+  // a failed change to writable interest must cancel the read and leave the mask unchanged
+  t.assert_false(nested::wait_events(window, epfd, pair[0]));
+  t.assert_eq(linux::EPOLLIN, window.display_events);
+  t.assert_true(linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, pair[0], window.display_events, nested::TAG_DISPLAY));
+
   t.assert_true(nested::wait_events(window, epfd, pair[0]));
+  t.assert_eq(linux::EPOLLIN | linux::EPOLLOUT, window.display_events);
 
   while linux::recv(pair[1], bytes[0], 4096, linux::MSG_DONTWAIT) > 0 {}
 
   // retry, flush the request and time out without reading
   t.assert_true(nested::wait_events(window, epfd, pair[0]));
+  t.assert_eq(linux::EPOLLIN, window.display_events);
   t.assert_eq(12, linux::recv(pair[1], bytes[0], 4096, linux::MSG_DONTWAIT));
 
   var reply: u8[12] = [0, 0, 0, 0, 0, 0, 12, 0, 42, 0, 0, 0];
