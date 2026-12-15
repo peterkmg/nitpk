@@ -11,12 +11,13 @@ struct shim_vk_properties {
   uint32_t version;
   uint32_t framebuffer_width;
   uint32_t framebuffer_height;
+  float timestamp_period;
   char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
   char driver[VK_MAX_DRIVER_NAME_SIZE];
   char info[VK_MAX_DRIVER_INFO_SIZE];
 };
 
-static_assert(sizeof(struct shim_vk_properties) == 780);
+static_assert(sizeof(struct shim_vk_properties) == 784);
 
 struct shim_vk_features {
   uint32_t rendering;
@@ -127,6 +128,7 @@ void shim_vk_physical_properties(uint64_t physical, void* out)
     .version = props.apiVersion,
     .framebuffer_width = props.limits.maxFramebufferWidth,
     .framebuffer_height = props.limits.maxFramebufferHeight,
+    .timestamp_period = props.limits.timestampPeriod,
   };
 
   memcpy(result.name, props.deviceName, sizeof(result.name));
@@ -217,6 +219,26 @@ int32_t shim_vk_queue_family_flags(uint64_t physical, void* count_io, void* scra
     shim_vk_store_u32(dst + (size_t)i * sizeof(uint32_t), families[i].queueFlags);
   }
 
+  shim_vk_store_u32(count_io, count);
+  return VK_SUCCESS;
+}
+
+int32_t shim_vk_queue_timestamp_bits(uint64_t physical, uint32_t family, void* count_io,
+                                     void* scratch, uint64_t scratch_bytes, void* out_bits)
+{
+  uint32_t count = shim_vk_load_u32(count_io);
+  const uint64_t needed
+      = (uint64_t)count * sizeof(VkQueueFamilyProperties) + alignof(VkQueueFamilyProperties) - 1;
+  if (scratch_bytes < needed || family >= count) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+
+  VkQueueFamilyProperties* families = shim_vk_align_ptr(scratch, alignof(VkQueueFamilyProperties));
+  vkGetPhysicalDeviceQueueFamilyProperties(VK_DISPATCH(VkPhysicalDevice, physical), &count,
+                                           families);
+
+  const uint32_t bits = family < count ? families[family].timestampValidBits : 0;
+  shim_vk_store_u32(out_bits, bits);
   shim_vk_store_u32(count_io, count);
   return VK_SUCCESS;
 }

@@ -5,7 +5,8 @@ import native.linux;
 import src.log.log;
 import src.wire.socket_name;
 
-const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY] [--ready-fd FD] [--log-level LEVEL] [--log-stats]\n";
+const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY] [--ready-fd FD]\n";
+const USAGE_OPTS = "             [--log-level LEVEL] [--log-stats] [--trace-frames]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
 
 // Parsed command-line configuration for compositor startup.
@@ -16,6 +17,7 @@ struct Options {
   log_level: log::Level = log::Level.Info,
   has_log_level: bool = false,
   log_stats: bool = false,
+  trace_frames: bool = false,
 }
 
 // Parses a non-negative base-10 file descriptor string that fits in a signed 32-bit fd.
@@ -92,6 +94,8 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
       out.has_log_level = true;
     } else if arg == "--log-stats" {
       out.log_stats = true;
+    } else if arg == "--trace-frames" {
+      out.trace_frames = true;
     } else {
       return false;
     }

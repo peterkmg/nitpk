@@ -66,6 +66,16 @@ struct SurfaceRegions {
   default_input: bool = true,
 }
 
+// Per-commit stage timings captured when frame tracing is enabled.
+struct CommitTrace {
+  arrival_ns: i64 = 0,
+  fstat_ns: i64 = 0,
+  alloc_ns: i64 = 0,
+  pread_ns: i64 = 0,
+  release_ns: i64 = 0,
+  copied_bytes: i64 = 0,
+}
+
 // Core wl_surface entity storing role linkage, visibility, pending callbacks, and committed batches.
 struct Surface {
   active: bool = false,
@@ -89,6 +99,8 @@ struct Surface {
   last_batch: Handle = Handle {},
   batch_count: i64 = 0,
   pending_frame_cbs: u32[..16] = [],
+  trace: CommitTrace = CommitTrace {},
+  unlatched_commits: u64 = 0,
 }
 
 // Core wl_region entity slot.

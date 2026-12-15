@@ -1,6 +1,10 @@
 // Bounded positional-read private pixel copying, error reporting, and wl_buffer.release.
 namespace core;
 
+import os;
+
+import src.log.log;
+
 // Outcome of copying a validated SHM wl_buffer into compositor-owned private pixel storage.
 enum ShmCopyStatus {
   Ok,
@@ -137,6 +141,30 @@ checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, r
   return ShmCopyStatus.Ok;
 }
 
+// Verifies that an SHM backing FD is still a regular file large enough for `end_offset`,
+// recording the `fstat` duration when frame tracing is active.
+//
+// **Parameters**
+//
+// - `fd` — Backing file descriptor.
+// - `end_offset` — Required minimum byte length.
+// - `tracing` — Whether to time `linux::fstat`.
+// - `fstat_ns` — Receives elapsed nanoseconds when `tracing` is `true`.
+//
+// **Returns**
+//
+// `ShmCopyStatus.Ok`, `ReadError`, or `BackingTruncated`.
+fn verify_shm_backing_size(fd: i32, end_offset: i64, tracing: bool, fstat_ns: i64&) -> ShmCopyStatus {
+  let start = if tracing { clock_ns() } else { 0 };
+  var status = linux::FileStatus {};
+  guard linux::fstat(fd, status) == 0 && (status.mode & linux::FILE_TYPE) == linux::REGULAR_FILE else {
+    return ShmCopyStatus.ReadError;
+  }
+  guard status.size >= end_offset else { return ShmCopyStatus.BackingTruncated; }
+  if tracing { fstat_ns = clock_ns() - start; }
+  return ShmCopyStatus.Ok;
+}
+
 // Copies `buffer_handle` into a tightly packed compositor-owned `ShmImage` using `ReadAt`.
 // Rolls back the temporary pixel slice on any failure so a partial image is never exposed.
 //
@@ -181,16 +209,17 @@ fn copy_shm_buffer_with<ReadAt>(
   guard can_reserve_copy(state, owner, copy_bytes) else { return Handle {}, ShmCopyStatus.LimitExceeded; }
 
   // detect backing shrink before allocating pixel storage
-  var status = linux::FileStatus {};
-  guard linux::fstat(backing_fd, status) == 0 && (status.mode & linux::FILE_TYPE) == linux::REGULAR_FILE else {
-    return Handle {}, ShmCopyStatus.ReadError;
-  }
-  guard status.size >= end_offset else { return Handle {}, ShmCopyStatus.BackingTruncated; }
+  let tracing = log::frame_trace_enabled();
+  var fstat_ns: i64 = 0;
+  let stat_status = verify_shm_backing_size(backing_fd, end_offset, tracing, fstat_ns);
+  guard stat_status == ShmCopyStatus.Ok else { return Handle {}, stat_status; }
 
   let pixels = state.pixels;
   guard pixels else { return Handle {}, ShmCopyStatus.LimitExceeded; }
 
+  let alloc_start = if tracing { clock_ns() } else { 0 };
   let dst = pixels.alloc_slice(copy_bytes);
+  let alloc_end = if tracing { clock_ns() } else { 0 };
   let pixel_off = pixels.items.range_index(dst);
   var committed = false;
   defer if !committed {
@@ -200,6 +229,7 @@ fn copy_shm_buffer_with<ReadAt>(
     }
   }
 
+  let pread_start = if tracing { clock_ns() } else { 0 };
   let read_status = copy_shm_pixels_with(
     backing_fd,
     pixels.items[pixel_off..pixel_off + copy_bytes],
@@ -207,9 +237,16 @@ fn copy_shm_buffer_with<ReadAt>(
     row_bytes,
     ReadAt,
   );
+  let pread_end = if tracing { clock_ns() } else { 0 };
 
   // defer frees the provisional pixel slice whenever reading fails before commit
   guard read_status == ShmCopyStatus.Ok else { return Handle {}, read_status; }
+
+  if tracing {
+    state.shm.last_fstat_ns = fstat_ns;
+    state.shm.last_alloc_ns = alloc_end - alloc_start;
+    state.shm.last_pread_ns = pread_end - pread_start;
+  }
 
   let img_handle = commit_shm_image(state, owner, buf, row_bytes, pixel_off, copy_bytes);
   committed = true;

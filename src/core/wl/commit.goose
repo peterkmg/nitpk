@@ -253,6 +253,68 @@ fn commit_role(
   }
 }
 
+// Stores per-commit arrival, copy, and release stage timings on a live surface when tracing is active.
+//
+// **Parameters**
+//
+// - `state` — Core state owning surfaces and last SHM copy stage durations.
+// - `handle` — Committed surface handle.
+// - `arrival_ns` — Monotonic socket-arrival timestamp.
+// - `release_ns` — Monotonic timestamp after buffer release enqueue.
+// - `copied_bytes` — Copied pixel byte count (`0` for non-replacement commits).
+fn record_commit_trace(state: State&, handle: Handle, arrival_ns: i64, release_ns: i64, copied_bytes: i64) {
+  let traced = live_slot(state.surfaces, handle);
+  guard traced;
+
+  traced.trace = CommitTrace {
+    arrival_ns: arrival_ns,
+    fstat_ns: if copied_bytes > 0 { state.shm.last_fstat_ns } else { 0 },
+    alloc_ns: if copied_bytes > 0 { state.shm.last_alloc_ns } else { 0 },
+    pread_ns: if copied_bytes > 0 { state.shm.last_pread_ns } else { 0 },
+    release_ns: release_ns,
+    copied_bytes: copied_bytes,
+  };
+  traced.unlatched_commits += 1;
+}
+
+// Releases the committed source buffer, records optional commit trace timings, and logs debug info.
+//
+// **Parameters**
+//
+// - `srv` — Wire server owning client slots and event queue.
+// - `tx` — Shared transmit byte pool.
+// - `state` — Core state owning surfaces and SHM images.
+// - `call` — Commit request targeting the surface.
+// - `buffer` — Replaced `ShmBuffer` handle to release on the wire.
+// - `arrival_ns` — Monotonic socket-arrival timestamp (`0` when tracing is off).
+fn finish_commit_release(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  buffer: Handle,
+  arrival_ns: i64,
+) {
+  let tracing = log::frame_trace_enabled();
+  send_shm_buffer_release(srv, tx, state, buffer);
+  let release_ns = if tracing { clock_ns() } else { 0 };
+
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
+
+  let copied_img = live_slot(state.shm_images, surface.image);
+  guard copied_img;
+
+  if tracing { record_commit_trace(state, call.handle, arrival_ns, release_ns, copied_img.byte_len); }
+  log::debug("surface", "commit") {
+    it.int("slot", call.handle.slot)
+    .uint("gen", call.handle.gen)
+    .uint("commit", surface.commit_seq)
+    .int("at_ns", if release_ns != 0 { release_ns } else { clock_ns() })
+    .int("copied", copied_img.byte_len);
+  };
+}
+
 // Publishes a complete revision and releases the client source after the last read.
 //
 // **Parameters**
@@ -267,8 +329,6 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
 
   let attachment = initial.attachment;
   let prev = initial.image;
-
-  // a destroyed pending source is ignored, even if its wire ID and slot have been reused
   var kind = attachment.kind;
   if kind == AttachmentKind.Replace && !is_live(state.shm_buffers, attachment.buffer) {
     kind = AttachmentKind.Unchanged;
@@ -278,16 +338,23 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   let geometry, valid = validate_commit(srv, tx, state, call, kind);
   guard valid;
 
+  let tracing = log::frame_trace_enabled();
+  let arrival_ns = if !tracing {
+    0
+  } else if srv.clients[call.client_slot].last_read_ns != 0 {
+    srv.clients[call.client_slot].last_read_ns
+  } else {
+    clock_ns()
+  };
+
   let replace = kind == AttachmentKind.Replace;
   var image = if kind == AttachmentKind.Detach { Handle {} } else { prev };
   if replace {
     let next_image, status = copy_shm_buffer(state, attachment.buffer, srv.clients[call.client_slot].gen);
-
     guard status == ShmCopyStatus.Ok else {
       post_shm_copy_error(srv, tx, state, attachment.buffer, status);
       return;
     }
-
     image = next_image;
   }
 
@@ -313,17 +380,8 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   commit_role(srv, tx, state, call, geometry, kind == AttachmentKind.Detach && is_set(prev));
 
   if replace {
-    send_shm_buffer_release(srv, tx, state, attachment.buffer);
-
-    let copied_img = live_slot(state.shm_images, image);
-    if copied_img {
-      log::debug("surface", "commit") {
-        it.int("slot", call.handle.slot)
-        .uint("gen", call.handle.gen)
-        .uint("commit", commit_seq)
-        .int("at_ns", clock_ns())
-        .int("copied", copied_img.byte_len);
-      };
-    }
+    finish_commit_release(srv, tx, state, call, attachment.buffer, arrival_ns);
+  } else if tracing && is_set(image) {
+    record_commit_trace(state, call.handle, arrival_ns, clock_ns(), 0);
   }
 }

@@ -8,6 +8,7 @@ struct Properties {
   version: u32 = 0,
   framebuffer_width: u32 = 0,
   framebuffer_height: u32 = 0,
+  timestamp_period: f32 = 0.0,
   name: u8[256] = [0; 256],
   driver: u8[256] = [0; 256],
   info: u8[256] = [0; 256],
@@ -60,6 +61,10 @@ extern fn queue_family_count(physical: PhysicalDevice, count: u32&) = "shim_vk_q
 extern fn queue_family_flags_raw(
   physical: PhysicalDevice, count: u32&, scratch: u8&, scratch_bytes: u64, flags: u32&,
 ) -> i32 = "shim_vk_queue_family_flags";
+
+extern fn queue_timestamp_bits_raw(
+  physical: PhysicalDevice, family: u32, count: u32&, scratch: u8&, scratch_bytes: u64, bits: u32&,
+) -> i32 = "shim_vk_queue_timestamp_bits";
 
 extern fn memory_type_flags(physical: PhysicalDevice, flags: u32[32]&) -> u32 = "shim_vk_memory_type_flags";
 
@@ -229,4 +234,26 @@ fn device_extensions(physical: PhysicalDevice, count: u32&, extensions: Extensio
   }
 
   return status;
+}
+
+// Reads `timestampValidBits` for a single queue family using caller-owned scratch storage.
+//
+// **Parameters**
+//
+// - `physical` — Selected physical device.
+// - `family` — Queue family index to query.
+// - `bits` — Receives `timestampValidBits` (`0` if timestamps are unsupported).
+//
+// **Returns**
+//
+// `SUCCESS` on completion, or a Vulkan error code.
+fn queue_timestamp_bits(physical: PhysicalDevice, family: u32, bits: u32&) -> i32 {
+  bits = 0;
+  var count: u32 = 0;
+  queue_family_count(physical, count);
+  guard count > 0 && family < count else { return SUCCESS; }
+
+  var scratch: u8[>..] = [];
+  scratch.resize(count * QUEUE_FAMILY_BYTES + 4, 0);
+  return queue_timestamp_bits_raw(physical, family, count, scratch[0], scratch.len as u64, bits);
 }

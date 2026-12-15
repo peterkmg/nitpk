@@ -1,6 +1,7 @@
 // Vulkan device selection and graphics queue ownership.
 namespace render;
 
+import .frame_trace;
 import .surface;
 import native.vulkan;
 import src.log.log;
@@ -30,6 +31,7 @@ root struct Device {
   max_height: u32 = 0,
   memory_flags: u32[32] = [0; 32],
   memory_count: u32 = 0,
+  timestamps: TimestampCaps = TimestampCaps {},
 }
 
 // Reports Vulkan failures through the compositor logger.
@@ -146,6 +148,53 @@ checkfree fn find_memory_type(device: const Device&, bits: u32, required: u32) -
   return -1;
 }
 
+// Checks whether the physical device exposes KHR or EXT calibrated timestamps supporting both
+// device and `CLOCK_MONOTONIC` domains.
+//
+// **Parameters**
+//
+// - `instance` — Open Vulkan instance.
+// - `physical` — Candidate physical device.
+// - `use_khr` — Set to `true` when KHR is chosen, `false` for EXT.
+//
+// **Returns**
+//
+// `true` when calibrated timestamps are supported and usable.
+fn probe_calibrated_timestamps(instance: vk::Instance, physical: vk::PhysicalDevice, use_khr: bool&) -> bool {
+  use_khr = false;
+  var count: u32 = 0;
+  guard vk::extension_count(physical, count) == vk::SUCCESS && count > 0 else { return false; }
+
+  var extensions: vk::Extension[>..] = [];
+  guard vk::device_extensions(physical, count, extensions) == vk::SUCCESS else { return false; }
+
+  var has_khr = false;
+  var has_ext = false;
+  for extension in extensions {
+    let name = vk::property_text(extension.name);
+    if name == vk::EXT_KHR_CALIBRATED_TIMESTAMPS { has_khr = true; }
+    if name == vk::EXT_EXT_CALIBRATED_TIMESTAMPS { has_ext = true; }
+  }
+
+  if has_khr {
+    var supported: u32 = 0;
+    if vk::calibrated_domains_supported(instance, physical, 1, supported) == vk::SUCCESS && supported != 0 {
+      use_khr = true;
+      return true;
+    }
+  }
+
+  if has_ext {
+    var supported: u32 = 0;
+    if vk::calibrated_domains_supported(instance, physical, 0, supported) == vk::SUCCESS && supported != 0 {
+      use_khr = false;
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // Opens a graphics device with dynamic rendering and synchronization2 enabled.
 // Rolls back instance creation if no suitable device can be opened.
 //
@@ -155,12 +204,15 @@ checkfree fn find_memory_type(device: const Device&, bits: u32, required: u32) -
 // - `display` — Parent display token, or zero for offscreen rendering.
 // - `window` — Parent surface token, or zero for offscreen rendering.
 // - `timeline` — Require timeline semaphores for host-controlled queue synchronization.
+// - `calibrate` — Probe and enable calibrated GPU/host timestamps when available.
 //
 // **Returns**
 //
 // `true` when the graphics queue is ready.
 // `false` if already open, unsupported or initialization failed.
-fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: bool = false) -> bool {
+fn open_device(
+  device: Device&, display: u64 = 0, window: u64 = 0, timeline: bool = false, calibrate: bool = true,
+) -> bool {
   // preserve an already-open device and all resources referencing it
   guard device.instance == 0 else { return false; }
 
@@ -199,7 +251,85 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: boo
     guard check_result("vkCreateWaylandSurfaceKHR", created) else { return false; }
   }
 
-  return select_device(device, timeline);
+  return select_device(device, timeline, calibrate && log::gpu_calibration_enabled());
+}
+
+// Populates timestamp and optional calibration handles on an opened logical device.
+//
+// **Parameters**
+//
+// - `device` — Logical device receiving timestamp metadata.
+// - `valid_bits` — Queue family `timestampValidBits`.
+// - `period_ns` — Physical device `timestampPeriod`.
+// - `use_calibrated` — Whether a calibrated timestamp extension was enabled.
+// - `cal_is_khr` — `true` for KHR extension, `false` for EXT.
+fn init_device_timestamps(
+  device: Device&, valid_bits: u32, period_ns: f32, use_calibrated: bool, cal_is_khr: bool,
+) {
+  device.timestamps = TimestampCaps {
+    valid_bits: valid_bits,
+    period_ns: period_ns,
+    calibrated: false,
+    cal_is_khr: cal_is_khr,
+    cal_fn: 0,
+  };
+
+  if use_calibrated {
+    let cal_fn = vk::load_calibrated_fn(device.handle, if cal_is_khr { 1 } else { 0 });
+    device.timestamps.cal_fn = cal_fn;
+    device.timestamps.calibrated = cal_fn != 0;
+  }
+}
+
+// Prepares device extension names and optional calibrated timestamp flags for a candidate GPU.
+//
+// **Parameters**
+//
+// - `device` — Instance and optional presentation surface.
+// - `physical` — Candidate physical device.
+// - `features` — Device features updated with `swapchain_maintenance1` in nested mode.
+// - `calibrate` — Whether calibrated timestamps should be probed and enabled.
+// - `dev_ext_bytes` — Destination buffer collecting NUL-terminated device extension names.
+// - `cal_is_khr` — Set to `true` when KHR calibrated timestamps are selected, `false` for EXT.
+//
+// **Returns**
+//
+// `(ext_count, use_calibrated, ok)` where `ok` is `false` if required nested surface features are missing.
+fn prepare_device_extensions(
+  device: const Device&,
+  physical: vk::PhysicalDevice,
+  features: vk::Features&,
+  calibrate: bool,
+  dev_ext_bytes: u8[>..]&,
+  cal_is_khr: bool&,
+) -> u32, bool, bool {
+  var dev_ext_count: u32 = 0;
+
+  if device.surface != 0 {
+    var config = vk::SwapchainConfig {};
+    guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else {
+      return 0, false, false;
+    }
+
+    features.swapchain_maintenance1 = 1;
+    vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN);
+    vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1);
+    dev_ext_count = 2;
+  }
+
+  var use_calibrated = false;
+  if calibrate {
+    use_calibrated = probe_calibrated_timestamps(device.instance, physical, cal_is_khr);
+    if use_calibrated {
+      vk::append_extension(
+        dev_ext_bytes,
+        if cal_is_khr { vk::EXT_KHR_CALIBRATED_TIMESTAMPS } else { vk::EXT_EXT_CALIBRATED_TIMESTAMPS },
+      );
+      dev_ext_count += 1;
+    }
+  }
+
+  return dev_ext_count, use_calibrated, true;
 }
 
 // Selects a graphics queue and checks presentation on the actual parent surface.
@@ -208,11 +338,12 @@ fn open_device(device: Device&, display: u64 = 0, window: u64 = 0, timeline: boo
 //
 // - `device` — Instance with an optional surface, populated on success.
 // - `timeline` — Whether to require and enable timeline semaphores.
+// - `calibrate` — Whether to probe and enable calibrated GPU timestamps.
 //
 // **Returns**
 //
 // `true` for a ready device, `false` on enumeration or initialization failure.
-fn select_device(device: Device&, timeline: bool) -> bool {
+fn select_device(device: Device&, timeline: bool, calibrate: bool) -> bool {
   let nested: u32 = if device.surface != 0 { 1 } else { 0 };
   var devices: vk::PhysicalDevice[>..] = [];
   guard enumerate_devices(device.instance, devices) else { return false; }
@@ -240,18 +371,15 @@ fn select_device(device: Device&, timeline: bool) -> bool {
     let family = find_graphics_family(physical, device.surface);
     guard family >= 0 else { continue; }
 
+    var valid_bits: u32 = 0;
+    let _ = vk::queue_timestamp_bits(physical, family as u32, valid_bits);
+
     var dev_ext_bytes: u8[>..] = [];
-    var dev_ext_count: u32 = 0;
-
-    if nested != 0 {
-      var config = vk::SwapchainConfig {};
-      guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else { continue; }
-
-      features.swapchain_maintenance1 = 1;
-      vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN);
-      vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1);
-      dev_ext_count = 2;
-    }
+    var cal_is_khr = false;
+    let want_cal = calibrate && valid_bits > 0 && props.timestamp_period > 0.0;
+    let dev_ext_count, use_calibrated, ext_ok =
+      prepare_device_extensions(device, physical, features, want_cal, dev_ext_bytes, cal_is_khr);
+    guard ext_ok else { continue; }
 
     let result = vk::create_device(physical, family as u32, features, dev_ext_bytes, dev_ext_count, device.handle);
     guard check_result("vkCreateDevice", result) else { continue; }
@@ -262,6 +390,7 @@ fn select_device(device: Device&, timeline: bool) -> bool {
     device.family = family as u32;
     vk::get_queue(device.handle, device.family, device.queue);
     device.memory_count = vk::memory_type_flags(physical, device.memory_flags);
+    init_device_timestamps(device, valid_bits, props.timestamp_period, use_calibrated, cal_is_khr);
 
     log::info("render", "opened Vulkan device") {
       it.str("gpu", vk::property_text(props.name))
@@ -299,6 +428,7 @@ fn close_device(device: Device&) {
   device.memory_count = 0;
   device.max_width = 0;
   device.max_height = 0;
+  device.timestamps = TimestampCaps {};
 
   if device.instance != 0 {
     vk::destroy_instance(device.instance);

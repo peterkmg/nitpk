@@ -16,6 +16,7 @@ c_sources_linux = [
   "native/vulkan/commands_shim.c",
   "native/vulkan/device_shim.c",
   "native/vulkan/pipeline_shim.c",
+  "native/vulkan/query_shim.c",
   "native/vulkan/resources_shim.c",
   "native/vulkan/sync_shim.c",
   "native/vulkan/wsi_shim.c",

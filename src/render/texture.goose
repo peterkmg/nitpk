@@ -1,8 +1,11 @@
 // Copies borrowed SHM pixels into upload storage and samples immutable textures.
 namespace render;
 
+import os;
+
 import .pipeline;
 import src.core.pixels;
+import src.log.log;
 
 namespace vk = vulkan;
 
@@ -10,6 +13,8 @@ namespace vk = vulkan;
 struct Upload {
   buffer: vk::Buffer = 0,
   memory: vk::Memory = 0,
+  alloc_ns: i64 = 0,
+  stage_ns: i64 = 0,
 }
 
 // The pool owns the texture's single immutable descriptor set.
@@ -142,6 +147,9 @@ fn prepare_texture(
     close_texture(device, texture);
   }
 
+  let tracing = log::frame_trace_enabled();
+  let t0 = if tracing { clock_ns() } else { 0 };
+
   guard allocate_image(device, SAMPLED, width, height, texture.image, texture.memory) else { return false; }
 
   let alpha = match pixels.format {
@@ -153,7 +161,10 @@ fn prepare_texture(
   let viewed = vk::create_color_view(handle, texture.image, SAMPLED.format, alpha, texture.view);
 
   guard check_result("vkCreateImageView", viewed) else { return false; }
+
+  let stage0 = if tracing { clock_ns() } else { 0 };
   guard stage_pixels(device, pixels, upload) else { return false; }
+  let stage1 = if tracing { clock_ns() } else { 0 };
 
   let pooled = vk::create_sampler_pool(handle, 1, texture.pool);
   guard check_result("vkCreateDescriptorPool", pooled) else { return false; }
@@ -162,6 +173,12 @@ fn prepare_texture(
   guard check_result("vkAllocateDescriptorSets", allocated) else { return false; }
 
   vk::write_sampler(handle, texture.descriptor, pipeline.sampler, texture.view, vk::LAYOUT_SHADER_READ);
+
+  if tracing {
+    let t1 = clock_ns();
+    upload.stage_ns = stage1 - stage0;
+    upload.alloc_ns = (t1 - t0) - upload.stage_ns;
+  }
 
   texture.width = width;
   texture.height = height;

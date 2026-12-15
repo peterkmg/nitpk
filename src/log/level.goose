@@ -17,6 +17,8 @@ enum Level {
 
 var min_level: i32 = 3; // Level.Info
 var start_ns: i64 = 0;
+var frame_trace: bool = false;
+var gpu_calibration: bool = true;
 
 // Maps a `Level` variant to its numeric severity rank (`0` = Off .. `5` = Trace).
 //
@@ -124,7 +126,36 @@ fn enabled(level: Level) -> bool {
   rank > 0 && rank <= MAX_COMPILE_LEVEL && rank <= min_level
 }
 
-// Captures the monotonic startup clock origin and applies `NITPK_LOG` when set to a valid level.
+// Enables or disables structured per-frame latency attribution tracing.
+//
+// **Parameters**
+//
+// - `active` — `true` to capture stage timestamps and GPU queries, `false` to skip them.
+fn set_frame_trace(active: bool) { frame_trace = active; }
+
+// Reports whether per-frame latency tracing is active.
+//
+// **Returns**
+//
+// `true` if stage tracing is enabled.
+fn frame_trace_enabled() -> bool { frame_trace }
+
+// Enables or disables Vulkan calibrated timestamp queries for testing the unsupported path.
+//
+// **Parameters**
+//
+// - `active` — `true` to use calibrated timestamps when supported, `false` to force fallback.
+fn set_gpu_calibration(active: bool) { gpu_calibration = active; }
+
+// Reports whether calibrated GPU timestamps may be used when supported by the device.
+//
+// **Returns**
+//
+// `true` if calibrated timestamp probing is enabled.
+fn gpu_calibration_enabled() -> bool { gpu_calibration }
+
+// Captures the monotonic startup clock origin and applies `NITPK_LOG`, `NITPK_TRACE_FRAMES`,
+// and `NITPK_GPU_CALIBRATION` when set.
 fn init_from_env() {
   start_ns = clock_ns();
 
@@ -132,6 +163,18 @@ fn init_from_env() {
   if env("NITPK_LOG", raw) {
     let parsed, ok = parse_level(raw);
     if ok { set_level(parsed); }
+  }
+
+  raw.clear();
+  if env("NITPK_TRACE_FRAMES", raw) {
+    if raw == "1" || raw == "true" { set_frame_trace(true); }
+    if raw == "0" || raw == "false" { set_frame_trace(false); }
+  }
+
+  raw.clear();
+  if env("NITPK_GPU_CALIBRATION", raw) {
+    if raw == "0" || raw == "false" { set_gpu_calibration(false); }
+    if raw == "1" || raw == "true" { set_gpu_calibration(true); }
   }
 }
 

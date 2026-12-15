@@ -88,6 +88,8 @@ fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u
   surface.last_batch = Handle {};
   surface.batch_count = 0;
   surface.pending_frame_cbs.clear();
+  surface.trace = CommitTrace {};
+  surface.unlatched_commits = 0;
 }
 
 // Allocates a `wl_surface` entity and binds `new_id` in the client's wire object table.

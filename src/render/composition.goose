@@ -17,6 +17,9 @@ struct Composition {
   upload: Upload = Upload {},
   current: scene::Snapshot = scene::Snapshot {},
   serial: u64 = 0,
+  last_tex_close_ns: i64 = 0,
+  last_tex_alloc_ns: i64 = 0,
+  last_stage_ns: i64 = 0,
 }
 
 // Selects the pipeline for a retired or newly configured swapchain.
@@ -65,9 +68,19 @@ fn update_scene(
 ) -> bool {
   let next = update.snapshot;
   let bounds = next.bounds;
+  let tracing = log::frame_trace_enabled();
+
+  if tracing {
+    content.last_tex_close_ns = 0;
+    content.last_tex_alloc_ns = 0;
+    content.last_stage_ns = 0;
+  }
 
   if !core::same_handle(content.current.image, next.image) {
+    let close0 = if tracing { clock_ns() } else { 0 };
     close_texture(device, content.texture);
+    if tracing { content.last_tex_close_ns = clock_ns() - close0; }
+
     if core::is_set(next.image) {
       let pixels = core::PixelView {
         valid: true,
@@ -79,6 +92,11 @@ fn update_scene(
       };
 
       guard prepare_texture(device, content.pipeline, pixels, content.texture, content.upload) else { return false; }
+
+      if tracing {
+        content.last_tex_alloc_ns = content.upload.alloc_ns;
+        content.last_stage_ns = content.upload.stage_ns;
+      }
     }
   }
 
@@ -103,15 +121,34 @@ fn update_scene(
 // - `cmd` — Recording command buffer.
 // - `content` — Current scene and optional staging buffer.
 // - `target` — Acquired image after its acquire fence.
+// - `query_pool` — Optional timestamp query pool (`0` when GPU timing is disabled).
 //
 // **Returns**
 //
 // Logical clear and draw counts, both zero for an unchanged image.
-fn record_scene(cmd: vk::CommandBuffer, content: const Composition&, target: const Target&) -> Coverage {
-  if content.upload.buffer != 0 { record_upload(cmd, content.texture, content.upload); }
+fn record_scene(
+  cmd: vk::CommandBuffer, content: const Composition&, target: const Target&, query_pool: vk::QueryPool = 0,
+) -> Coverage {
+  if query_pool != 0 {
+    vk::reset_query_pool(cmd, query_pool, 0, TIMESTAMP_QUERIES);
+    vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, query_pool, 0);
+  }
+
+  let has_upload = content.upload.buffer != 0;
+  if has_upload { record_upload(cmd, content.texture, content.upload); }
+
+  if query_pool != 0 {
+    let stage = if has_upload { vk::STAGE_COPY } else { vk::STAGE_TOP_OF_PIPE };
+    vk::write_timestamp(cmd, stage, query_pool, 1);
+  }
 
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
-  if target.history.revision != 0 && target.history.dirty.rect_count == 0 { return Coverage {}; }
+  if target.history.revision != 0 && target.history.dirty.rect_count == 0 {
+    if query_pool != 0 {
+      vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, query_pool, 2);
+    }
+    return Coverage {};
+  }
 
   let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
   let bounds = content.current.bounds;
@@ -127,6 +164,11 @@ fn record_scene(cmd: vk::CommandBuffer, content: const Composition&, target: con
 
   let coverage = composite(cmd, content.pipeline, target, black, quads);
   vk::image_barrier(cmd, target.image, layout, vk::LAYOUT_PRESENT, vk::COLOR_WRITE, vk::UNUSED);
+
+  if query_pool != 0 {
+    vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, query_pool, 2);
+  }
+
   return coverage;
 }
 

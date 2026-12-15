@@ -1,6 +1,7 @@
 // Per-client nonblocking socket I/O turns, buffered-frame draining, deferred flushing, and close expiry.
 namespace runtime;
 
+import os;
 import std;
 
 const MAX_READ_ROUNDS: i64 = 4;
@@ -95,12 +96,10 @@ fn drain_client_input<DrainRequests>(
       },
 
       Read => {
+        if log::frame_trace_enabled() { client.last_read_ns = clock_ns(); }
         // a new recvmsg does not start a fresh copy budget
         let prior_bytes = state.shm.total_copied_bytes - start_bytes;
-        if DrainRequests(srv, rx, tx, state, slot, prior_bytes) {
-          return InputDrain.Buffered;
-        }
-
+        if DrainRequests(srv, rx, tx, state, slot, prior_bytes) { return InputDrain.Buffered; }
         let after_read = wire::live_client(srv, slot, ev.gen);
         if !after_read || after_read.closing { break; }
       },

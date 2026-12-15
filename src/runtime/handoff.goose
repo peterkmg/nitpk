@@ -81,6 +81,72 @@ fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -
   return core::Handle {};
 }
 
+// Captures commit and queue-copy stage timings onto an outgoing scene update and resets
+// the surface's unlatched replacement counter.
+//
+// **Parameters**
+//
+// - `current` — Latched live surface.
+// - `latched` — Monotonic latch timestamp.
+// - `qcopy_ns` — Duration of pixel and damage copying into the worker update.
+//
+// **Returns**
+//
+// Populated `scene::HandoffTrace` ready for worker dequeue correlation.
+fn build_handoff_trace(current: core::Surface&, latched: i64, qcopy_ns: i64) -> scene::HandoffTrace {
+  let replaced = if current.unlatched_commits > 1 { current.unlatched_commits - 1 } else { 0 };
+  current.unlatched_commits = 0;
+
+  return scene::HandoffTrace {
+    active: true,
+    is_clear: false,
+    commit: current.trace,
+    replaced: replaced,
+    latch_ns: latched,
+    qcopy_ns: qcopy_ns,
+    enqueue_ns: 0,
+  };
+}
+
+// Populates `update` with pixels, damage, and optional handoff trace for a latched surface.
+//
+// **Parameters**
+//
+// - `current` — Latched live surface owning current damage and commit trace.
+// - `snapshot` — Newly latched surface snapshot.
+// - `pixels` — Borrowed pixel view for `snapshot.image`.
+// - `last_image` — Previously handed-off image handle used to skip unchanged copies.
+// - `latched` — Monotonic latch timestamp (`0` when tracing and debug logging are off).
+// - `update` — Outgoing worker update populated in place.
+fn fill_scene_update(
+  current: core::Surface&,
+  snapshot: const scene::Snapshot&,
+  pixels: const core::PixelView&,
+  last_image: core::Handle,
+  latched: i64,
+  update: scene::Update&,
+) {
+  let tracing = log::frame_trace_enabled();
+  let qcopy_start = if tracing { clock_ns() } else { 0 };
+  update.snapshot = snapshot;
+  if !core::same_handle(snapshot.image, last_image) {
+    update.format = pixels.format;
+    update.bytes.append(pixels.bytes);
+  }
+
+  if !geom::copy_region(update.damage, current.current.damage) {
+    // a missed delta must damage the entire footprint even on the same image
+    update.full = true;
+    log::warn("nested", "damage copy failed; forcing full redraw") {
+      it.int("slot", snapshot.surface.slot).uint("commit", snapshot.commit);
+    };
+  }
+
+  if tracing {
+    update.trace = build_handoff_trace(current, latched, clock_ns() - qcopy_start);
+  }
+}
+
 // Copies a new revision only with capacity, leaving later commits in protocol storage.
 //
 // **Parameters**
@@ -101,9 +167,10 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
   let surface = select_surface(srv, state, link.last.surface);
   var update = scene::Update {};
   var latched: i64 = 0;
+  let tracing = log::frame_trace_enabled();
 
   if core::is_set(surface) {
-    if log::enabled(log::Level.Debug) { latched = clock_ns(); }
+    if tracing || log::enabled(log::Level.Debug) { latched = clock_ns(); }
     let snapshot = scene::latch(state, surface, link.last);
     if !core::is_set(snapshot.image) { return true; }
     defer core::release_shm_image(state, snapshot.image);
@@ -126,21 +193,17 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
       return true;
     }
 
-    update.snapshot = snapshot;
-    if !core::same_handle(snapshot.image, link.last.image) {
-      update.format = pixels.format;
-      update.bytes.append(pixels.bytes);
-    }
-
-    if !geom::copy_region(update.damage, current.current.damage) {
-      // a missed delta must damage the entire footprint even on the same image
-      update.full = true;
-      log::warn("nested", "damage copy failed; forcing full redraw") {
-        it.int("slot", surface.slot).uint("commit", snapshot.commit);
-      };
-    }
+    fill_scene_update(current, snapshot, pixels, link.last.image, latched, update);
   } else if !core::is_set(link.last.surface) {
     return true;
+  } else if tracing {
+    latched = clock_ns();
+    update.trace = scene::HandoffTrace {
+      active: true,
+      is_clear: true,
+      latch_ns: latched,
+      ..
+    };
   }
 
   log::debug("nested", "latch") {
@@ -148,6 +211,7 @@ fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link
     if latched != 0 { it.int("at_ns", latched); }
     it.int("bytes", update.bytes.len);
   };
+  if tracing { update.trace.enqueue_ns = clock_ns(); }
 
   // ownership of the cloned region passes with the message; release it locally on failure
   guard qput(update) else {

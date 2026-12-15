@@ -30,6 +30,7 @@ static_assert(sizeof(VkDescriptorPool) == sizeof(uint64_t));
 static_assert(sizeof(VkDescriptorSet) == sizeof(uint64_t));
 static_assert(sizeof(VkPipelineLayout) == sizeof(uint64_t));
 static_assert(sizeof(VkPipeline) == sizeof(uint64_t));
+static_assert(sizeof(VkQueryPool) == sizeof(uint64_t));
 static_assert(sizeof(VkResult) == sizeof(int32_t));
 
 #define VK_DISPATCH(type, value) ((type)(uintptr_t)(value))

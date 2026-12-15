@@ -1,6 +1,8 @@
 // Dedicated parent worker isolates blocking WSI operations from child dispatch.
 namespace nested;
 
+import os;
+
 import .window;
 import src.geom.geom;
 import src.render.swapchain;
@@ -31,12 +33,15 @@ struct WorkerResult {
 // - `control` — Worker endpoint.
 // - `device` — Present-capable device.
 // - `out` — Idle presenter.
+// - `wake_ns` — Monotonic worker wakeup timestamp when frame tracing is active.
 //
 // **Returns**
 //
 // `true` if the new content is staged.
 // `false` on a broken channel or texture failure.
-fn receive_scene(control: i32, device: const render::Device&, out: render::Presenter&) -> bool {
+fn receive_scene(control: i32, device: const render::Device&, out: render::Presenter&, wake_ns: i64) -> bool {
+  let tracing = log::frame_trace_enabled();
+  let qpoll0 = if tracing { clock_ns() } else { 0 };
   var signal: u8[1] = [0];
   guard linux::socket_read(control, signal) == 1 else { return false; }
 
@@ -44,7 +49,21 @@ fn receive_scene(control: i32, device: const render::Device&, out: render::Prese
   guard found else { return false; }
   defer geom::clear_region(update.damage);
 
-  return render::update_scene(device, out.scene, out.targets, update);
+  let dequeue_ns = if tracing { clock_ns() } else { 0 };
+  guard render::update_scene(device, out.scene, out.targets, update) else { return false; }
+
+  if tracing {
+    out.trace.active = true;
+    out.trace.handoff = update.trace;
+    out.trace.wake_ns = wake_ns;
+    out.trace.dequeue_ns = dequeue_ns;
+    out.trace.qpoll_ns = dequeue_ns - qpoll0;
+    out.trace.tex_close_ns = out.scene.last_tex_close_ns;
+    out.trace.tex_alloc_ns = out.scene.last_tex_alloc_ns;
+    out.trace.stage_ns = out.scene.last_stage_ns;
+  }
+
+  return true;
 }
 
 // Runs parent dispatch and draws on configure, child update or deferred acquisition.
@@ -114,7 +133,7 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
   var notify = true;
 
   while !window.closed {
-    guard render::retire_frame(device.handle, presenter) else { return false; }
+    guard render::retire_frame(device, presenter) else { return false; }
 
     if recreate || window.width != presenter.width || window.height != presenter.height {
       guard render::replace_swapchain(device, presenter, window.width, window.height) else { return false; }
@@ -122,7 +141,9 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
     }
 
     if window.update {
-      guard receive_scene(control, device, presenter) else { return false; }
+      let wake_ns = window.wake_ns;
+      window.wake_ns = 0;
+      guard receive_scene(control, device, presenter, wake_ns) else { return false; }
       window.update = false;
       notify = true;
     }
@@ -149,7 +170,7 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
 
     // release upload storage even when the child disconnects or stops drawing
     if presenter.submitted {
-      guard render::retire_render(device.handle, presenter) else { return false; }
+      guard render::retire_render(device, presenter) else { return false; }
       render::close_upload(device, presenter.scene.upload);
     }
 

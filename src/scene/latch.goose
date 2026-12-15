@@ -103,6 +103,17 @@ struct Limits {
   height: u32 = 0,
 }
 
+// Main-thread commit and handoff stage timestamps passed with a scene update when tracing is on.
+struct HandoffTrace {
+  active: bool = false,
+  is_clear: bool = false,
+  commit: core::CommitTrace = core::CommitTrace {},
+  replaced: u64 = 0,
+  latch_ns: i64 = 0,
+  qcopy_ns: i64 = 0,
+  enqueue_ns: i64 = 0,
+}
+
 // A single worker message owns its cloned damage and packed replacement pixels.
 // Surface and image handles are comparison keys only on the receiving thread.
 struct Update {
@@ -110,5 +121,6 @@ struct Update {
   full: bool = false,
   damage: geom::Region = geom::Region {},
   format: core::ShmFormat = core::ShmFormat.Xrgb8888,
+  trace: HandoffTrace = HandoffTrace {},
   bytes: u8[>..] = [],
 }

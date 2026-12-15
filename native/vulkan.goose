@@ -4,6 +4,7 @@ namespace vulkan;
 import .vulkan.commands;
 import .vulkan.device;
 import .vulkan.pipeline;
+import .vulkan.query;
 import .vulkan.resources;
 import .vulkan.sync;
 import .vulkan.types;

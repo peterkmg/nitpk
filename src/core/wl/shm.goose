@@ -34,6 +34,9 @@ struct ShmAccounting {
   total_copy_bytes: i64 = 0,
   total_copied_bytes: u64 = 0,
   live_fds: i64 = 0,
+  last_fstat_ns: i64 = 0,
+  last_alloc_ns: i64 = 0,
+  last_pread_ns: i64 = 0,
 }
 
 // Refcounted SHM backing descriptor shared by a wl_shm_pool and every wl_buffer created from it.

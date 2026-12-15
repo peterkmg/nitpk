@@ -149,11 +149,13 @@ fn run() -> i32 {
   // if CLI arguments are invalid, print usage to stderr and exit with status 1
   guard cli::parse(argv, opts) else {
     write_stderr(cli::USAGE);
+    write_stderr(cli::USAGE_OPTS);
     return 1;
   }
 
   log::init_from_env();
   if opts.has_log_level { log::set_level(opts.log_level); }
+  if opts.trace_frames { log::set_frame_trace(true); }
 
   // separate rx_pool and tx_pool roots keep rx decoder slices disjoint from tx growth
   var srv = wire::Server {};

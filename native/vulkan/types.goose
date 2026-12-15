@@ -23,6 +23,7 @@ type DescriptorPool = u64;
 type DescriptorSet = u64;
 type PipelineLayout = u64;
 type Pipeline = u64;
+type QueryPool = u64;
 
 const WAIT_FOREVER: u64 = 0xffffffffffffffff;
 const SUCCESS: i32 = 0;
@@ -64,6 +65,7 @@ const LAYOUT_TRANSFER_DST: i32 = 7;
 const LAYOUT_PRESENT: i32 = 1000001002;
 
 const STAGE_NONE: u64 = 0;
+const STAGE_TOP_OF_PIPE: u64 = 0x1;
 const STAGE_FRAGMENT: u64 = 0x80;
 const STAGE_COLOR_OUTPUT: u64 = 0x400;
 const STAGE_HOST: u64 = 0x4000;
@@ -101,6 +103,8 @@ const EXT_KHR_GET_SURFACE_CAPABILITIES_2 = "VK_KHR_get_surface_capabilities2";
 const EXT_KHR_SURFACE_MAINTENANCE_1 = "VK_KHR_surface_maintenance1";
 const EXT_KHR_SWAPCHAIN = "VK_KHR_swapchain";
 const EXT_KHR_SWAPCHAIN_MAINTENANCE_1 = "VK_KHR_swapchain_maintenance1";
+const EXT_KHR_CALIBRATED_TIMESTAMPS = "VK_KHR_calibrated_timestamps";
+const EXT_EXT_CALIBRATED_TIMESTAMPS = "VK_EXT_calibrated_timestamps";
 
 // Synchronization2 stage and access masks passed together to the barrier shims.
 struct Scope {

@@ -38,15 +38,19 @@ fn test_parse_fd_rejects_invalid(t: goosetest::Test&) {
 
 fn test_parse_socket_and_defaults(t: goosetest::Test&) {
   var opts = cli::Options {};
-  t.assert_true(cli::parse(["nitpk", "--socket", "wayland-7", "--ready-fd", "3", "--log-stats"], opts));
+  t.assert_true(
+    cli::parse(["nitpk", "--socket", "wayland-7", "--ready-fd", "3", "--log-stats", "--trace-frames"], opts),
+  );
   t.assert_true(opts.socket_name == "wayland-7");
   t.assert_eq(3, opts.ready_fd);
   t.assert_true(opts.log_stats);
+  t.assert_true(opts.trace_frames);
 
   t.assert_true(cli::parse(["nitpk"], opts));
   t.assert_true(opts.socket_name == "wayland-nitpk");
   t.assert_eq(-1, opts.ready_fd);
   t.assert_false(opts.log_stats);
+  t.assert_false(opts.trace_frames);
 
   t.assert_false(cli::parse(["nitpk", "--socket", "dir/wayland-0"], opts));
   t.assert_false(cli::parse(["nitpk", "--socket"], opts));

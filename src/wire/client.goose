@@ -26,6 +26,7 @@ struct Client {
   gen: u32 = 0,
   fd: i32 = -1,
   close_deadline_ns: i64 = 0,
+  last_read_ns: i64 = 0,
   next_client_id: u32 = 2,
   live_objects: i32 = 0,
   recv: io::Span = io::Span {},
@@ -54,6 +55,7 @@ fn activate_client(client: Client&, gen: u32, fd: i32) {
   client.gen = gen;
   client.fd = fd;
   client.close_deadline_ns = 0;
+  client.last_read_ns = 0;
   client.next_client_id = 2;
   client.live_objects = 0;
 
@@ -83,6 +85,7 @@ fn deactivate_client(client: Client&) {
   client.want_out = false;
 
   client.close_deadline_ns = 0;
+  client.last_read_ns = 0;
   client.live_objects = 0;
   client.fd = -1;
 }

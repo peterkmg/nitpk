@@ -1,6 +1,8 @@
 // Xdg parent window, configured independently of the compositor's child protocol.
 namespace nested;
 
+import os;
+
 import native.linux;
 import native.wayland.wayland_client;
 import src.log.log;
@@ -35,6 +37,7 @@ struct Window {
   width: u32 = 700,
   height: u32 = 500,
   update: bool = false,
+  wake_ns: i64 = 0,
   redraw: bool = false,
   closed: bool = false,
 }
@@ -237,6 +240,7 @@ fn wait_events(window: Window&, epfd: i32, fd: i32) -> bool {
   parent::cancel_read(display);
 
   if wake == Wake.Update {
+    if log::frame_trace_enabled() { window.wake_ns = clock_ns(); }
     window.update = true;
     window.redraw = true;
   }
