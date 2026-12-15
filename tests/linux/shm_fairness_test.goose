@@ -178,6 +178,43 @@ fn test_sparse_padded_fanout_and_truncation(t: goosetest::Test&) {
   t.assert_eq(fd_base, os_fd::probe_lowest_fd(t));
 }
 
+// Crosses a strip boundary with a nonzero offset and a final row without trailing padding.
+fn test_padded_strip_bounds(t: goosetest::Test&) {
+  let strides: i32[2] = [8, 4096];
+  for stride in strides {
+    let buf = core::ShmBuffer {
+      offset: 7,
+      width: 1,
+      height: 1025,
+      stride: stride,
+      ..
+    };
+    var pixels: u8[4100] = [0; 4100];
+    var calls: i64 = 0;
+    var bytes: i64 = 0;
+
+    let status = core::copy_shm_pixels_with(0, pixels, buf, 4) {
+      _,
+      chunk,
+      offset =>
+        calls += 1;
+      bytes += chunk.len;
+      for i in chunk.len { chunk[i] = ((offset + i) % 251) as! u8; }
+      chunk.len
+    };
+
+    t.assert_eq(core::ShmCopyStatus.Ok, status);
+    t.assert_eq(if stride == 8 { 2 } else { 1025 }, calls);
+    t.assert_eq(if stride == 8 { 8192 } else { 4100 }, bytes);
+
+    for row in 1025 {
+      for col in 4 {
+        t.assert_eq(((7 + row * stride + col) % 251) as! u8, pixels[row * 4 + col]);
+      }
+    }
+  }
+}
+
 fn test_large_contiguous_shm_copy_fairness(t: goosetest::Test&) {
   let fd_base = os_fd::probe_lowest_fd(t);
   {

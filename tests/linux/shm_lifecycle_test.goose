@@ -225,7 +225,7 @@ fn write_premul_argb_pattern(t: goosetest::Test&, file_fd: i32, offset: i64, arg
   t.assert_true(linux::pwrite_all(file_fd, argb, offset));
 }
 
-// Exercises forced short positional reads on both contiguous premultiplied ARGB8888 and padded XRGB8888 buffers.
+// Reads 32 packed bytes three at a time, then a 52-byte padded strip five at a time.
 fn run_forced_short_read_flow(t: goosetest::Test&) {
   var srv = wire::Server {};
   var rx = slice_pool<u8> {};
@@ -281,7 +281,7 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
     linux::pread_once(fd, dst[..cap], offset)
   };
   t.assert_eq(core::ShmCopyStatus.Ok, st_x);
-  t.assert_eq(20, read_calls);
+  t.assert_eq(22, read_calls);
 
   let va = core::view_shm_image(state, img_a);
   t.assert_eq(core::ShmFormat.Argb8888, va.format);

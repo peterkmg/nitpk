@@ -223,7 +223,8 @@ fn assert_padded_short_and_err_reads(
     linux::pread_once(src_fd, dst[..cap], offset)
   };
   t.assert_eq(core::ShmCopyStatus.Ok, st_ok);
-  t.assert_eq(rows * 2, short_calls);
+  // one strip includes the interior gaps but ends at the last pixel
+  t.assert_eq((rows * 8 - 4) / 2, short_calls);
   assert_tall_padded_view(t, core::view_shm_image(state, img_ok), rows);
   t.assert_true(core::release_shm_image(state, img_ok));
 
@@ -294,16 +295,12 @@ fn run_padded_fault_cases(
   let gen = srv.clients[peer.slot].gen;
   assert_padded_short_and_err_reads(t, state, buf_h, gen, rows);
 
-  // mid-row truncation between padded row reads returns BackingTruncated and posts SHM_ERROR_INVALID_FD
-  var trunc_calls: i64 = 0;
+  // truncation during a short strip read returns BackingTruncated and posts SHM_ERROR_INVALID_FD
   let img_tr, st_tr = core::copy_shm_buffer_with(state, buf_h, gen) {
     src_fd,
     dst,
     offset =>
-      trunc_calls += 1;
-    if trunc_calls == 41 {
-      let _ = linux::ftruncate(fd, 160);
-    }
+      if offset == 160 { let _ = linux::ftruncate(fd, 160); }
     let cap = if dst.len > 2 { 2 } else { dst.len };
     linux::pread_once(src_fd, dst[..cap], offset)
   };

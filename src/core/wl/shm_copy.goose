@@ -44,8 +44,59 @@ checkfree fn read_exact_at<ReadAt>(fd: i32, dst: u8[:], file_offset: i64) -> Shm
   return ShmCopyStatus.Ok;
 }
 
+// Reads short padded rows in strips, omitting the final gap of each strip.
+//
+// **Parameters**
+//
+// - `fd` — Readable SHM backing descriptor.
+// - `dst` — Tightly packed private pixels.
+// - `buf` — Validated layout with a short, positive stride.
+// - `row_bytes` — Visible bytes in one row.
+// - `ReadAt` — Positional reader for each strip and short-read retry.
+//
+// **Returns**
+//
+// `Ok` after copying every visible byte, `BackingTruncated` on EOF, or `ReadError`
+// for a failed read or invalid strip bounds.
+fn read_shm_strips<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) -> ShmCopyStatus {
+  var strip: u8[8192] = [0; 8192];
+  let stride = buf.stride as i64;
+  guard stride > 0 && stride <= strip.len && row_bytes > 0 else { return ShmCopyStatus.ReadError; }
+
+  let capacity = strip.len / stride;
+  var remaining = buf.height as i64;
+  var src_off = buf.offset as i64;
+  var packed = dst;
+
+  while remaining > 0 {
+    let rows = if remaining < capacity { remaining } else { capacity };
+    let span = (rows - 1) * stride + row_bytes;
+    guard span > 0 && span <= strip.len else { return ShmCopyStatus.ReadError; }
+
+    let status = read_exact_at(fd, strip[..span], src_off, ReadAt);
+    guard status == ShmCopyStatus.Ok else { return status; }
+
+    var source = strip[..];
+
+    for _ in rows {
+      guard packed.len >= row_bytes && source.len >= stride && stride >= row_bytes else {
+        return ShmCopyStatus.ReadError;
+      }
+
+      packed[..row_bytes].move_from(source[..row_bytes]);
+      source = source[stride..];
+      packed = packed[row_bytes..];
+    }
+
+    remaining -= rows;
+    src_off += rows * stride;
+  }
+
+  return ShmCopyStatus.Ok;
+}
+
 // Reads all pixel rows described by `buf` from `fd` into tightly packed destination `dst`.
-// Uses a single contiguous read when `buf.stride == row_bytes` and row-by-row reads when padded.
+// Reads packed pixels directly, grouping short padded rows with at most 2× read amplification.
 //
 // **Parameters**
 //
@@ -64,6 +115,11 @@ checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, r
   }
 
   guard row_bytes > 0 else { return ShmCopyStatus.ReadError; }
+
+  // avoid a second copy for wide rows and skip gaps larger than the visible row
+  if buf.stride > row_bytes && buf.stride <= 256 && buf.stride <= 2 * row_bytes && buf.height > 1 {
+    return read_shm_strips(fd, dst, buf, row_bytes, ReadAt);
+  }
 
   var rem = dst;
   var src_off: i64 = buf.offset;
@@ -89,7 +145,7 @@ checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, r
 // - `state` — Core state owning SHM buffers, backings, images, and accounting.
 // - `buffer_handle` — Generation-checked `ShmBuffer` handle to copy from.
 // - `client_gen` — Live generation counter of the owning client (`0` if unattributed).
-// - `ReadAt` — Positional reader invoked for each contiguous or per-row read.
+// - `ReadAt` — Positional reader invoked for each contiguous, strip or per-row read.
 //
 // **Returns**
 //
