@@ -19,6 +19,7 @@ lint-tests:
 lint-all: lint lint-tests
 
 check: test-suites
+    pkg-config --atleast-version=1.4 vulkan
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
     python3 -B scripts/gen_wayland.py --check
     goosefmt format --check .
@@ -36,7 +37,7 @@ test: test-suites test-nitpk
 test-nitpk:
     python3 scripts/run-probe.py nitpk
 
-# Run the offscreen integration suite on a Vulkan 1.3 graphics device.
+# Run the offscreen integration suite on a Vulkan 1.4 graphics device.
 test-vulkan: _parent-protocol _shaders
     goosetest test --project . --target vulkan --no-coverage
 

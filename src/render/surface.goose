@@ -1,36 +1,27 @@
 // Vulkan presentation capabilities for the parent window.
 namespace render;
 
+import .device_probe;
 import native.vulkan;
 
 namespace vk = vulkan;
 
-// Checks both extension names before querying the presentation fence feature.
+// Checks WSI swapchain and presentation fence capabilities independently of the Vulkan API floor.
 //
 // **Parameters**
 //
-// - `physical` — Candidate Vulkan device.
+// - `physical`: Candidate Vulkan device.
+// - `extensions`: Pre-enumerated device extensions for `physical`.
 //
 // **Returns**
 //
-// `true` for swapchain support with KHR presentation fences.
-// `false` on enumeration failure or missing capabilities.
-fn has_present_fences(physical: vk::PhysicalDevice) -> bool {
-  var count: u32 = 0;
-  guard vk::extension_count(physical, count) == vk::SUCCESS && count > 0 else { return false; }
+// `DeviceReject.None` for swapchain support with KHR presentation fences, or the specific missing WSI requirement.
+fn check_present_fences(physical: vk::PhysicalDevice, extensions: const vk::Extension[:]) -> DeviceReject {
+  let ext_reject = evaluate_wsi_extensions(extensions);
+  guard ext_reject == DeviceReject.None else { return ext_reject; }
+  guard vk::maintenance_feature(physical) != 0 else { return DeviceReject.MissingPresentFenceFeature; }
 
-  var extensions: vk::Extension[>..] = [];
-  guard vk::device_extensions(physical, count, extensions) == vk::SUCCESS else { return false; }
-
-  var swapchain = false;
-  var maintenance = false;
-  for extension in extensions {
-    let name = vk::property_text(extension.name);
-    if name == vk::EXT_KHR_SWAPCHAIN { swapchain = true; }
-    if name == vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1 { maintenance = true; }
-  }
-
-  return swapchain && maintenance && vk::maintenance_feature(physical) != 0;
+  return DeviceReject.None;
 }
 
 // Chooses a persistent attachment in the offscreen format or its blue-first equivalent.
@@ -130,4 +121,41 @@ fn surface_config(
   guard vk::surface_formats(physical, surface, count, formats) == vk::SUCCESS else { return false; }
 
   return choose_config(caps, formats[..count as i64], width, height, config);
+}
+
+// Validates Wayland WSI presentation fences and surface formats, enabling WSI extensions when needed.
+//
+// **Parameters**
+//
+// - `surface`: Parent Wayland surface handle, or zero for offscreen rendering.
+// - `physical`: Candidate physical device.
+// - `extensions`: Pre-enumerated device extensions for `physical`.
+// - `features`: Device feature struct updated with `swapchain_maintenance1` when WSI is enabled.
+// - `dev_ext_bytes`: Packed extension buffer appended with WSI extensions on success.
+// - `dev_ext_count`: Extension count incremented for each appended WSI extension.
+//
+// **Returns**
+//
+// `DeviceReject.None` for offscreen or usable WSI devices, or the specific WSI rejection reason.
+fn prepare_wsi_device(
+  surface: vk::Surface,
+  physical: vk::PhysicalDevice,
+  extensions: const vk::Extension[:],
+  features: vk::Features&,
+  dev_ext_bytes: u8[>..]&,
+  dev_ext_count: u32&,
+) -> DeviceReject {
+  if surface == 0 { return DeviceReject.None; }
+
+  let fence_reject = check_present_fences(physical, extensions);
+  guard fence_reject == DeviceReject.None else { return fence_reject; }
+
+  var config = vk::SwapchainConfig {};
+  guard surface_config(physical, surface, 1, 1, config) else { return DeviceReject.UnsupportedSurfaceConfig; }
+
+  features.swapchain_maintenance1 = 1;
+  vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN);
+  vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1);
+  dev_ext_count += 2;
+  return DeviceReject.None;
 }

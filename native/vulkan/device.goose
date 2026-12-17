@@ -42,6 +42,10 @@ extern fn destroy_device(device: Device, allocator: u64 = 0) = "vkDestroyDevice"
 
 extern fn instance_version(version: u32&) -> i32 = "shim_vk_instance_version";
 
+extern fn instance_extension_count(count: u32&) -> i32 = "shim_vk_instance_extension_count";
+
+extern fn instance_extensions_raw(count: u32&, first: Extension&, bytes: u64) -> i32 = "shim_vk_instance_extensions";
+
 extern fn create_instance_raw(
   version: u32, ext_bytes: const u8&, ext_len: u64, ext_count: u32, instance: Instance&,
 ) -> i32 = "shim_vk_create_instance";
@@ -223,6 +227,33 @@ fn queue_family_flags(physical: PhysicalDevice, count: u32&, flags: u32[>..]&) -
   let status = queue_family_flags_raw(physical, count, scratch[0], scratch.len as u64, flags[0]);
   if status == SUCCESS {
     flags.resize(count as i64, 0);
+  }
+
+  return status;
+}
+
+// Enumerates instance extensions into a caller-owned Goose buffer with alignment slack.
+//
+// **Parameters**
+//
+// - `count`: Input capacity and output extension count.
+// - `extensions`: Caller-owned array resized to hold the returned extension properties.
+//
+// **Returns**
+//
+// `SUCCESS`, `INCOMPLETE`, or the Vulkan error code.
+fn instance_extensions(count: u32&, extensions: Extension[>..]&) -> i32 {
+  guard count > 0 else {
+    extensions.clear();
+    return SUCCESS;
+  }
+
+  let slots = (count as i64) + 1;
+  extensions.resize(slots, Extension {});
+
+  let status = instance_extensions_raw(count, extensions[0], (slots * 260) as u64);
+  if status == SUCCESS || status == INCOMPLETE {
+    extensions.resize(count as i64, Extension {});
   }
 
   return status;

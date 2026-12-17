@@ -7,6 +7,10 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
+#ifndef VK_API_VERSION_1_4
+#error "nitpk requires Vulkan 1.4 headers (VK_API_VERSION_1_4)"
+#endif
+
 static_assert(sizeof(void*) == 8, "nitpk assumes 64-bit pointers");
 static_assert(VK_USE_64_BIT_PTR_DEFINES == 1, "direct extern handles assume 64-bit Vulkan handles");
 static_assert(sizeof(VkInstance) == sizeof(uint64_t));

@@ -50,6 +50,41 @@ int32_t shim_vk_instance_version(void* version_out)
   return result;
 }
 
+int32_t shim_vk_instance_extension_count(void* count_out)
+{
+  uint32_t count = 0;
+  const VkResult result = vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+
+  if (result == VK_SUCCESS) {
+    shim_vk_store_u32(count_out, count);
+  }
+
+  return result;
+}
+
+int32_t shim_vk_instance_extensions(void* count_io, void* out, uint64_t out_bytes)
+{
+  uint32_t count = shim_vk_load_u32(count_io);
+  const uint64_t needed
+      = (uint64_t)count * sizeof(VkExtensionProperties) + alignof(VkExtensionProperties) - 1;
+  if (out_bytes < needed) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+
+  VkExtensionProperties* aligned = shim_vk_align_ptr(out, alignof(VkExtensionProperties));
+  const VkResult result = vkEnumerateInstanceExtensionProperties(nullptr, &count, aligned);
+
+  if (result == VK_SUCCESS || result == VK_INCOMPLETE) {
+    if (aligned != out) {
+      memmove(out, aligned, (size_t)count * sizeof(VkExtensionProperties));
+    }
+
+    shim_vk_store_u32(count_io, count);
+  }
+
+  return result;
+}
+
 int32_t shim_vk_create_instance(uint32_t version, const uint8_t* ext_bytes, uint64_t ext_len,
                                 uint32_t ext_count, void* out)
 {
@@ -156,30 +191,25 @@ void shim_vk_physical_properties(uint64_t physical, void* out)
 
 void shim_vk_device_features(uint64_t physical, void* out)
 {
-  VkPhysicalDeviceHostQueryResetFeatures host_reset = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES,
+  VkPhysicalDeviceVulkan12Features core12 = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
   };
-  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-    .pNext = &host_reset,
-  };
-  VkPhysicalDeviceVulkan13Features core = {
+  VkPhysicalDeviceVulkan13Features core13 = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-    .pNext = &timeline,
+    .pNext = &core12,
   };
-
   VkPhysicalDeviceFeatures2 features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    .pNext = &core,
+    .pNext = &core13,
   };
 
   vkGetPhysicalDeviceFeatures2(VK_DISPATCH(VkPhysicalDevice, physical), &features);
 
   const struct shim_vk_features result = {
-    .rendering = core.dynamicRendering,
-    .sync = core.synchronization2,
-    .timeline = timeline.timelineSemaphore,
-    .host_query_reset = host_reset.hostQueryReset,
+    .rendering = core13.dynamicRendering,
+    .sync = core13.synchronization2,
+    .timeline = core12.timelineSemaphore,
+    .host_query_reset = core12.hostQueryReset,
   };
 
   memcpy(out, &result, sizeof(result));
@@ -358,26 +388,22 @@ int32_t shim_vk_create_device(uint64_t physical, const void* config_in, const ui
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
     .swapchainMaintenance1 = config.features.swapchain_maintenance1,
   };
-  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+  VkPhysicalDeviceVulkan12Features core12 = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
     .pNext = config.features.swapchain_maintenance1 ? &maintenance : nullptr,
+    .hostQueryReset = config.features.host_query_reset,
     .timelineSemaphore = config.features.timeline,
   };
-  const VkPhysicalDeviceVulkan13Features core = {
+  const VkPhysicalDeviceVulkan13Features core13 = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-    .pNext = &timeline,
+    .pNext = &core12,
     .synchronization2 = config.features.sync,
     .dynamicRendering = config.features.rendering,
-  };
-  const VkPhysicalDeviceHostQueryResetFeatures host_reset = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES,
-    .pNext = (void*)&core,
-    .hostQueryReset = config.features.host_query_reset,
   };
 
   const VkDeviceCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    .pNext = config.features.host_query_reset ? (const void*)&host_reset : (const void*)&core,
+    .pNext = &core13,
     .queueCreateInfoCount = queue_count,
     .pQueueCreateInfos = queues,
     .enabledExtensionCount = config.ext_count,

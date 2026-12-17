@@ -31,11 +31,14 @@ const NOT_READY: i32 = 1;
 const TIMEOUT: i32 = 2;
 const INCOMPLETE: i32 = 5;
 const ERROR_INITIALIZATION_FAILED: i32 = -3;
+const ERROR_EXTENSION_NOT_PRESENT: i32 = -7;
+const ERROR_INCOMPATIBLE_DRIVER: i32 = -9;
 const SUBOPTIMAL: i32 = 1000001003;
 const OUT_OF_DATE: i32 = -1000001004;
 const SURFACE_LOST: i32 = -1000000000;
 
 const API_1_3: u32 = (1 << 22) | (3 << 12);
+const API_1_4: u32 = (1 << 22) | (4 << 12);
 
 const FORMAT_RGBA8_UNORM: i32 = 37;
 const FORMAT_BGRA8_UNORM: i32 = 44;
@@ -149,17 +152,85 @@ const SAMPLE_READ = Scope {
   ACCESS_SAMPLED_READ
 };
 
-// Checks for Vulkan 1.3 or later in the standard API variant.
+// Packs a Vulkan API version word from variant, major, minor, and patch components.
 //
 // **Parameters**
 //
-// - `version` — Packed Vulkan API version.
+// - `variant`: API variant bits (0 for standard Vulkan).
+// - `major`: Major API version.
+// - `minor`: Minor API version.
+// - `patch`: Patch API version.
 //
 // **Returns**
 //
-// `true` for a supported version, `false` otherwise.
-fn supports_1_3(version: u32) -> bool {
-  (version >> 29) == 0 && version >= API_1_3
+// Packed 32-bit Vulkan API version word.
+fn make_api_version(variant: u32, major: u32, minor: u32, patch: u32) -> u32 {
+  ((variant & 0x7) << 29) | ((major & 0x7f) << 22) | ((minor & 0x3ff) << 12) | (patch & 0xfff)
+}
+
+// Extracts the API variant field from a packed Vulkan version word.
+//
+// **Parameters**
+//
+// - `version`: Packed Vulkan API version.
+//
+// **Returns**
+//
+// 3-bit API variant (0 for standard Vulkan).
+fn api_variant(version: u32) -> u32 {
+  version >> 29
+}
+
+// Extracts the major version field from a packed Vulkan version word.
+//
+// **Parameters**
+//
+// - `version`: Packed Vulkan API version.
+//
+// **Returns**
+//
+// 7-bit major API version.
+fn api_major(version: u32) -> u32 {
+  (version >> 22) & 0x7f
+}
+
+// Extracts the minor version field from a packed Vulkan version word.
+//
+// **Parameters**
+//
+// - `version`: Packed Vulkan API version.
+//
+// **Returns**
+//
+// 10-bit minor API version.
+fn api_minor(version: u32) -> u32 {
+  (version >> 12) & 0x3ff
+}
+
+// Extracts the patch version field from a packed Vulkan version word.
+//
+// **Parameters**
+//
+// - `version`: Packed Vulkan API version.
+//
+// **Returns**
+//
+// 12-bit patch API version.
+fn api_patch(version: u32) -> u32 {
+  version & 0xfff
+}
+
+// Checks for Vulkan 1.4 or later in the standard API variant.
+//
+// **Parameters**
+//
+// - `version`: Packed Vulkan API version.
+//
+// **Returns**
+//
+// `true` for a supported Vulkan 1.4+ standard-variant version, `false` otherwise.
+fn supports_1_4(version: u32) -> bool {
+  api_variant(version) == 0 && version >= API_1_4
 }
 
 // Borrows the text in a fixed-size Vulkan property.

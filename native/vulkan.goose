@@ -1,4 +1,4 @@
-// Vulkan 1.3 loader bindings and ABI adapters.
+// Vulkan 1.4 loader bindings and ABI adapters.
 namespace vulkan;
 
 import .vulkan.commands;

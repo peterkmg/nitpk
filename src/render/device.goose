@@ -105,13 +105,15 @@ fn enumerate_devices(instance: vk::Instance, devices: vk::PhysicalDevice[>..]&) 
 //
 // **Parameters**
 //
-// - `physical` — Candidate physical device.
-// - `surface` — Required presentation target, or zero for offscreen use.
+// - `physical`: Candidate physical device.
+// - `surface`: Required presentation target, or zero for offscreen use.
+// - `reject`: Set to `NoGraphicsQueue` or `NoPresentQueue` when no family qualifies.
 //
 // **Returns**
 //
-// Index of the first graphics family, or -1 if unavailable.
-fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i64 {
+// Index of the first qualifying graphics family, or -1 if unavailable.
+fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface, reject: DeviceReject&) -> i64 {
+  reject = DeviceReject.NoGraphicsQueue;
   var count: u32 = 0;
   vk::queue_family_count(physical, count);
 
@@ -125,12 +127,19 @@ fn find_graphics_family(physical: vk::PhysicalDevice, surface: vk::Surface) -> i
 
   for i in count as i64 {
     if (flags[i] & vk::QUEUE_GRAPHICS) == 0 { continue; }
-    if surface == 0 { return i; }
+    if surface == 0 {
+      reject = DeviceReject.None;
+      return i;
+    }
 
+    reject = DeviceReject.NoPresentQueue;
     var supported: u32 = 0;
 
     let status = vk::surface_support(physical, i as u32, surface, supported);
-    if status == vk::SUCCESS && supported != 0 { return i; }
+    if status == vk::SUCCESS && supported != 0 {
+      reject = DeviceReject.None;
+      return i;
+    }
   }
 
   return -1;
@@ -198,7 +207,7 @@ fn open_device(
   return open_device_with(device, display, window, req);
 }
 
-// Opens a Vulkan 1.3 device with explicit optional queue and extension requests.
+// Opens a Vulkan 1.4 device with explicit optional queue and extension requests.
 fn open_device_with(device: Device&, display: u64, window: u64, req: const DeviceRequests&) -> bool {
   guard device.instance == 0 && (display == 0) == (window == 0) else { return false; }
 
@@ -206,15 +215,23 @@ fn open_device_with(device: Device&, display: u64, window: u64, req: const Devic
   var version: u32 = 0;
 
   guard check_result("vkEnumerateInstanceVersion", vk::instance_version(version)) else { return false; }
-  guard vk::supports_1_3(version) else {
-    log::error("render", "Vulkan 1.3 loader required");
-    return false;
-  }
+  guard check_loader_version(version) else { return false; }
 
   var ext_bytes: u8[>..] = [];
   var ext_count: u32 = 0;
 
   if nested != 0 {
+    var inst_exts: vk::Extension[>..] = [];
+    guard enumerate_instance_extensions(inst_exts) else { return false; }
+
+    let missing = find_missing_wsi_instance_ext(inst_exts);
+    guard missing.len == 0 else {
+      log::error("render", "missing required Wayland WSI instance extension") {
+        it.str("extension", missing);
+      };
+      return false;
+    }
+
     vk::append_extension(ext_bytes, vk::EXT_KHR_SURFACE);
     vk::append_extension(ext_bytes, vk::EXT_KHR_WAYLAND_SURFACE);
     vk::append_extension(ext_bytes, vk::EXT_KHR_GET_SURFACE_CAPABILITIES_2);
@@ -222,7 +239,7 @@ fn open_device_with(device: Device&, display: u64, window: u64, req: const Devic
     ext_count = 4;
   }
 
-  let status = vk::create_instance(vk::API_1_3, ext_bytes, ext_count, device.instance);
+  let status = vk::create_instance(vk::API_1_4, ext_bytes, ext_count, device.instance);
   guard check_result("vkCreateInstance", status) else { return false; }
 
   // unwind partial instance and surface handles if surface creation or device selection fails
@@ -258,44 +275,6 @@ fn init_device_timestamps(
   };
 }
 
-// Prepares device extension names and optional calibrated timestamp flags for a candidate GPU.
-fn prepare_device_extensions(
-  device: const Device&,
-  physical: vk::PhysicalDevice,
-  features: vk::Features&,
-  calibrate: bool,
-  dev_ext_bytes: u8[>..]&,
-  cal_is_khr: bool&,
-) -> u32, bool, bool {
-  var dev_ext_count: u32 = 0;
-
-  if device.surface != 0 {
-    var config = vk::SwapchainConfig {};
-    guard has_present_fences(physical) && surface_config(physical, device.surface, 1, 1, config) else {
-      return 0, false, false;
-    }
-
-    features.swapchain_maintenance1 = 1;
-    vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN);
-    vk::append_extension(dev_ext_bytes, vk::EXT_KHR_SWAPCHAIN_MAINTENANCE_1);
-    dev_ext_count = 2;
-  }
-
-  var use_calibrated = false;
-  if calibrate {
-    use_calibrated = probe_calibrated_timestamps(device.instance, physical, cal_is_khr);
-    if use_calibrated {
-      vk::append_extension(
-        dev_ext_bytes,
-        if cal_is_khr { vk::EXT_KHR_CALIBRATED_TIMESTAMPS } else { vk::EXT_EXT_CALIBRATED_TIMESTAMPS },
-      );
-      dev_ext_count += 1;
-    }
-  }
-
-  return dev_ext_count, use_calibrated, true;
-}
-
 // Populates queues, optional SYNC_FD entry point, memory flags, and logs the opened GPU.
 fn finish_open_physical(
   device: Device&,
@@ -318,53 +297,69 @@ fn finish_open_physical(
   }
   device.memory_count = vk::memory_type_flags(physical, device.memory_flags);
 
-  log::info("render", "opened Vulkan device") {
+  log::info("render", "opened Vulkan 1.4 device") {
     it.str("gpu", vk::property_text(props.name))
     .str("driver", vk::property_text(props.driver))
     .str("version", vk::property_text(props.info))
+    .uint("api_major", vk::api_major(props.version))
+    .uint("api_minor", vk::api_minor(props.version))
+    .uint("api_patch", vk::api_patch(props.version))
     .uint("family", device.family)
     .uint("transfer", device.transfer)
+    .flag("wsi", device.surface != 0)
     .flag("sync_fd", device.sync_fd_supported);
   };
 }
 
-// Opens one candidate physical device if it meets Vulkan 1.3 and optional DMA/SYNC_FD requirements.
-fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const DeviceRequests&) -> bool {
+// Opens one candidate physical device if it meets Vulkan 1.4, optional WSI, and queue requirements.
+fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const DeviceRequests&) -> DeviceReject {
   var props = vk::Properties {};
   vk::physical_properties(physical, props);
-  guard vk::supports_1_3(props.version) else { return false; }
+  guard vk::supports_1_4(props.version) else { return skip_device(props, DeviceReject.ApiVersion); }
 
   var features = vk::Features {};
   vk::device_features(physical, features);
-  guard features.rendering != 0 && features.sync != 0 else { return false; }
-  guard !req.timeline || features.timeline != 0 else { return false; }
+  let core_reject = evaluate_core_caps(props.version, features, req.timeline);
+  guard core_reject == DeviceReject.None else { return skip_device(props, core_reject); }
   if !req.timeline { features.timeline = 0; }
 
   var width: u32 = 0;
   var height: u32 = 0;
   let want_dma = req.enable_dma && device.surface == 0;
   let spec = if want_dma { PACKED_TARGET } else { OFFSCREEN };
-  guard vk::image_limits(physical, spec.format, spec.usage, width, height) == vk::SUCCESS else { return false; }
+  guard vk::image_limits(physical, spec.format, spec.usage, width, height) == vk::SUCCESS else {
+    return skip_device(props, DeviceReject.UnsupportedImageFormat);
+  }
 
-  let family = find_graphics_family(physical, device.surface);
-  guard family >= 0 else { return false; }
+  var queue_reject = DeviceReject.None;
+  let family = find_graphics_family(physical, device.surface, queue_reject);
+  guard family >= 0 else { return skip_device(props, queue_reject); }
+
+  var extensions: vk::Extension[>..] = [];
+  guard enumerate_device_extensions(physical, extensions) else {
+    return skip_device(props, DeviceReject.ExtensionQueryFailed);
+  }
+
+  var dev_ext_bytes: u8[>..] = [];
+  var dev_ext_count: u32 = 0;
+  let wsi_reject = prepare_wsi_device(device.surface, physical, extensions, features, dev_ext_bytes, dev_ext_count);
+  guard wsi_reject == DeviceReject.None else { return skip_device(props, wsi_reject); }
 
   var valid_bits: u32 = 0;
   let _ = vk::queue_timestamp_bits(physical, family as u32, valid_bits);
 
-  var dev_ext_bytes: u8[>..] = [];
   var cal_is_khr = false;
   let want_cal = req.calibrate && valid_bits > 0 && props.timestamp_period > 0.0;
-  var dev_ext_count, use_calibrated, ext_ok =
-    prepare_device_extensions(device, physical, features, want_cal, dev_ext_bytes, cal_is_khr);
-  guard ext_ok else { return false; }
+  let use_calibrated = want_cal && probe_calibrated_timestamps(device.instance, physical, extensions, cal_is_khr);
+  if use_calibrated {
+    let cal_ext = if cal_is_khr { vk::EXT_KHR_CALIBRATED_TIMESTAMPS } else { vk::EXT_EXT_CALIBRATED_TIMESTAMPS };
+    vk::append_extension(dev_ext_bytes, cal_ext);
+    dev_ext_count += 1;
+  }
 
   let transfer = if want_dma && family == 0 && valid_bits == 64 { probe_transfer_family(physical) } else { 0 };
-  let use_sync_fd = if req.enable_sync_fd && device.surface == 0 {
-    probe_sync_fd_ext(physical, dev_ext_bytes, dev_ext_count)
-  } else {
-    false
-  };
+  let use_sync_fd = req.enable_sync_fd && device.surface == 0 &&
+    probe_sync_fd_ext(physical, extensions, dev_ext_bytes, dev_ext_count);
 
   let cfg = vk::DeviceConfig {
     family: family as u32,
@@ -373,25 +368,49 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
     transfer: transfer
   };
   let result = vk::create_device_with(physical, cfg, dev_ext_bytes, device.handle);
-  guard check_result("vkCreateDevice", result) else { return false; }
+  guard check_result("vkCreateDevice", result) else { return skip_device(props, DeviceReject.DeviceCreateFailed); }
 
   device.max_width = min(width, props.framebuffer_width);
   device.max_height = min(height, props.framebuffer_height);
   device.host_query_reset = features.host_query_reset != 0;
   init_device_timestamps(device, valid_bits, props.timestamp_period, use_calibrated, cal_is_khr);
   finish_open_physical(device, physical, props, family as u32, transfer, use_sync_fd);
-  return true;
+  return DeviceReject.None;
+}
+
+// Evaluates candidate physical devices in order, skipping unsuitable entries until one opens.
+//
+// **Parameters**
+//
+// - `devices`: Enumerated physical device handles.
+// - `TryOpen`: Compile-time per-device probe returning `DeviceReject.None` on open or a skip reason.
+//
+// **Returns**
+//
+// `true` as soon as a candidate opens, `false` after logging a summary when none qualify.
+fn select_device_from<TryOpen>(devices: const vk::PhysicalDevice[:]) -> bool {
+  var last_reject = DeviceReject.None;
+
+  for physical in devices {
+    let status = TryOpen(physical);
+    if status == DeviceReject.None { return true; }
+    last_reject = status;
+  }
+
+  log::error("render", "no compatible Vulkan 1.4 graphics device") {
+    it.int("candidates", devices.len).str("last_reason", reject_reason(last_reject));
+  };
+  return false;
 }
 
 // Selects a graphics queue and checks presentation on the actual parent surface.
 fn select_device(device: Device&, req: const DeviceRequests&) -> bool {
   var devices: vk::PhysicalDevice[>..] = [];
   guard enumerate_devices(device.instance, devices) else { return false; }
-  for physical in devices {
-    if try_open_physical(device, physical, req) { return true; }
-  }
-  log::error("render", "no compatible Vulkan 1.3 graphics device");
-  return false;
+
+  return select_device_from(devices) {
+    physical => try_open_physical(device, physical, req)
+  };
 }
 
 // Releases a device after the caller has retired its work and destroyed all child resources.
