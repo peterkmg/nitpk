@@ -8,6 +8,12 @@ import native.linux;
 import src.geom.geom;
 import src.log.log;
 
+// Direct copy scheduling policy owned by Goose (passed into zero-policy native copy shims).
+const DIRECT_PARALLEL_MIN_BYTES: i64 = 512 * 1024;
+const DIRECT_PARALLEL_STRIP_ROWS: i64 = 30;
+const DIRECT_MAX_DIM: i32 = 16384;
+const DIRECT_MAX_STRIDED_PREAD_ROWS: i32 = 4096;
+
 // Outcome of attempting direct in-thread ingestion into a renderer-owned staging slot.
 enum DirectCopyOutcome {
   Direct,
@@ -80,23 +86,30 @@ fn compute_direct_repair_bbox(
 }
 
 // Selects an idle direct slot, preferring one that already holds the surface's previous revision
-// for 1-revision partial repair, otherwise preferring an unreferenced idle slot.
+// with exclusive ownership for 1-revision partial repair, otherwise preferring an unreferenced idle slot.
 fn select_direct_slot(state: State&, surface_handle: Handle, copy_bytes: i64) -> i32 {
   let surface = live_slot(state.surfaces, surface_handle);
   let target_rev = if surface { surface.commit_seq } else { 0 };
+  let prev_exclusive = if surface {
+    let prev = live_slot(state.shm_images, surface.image);
+    prev && prev.ref_count == 1
+  } else {
+    false
+  };
 
   var empty_slot: i32 = -1;
   var same_surface_slot: i32 = -1;
   for i in DIRECT_SLOT_COUNT {
     let slot .= state.direct_slots.slots[i];
     if slot.addr == 0 || slot.in_flight || slot.capacity < copy_bytes { continue; }
-    if is_set(slot.surface) && same_handle(slot.surface, surface_handle) && slot.revision == target_rev {
-      return i as i32;
+    if prev_exclusive && slot.live_refs <= 1 &&
+      is_set(slot.surface) && same_handle(slot.surface, surface_handle) && slot.revision == target_rev {
+        return i as i32;
     }
     if slot.live_refs == 0 && empty_slot < 0 {
       empty_slot = i as i32;
-    } else if is_set(slot.surface) && same_handle(slot.surface, surface_handle) &&
-      slot.live_refs <= 1 && same_surface_slot < 0 {
+    } else if prev_exclusive && slot.live_refs <= 1 &&
+      is_set(slot.surface) && same_handle(slot.surface, surface_handle) && same_surface_slot < 0 {
         same_surface_slot = i as i32;
     }
   }
@@ -112,26 +125,36 @@ fn copy_rc_status(rc: i32) -> ShmCopyStatus {
   return ShmCopyStatus.ReadError;
 }
 
+// Chooses work-stealing strip height when copy volume warrants parallel helpers.
+fn parallel_strip_rows(rows: i64, row_bytes: i64) -> i64 {
+  if rows * row_bytes >= DIRECT_PARALLEL_MIN_BYTES && rows >= DIRECT_PARALLEL_STRIP_ROWS * 2 {
+    return DIRECT_PARALLEL_STRIP_ROWS;
+  }
+  return 0;
+}
+
 // Runs the guarded mapped or positional pixel copy into `job.dst_addr`.
 fn run_direct_copy(job: const DirectCopyJob&) -> i32, i64 {
   let repair = job.repair;
   let buf = job.buf;
   if repair.width > 0 && repair.height > 0 {
+    let repair_row_bytes: i64 = repair.width * SHM_BYTES_PER_PIXEL;
     let src_off = buf.offset + (repair.y as i64) * buf.stride + repair.x * SHM_BYTES_PER_PIXEL;
     let dst_off = repair.y * job.row_bytes + repair.x * SHM_BYTES_PER_PIXEL;
     let layout = linux::ShmRectLayout {
-      row_bytes: repair.width * SHM_BYTES_PER_PIXEL,
+      row_bytes: repair_row_bytes,
       src_stride: buf.stride,
       rows: repair.height,
       dst_stride: job.row_bytes,
       opaque: job.opaque_flag,
+      strip_rows: parallel_strip_rows(repair.height, repair_row_bytes),
     };
     let rc = if job.map_addr != 0 && job.map_len >= job.end_offset {
       linux::copy_shm_rect(job.map_addr, job.map_len, src_off, job.dst_addr + dst_off as u64, layout)
     } else {
       linux::pread_shm_rect(job.fd, src_off, job.dst_addr + dst_off as u64, layout)
     };
-    return rc, (repair.width as i64) * repair.height * SHM_BYTES_PER_PIXEL;
+    return rc, repair_row_bytes * repair.height;
   }
 
   let layout = linux::ShmRectLayout {
@@ -140,6 +163,7 @@ fn run_direct_copy(job: const DirectCopyJob&) -> i32, i64 {
     rows: buf.height,
     dst_stride: job.row_bytes,
     opaque: job.opaque_flag,
+    strip_rows: parallel_strip_rows(buf.height, job.row_bytes),
   };
   let rc = if job.map_addr != 0 && job.map_len >= job.end_offset {
     linux::copy_shm_rect(job.map_addr, job.map_len, buf.offset, job.dst_addr, layout)
@@ -232,6 +256,13 @@ fn resolve_direct_target(
     return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok;
   }
 
+  // avoid mutating a direct staging slot if frame-callback batch limits will reject this commit
+  let surf = live_slot(state.surfaces, surface_handle);
+  if surf && surf.pending_frame_cbs.len > 0 &&
+    (surf.batch_count >= MAX_SURFACE_FRAME_BATCHES || state.live_frame_batches >= MAX_FRAME_BATCHES) {
+      return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok;
+  }
+
   let buf_entry = live_slot(state.shm_buffers, buffer_handle);
   guard buf_entry else { return DirectCopyOutcome.Failed, ShmCopyStatus.InvalidBuffer; }
   target.buf = buf_entry;
@@ -247,7 +278,14 @@ fn resolve_direct_target(
 
   target.row_bytes = target.buf.width * SHM_BYTES_PER_PIXEL;
   target.copy_bytes = target.row_bytes * target.buf.height;
-  if target.copy_bytes > DIRECT_MAX_BYTES { return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok; }
+  if target.copy_bytes > DIRECT_MAX_BYTES || target.buf.width > DIRECT_MAX_DIM || target.buf.height > DIRECT_MAX_DIM {
+    return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok;
+  }
+  // avoid unbounded per-row positional reads on the dispatch thread for hostile tall strided buffers
+  if backing.map_addr == 0 && target.buf.stride != target.row_bytes &&
+    target.buf.height > DIRECT_MAX_STRIDED_PREAD_ROWS {
+      return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok;
+  }
 
   target.slot_idx = select_direct_slot(state, surface_handle, target.copy_bytes);
   if target.slot_idx < 0 { return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok; }

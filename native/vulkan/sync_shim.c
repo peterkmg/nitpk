@@ -208,3 +208,8 @@ int32_t shim_vk_submit_ex(uint64_t queue, const void* desc_in)
 
   return vkQueueSubmit2(VK_DISPATCH(VkQueue, queue), 1, &info, VK_HANDLE(VkFence, d.fence));
 }
+
+int32_t shim_vk_queue_wait_idle(uint64_t queue)
+{
+  return vkQueueWaitIdle(VK_DISPATCH(VkQueue, queue));
+}

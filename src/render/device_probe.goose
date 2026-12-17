@@ -52,17 +52,21 @@ fn probe_calibrated_timestamps(instance: vk::Instance, physical: vk::PhysicalDev
   return false;
 }
 
-// Probes an optional dedicated transfer-only DMA queue family with 64-bit timestamps.
+// Probes an optional dedicated transfer-only DMA queue family with 64-bit timestamps and (1,1,1) granularity.
 fn probe_transfer_family(physical: vk::PhysicalDevice) -> u32 {
   var count: u32 = 0;
   var flags: u32[>..] = [];
   var bits: u32 = 0;
+  var gran: u32[3] = [0; 3];
   vk::queue_family_count(physical, count);
   guard count > 1 && vk::queue_family_flags(physical, count, flags) == vk::SUCCESS else { return 0; }
 
   for i in 1..(count as i64) {
-    if (flags[i] & 7) == 4 && vk::queue_timestamp_bits(physical, i as u32, bits) == vk::SUCCESS && bits == 64 {
-      return i as u32;
+    if (flags[i] & 7) == 4 &&
+      vk::queue_timestamp_bits(physical, i as u32, bits) == vk::SUCCESS && bits == 64 &&
+      vk::queue_transfer_granularity(physical, i as u32, gran) == vk::SUCCESS &&
+      gran[0] == 1 && gran[1] == 1 && gran[2] == 1 {
+        return i as u32;
     }
   }
   return 0;

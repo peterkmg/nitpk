@@ -250,6 +250,31 @@ int32_t shim_vk_queue_timestamp_bits(uint64_t physical, uint32_t family, void* c
   return VK_SUCCESS;
 }
 
+int32_t shim_vk_queue_transfer_granularity(uint64_t physical, uint32_t family, void* count_io,
+                                           void* scratch, uint64_t scratch_bytes, void* out_extent)
+{
+  uint32_t count = shim_vk_load_u32(count_io);
+  const uint64_t needed
+      = (uint64_t)count * sizeof(VkQueueFamilyProperties) + alignof(VkQueueFamilyProperties) - 1;
+  if (scratch_bytes < needed || family >= count) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+
+  VkQueueFamilyProperties* families = shim_vk_align_ptr(scratch, alignof(VkQueueFamilyProperties));
+  vkGetPhysicalDeviceQueueFamilyProperties(VK_DISPATCH(VkPhysicalDevice, physical), &count,
+                                           families);
+
+  uint32_t ext[3] = { 0, 0, 0 };
+  if (family < count) {
+    ext[0] = families[family].minImageTransferGranularity.width;
+    ext[1] = families[family].minImageTransferGranularity.height;
+    ext[2] = families[family].minImageTransferGranularity.depth;
+  }
+  memcpy(out_extent, ext, sizeof(ext));
+  shim_vk_store_u32(count_io, count);
+  return VK_SUCCESS;
+}
+
 uint32_t shim_vk_memory_type_flags(uint64_t physical, void* out_flags)
 {
   VkPhysicalDeviceMemoryProperties props;

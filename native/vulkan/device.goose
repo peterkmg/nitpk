@@ -68,6 +68,10 @@ extern fn queue_timestamp_bits_raw(
   physical: PhysicalDevice, family: u32, count: u32&, scratch: u8&, scratch_bytes: u64, bits: u32&,
 ) -> i32 = "shim_vk_queue_timestamp_bits";
 
+extern fn queue_transfer_granularity_raw(
+  physical: PhysicalDevice, family: u32, count: u32&, scratch: u8&, scratch_bytes: u64, extent: u32[3]&,
+) -> i32 = "shim_vk_queue_transfer_granularity";
+
 extern fn memory_type_flags(physical: PhysicalDevice, flags: u32[32]&) -> u32 = "shim_vk_memory_type_flags";
 
 extern fn extension_count(physical: PhysicalDevice, count: u32&) -> i32 = "shim_vk_extension_count";
@@ -272,4 +276,26 @@ fn queue_timestamp_bits(physical: PhysicalDevice, family: u32, bits: u32&) -> i3
   var scratch: u8[>..] = [];
   scratch.resize(count * QUEUE_FAMILY_BYTES + 4, 0);
   return queue_timestamp_bits_raw(physical, family, count, scratch[0], scratch.len as u64, bits);
+}
+
+// Reads `minImageTransferGranularity` `(width, height, depth)` for a single queue family.
+//
+// **Parameters**
+//
+// - `physical` — Selected physical device.
+// - `family` — Queue family index to query.
+// - `extent` — Receives `[width, height, depth]` on success.
+//
+// **Returns**
+//
+// `SUCCESS` on completion, or an error code if the family is unavailable.
+fn queue_transfer_granularity(physical: PhysicalDevice, family: u32, extent: u32[3]&) -> i32 {
+  extent = [0; 3];
+  var count: u32 = 0;
+  queue_family_count(physical, count);
+  guard count > 0 && family < count else { return SUCCESS; }
+
+  var scratch: u8[>..] = [];
+  scratch.resize(count * QUEUE_FAMILY_BYTES + 4, 0);
+  return queue_transfer_granularity_raw(physical, family, count, scratch[0], scratch.len as u64, extent);
 }

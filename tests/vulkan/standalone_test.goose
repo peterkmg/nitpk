@@ -1,10 +1,11 @@
-// End-to-end Vulkan tests for single-thread StandaloneOutput DMA, overlap, and single-queue fallback.
+// End-to-end Vulkan tests for single-thread StandaloneOutput DMA, overlap, fallback, and teardown safety.
 namespace standalone_test;
 
 import slice_pool;
 
 import goosetest;
 import native.linux;
+import native.vulkan;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
@@ -12,6 +13,7 @@ import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.render.device;
 import src.render.standalone;
+import src.render.standalone_submit;
 import src.runtime.event_loop;
 import src.runtime.scheduler;
 import src.wire.server;
@@ -20,6 +22,8 @@ import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
 import tests.common.vulkan;
+
+namespace vk = vulkan;
 
 // Pairs Vulkan standalone output state with its runtime scheduler for concise test helpers.
 struct StandaloneLoop {
@@ -118,6 +122,15 @@ fn commit_buffer<C>(
   t.assert_true(linux::socket_write(peer.peer_fd, req));
 }
 
+// Sends an unchanged-buffer frame-callback commit (no new buffer attach).
+fn commit_unchanged_frame<C>(t: C&, peer: live::Peer&, surface: u32) {
+  let cb = live::alloc_id(peer);
+  var req: u8[>..] = [];
+  wl_req::req_surface_frame(req, surface, cb);
+  wl_req::req_surface_commit(req, surface);
+  t.assert_true(linux::socket_write(peer.peer_fd, req));
+}
+
 // Verifies one 4-byte pixel in `pixels` at offset `off` matches expected `(r, g, b, a)` for target format.
 fn assert_target_rgba<C>(t: C&, pixels: const u8[:], off: i64, is_bgra: bool, rgba: u8[4]) {
   if is_bgra {
@@ -154,7 +167,7 @@ fn create_format_buffers<C>(t: C&, peer: live::Peer&, fd: i32, w: i32) -> u32, u
   return xrgb, argb;
 }
 
-// Verifies full-frame XRGB, partial-damage patch, and ARGB8888 overlap readback on standalone output.
+// Verifies DMA full, VRAM patch, unchanged-buffer restore after DMA, and ARGB8888 overlap readback.
 fn verify_dma_frames<C>(
   t: C&,
   loop_ctx: StandaloneLoop&,
@@ -175,7 +188,6 @@ fn verify_dma_frames<C>(
   var peer = live::Peer {};
   defer live::close_fd(peer);
   let _ = live::attach_and_bind_shm(t, srv, rx, tx, state, peer);
-
   let surface = send_map_toplevel(t, peer);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
   let _ = live::drain(peer);
@@ -184,9 +196,13 @@ fn verify_dma_frames<C>(
   let fd = os_fd::make_memfd(t, bytes);
   defer linux::close_fd(fd);
   let xrgb_buf, argb_buf = create_format_buffers(t, peer, fd, w);
-
+  let is_bgra = device.dma != 0;
+  let existing = vk_harness::Control.Existing;
   var src: u8[>..] = [];
   src.resize(bytes, 0);
+  var rb: u8[>..] = [];
+  rb.resize(bytes, 0);
+
   fill_rect(src, w, geom::rect(0, 0, w, w), [30, 20, 10, 7]);
   t.assert_true(linux::pwrite_all(fd, src, 0));
   commit_buffer(t, peer, surface, xrgb_buf, geom::rect(0, 0, w, w), true);
@@ -194,11 +210,6 @@ fn verify_dma_frames<C>(
   let _ = live::drain(peer);
   t.assert_false(peer.has_error);
   t.assert_eq(1, out.serial);
-
-  let is_bgra = device.dma != 0;
-  let existing = vk_harness::Control.Existing;
-  var rb: u8[>..] = [];
-  rb.resize(bytes, 0);
   let _ = vk_harness::draw_and_read(t, device, out.targets[0], existing, rb);
   assert_target_rgba(t, rb, (4 * w + 4) * 4, is_bgra, [10, 20, 30, 255]);
 
@@ -209,8 +220,16 @@ fn verify_dma_frames<C>(
   let _ = live::drain(peer);
   t.assert_eq(2, out.serial);
   if is_bgra { t.assert_true(out.vram_copies >= 1); }
-
   let _ = vk_harness::draw_and_read(t, device, out.targets[1], existing, rb);
+  assert_target_rgba(t, rb, (4 * w + 4) * 4, is_bgra, [10, 20, 30, 255]);
+  assert_target_rgba(t, rb, (18 * w + 18) * 4, is_bgra, [99, 88, 77, 255]);
+
+  // Unchanged-buffer commit right after direct DMA must restore out.texture from out.saved.
+  commit_unchanged_frame(t, peer, surface);
+  pump_standalone(t, loop_ctx, srv, rx, tx, state);
+  let _ = live::drain(peer);
+  t.assert_eq(3, out.serial);
+  let _ = vk_harness::draw_and_read(t, device, out.targets[2], existing, rb);
   assert_target_rgba(t, rb, (4 * w + 4) * 4, is_bgra, [10, 20, 30, 255]);
   assert_target_rgba(t, rb, (18 * w + 18) * 4, is_bgra, [99, 88, 77, 255]);
 
@@ -219,16 +238,14 @@ fn verify_dma_frames<C>(
   commit_buffer(t, peer, surface, argb_buf, geom::rect(0, 0, w, w), false);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
   let _ = live::drain(peer);
-  t.assert_eq(3, out.serial);
-
-  let _ = vk_harness::draw_and_read(t, device, out.targets[2], existing, rb);
+  t.assert_eq(4, out.serial);
+  let _ = vk_harness::draw_and_read(t, device, out.targets[0], existing, rb);
   assert_target_rgba(t, rb, (10 * w + 10) * 4, is_bgra, [50, 100, 200, 255]);
-
   live::close_fd(peer);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
 }
 
-// Verifies full and partial-damage XRGB8888 frames on single-queue fallback (`device.dma == 0`).
+// Verifies full, partial-damage, and coalesced multi-commit readback on single-queue fallback.
 fn verify_fallback_frames<C>(
   t: C&,
   loop_ctx: StandaloneLoop&,
@@ -282,16 +299,23 @@ fn verify_fallback_frames<C>(
   let _ = vk_harness::draw_and_read(t, device, out.targets[0], existing, rb);
   assert_target_rgba(t, rb, (8 * w + 8) * 4, false, [180, 120, 60, 255]);
 
-  fill_rect(src, w, geom::rect(8, 8, 12, 12), [15, 25, 35, 1]);
+  // Two disjoint partial commits coalesced before latch must upload both rects without losing the first.
+  fill_rect(src, w, geom::rect(8, 8, 8, 8), [15, 25, 35, 1]);
   t.assert_true(linux::pwrite_all(fd, src, 0));
-  commit_buffer(t, peer, surface, buf, geom::rect(8, 8, 12, 12), false);
+  commit_buffer(t, peer, surface, buf, geom::rect(8, 8, 8, 8), false);
+  live::pump(t, srv, rx, tx, state);
+
+  fill_rect(src, w, geom::rect(40, 40, 8, 8), [200, 150, 100, 1]);
+  t.assert_true(linux::pwrite_all(fd, src, 0));
+  commit_buffer(t, peer, surface, buf, geom::rect(40, 40, 8, 8), false);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
   let _ = live::drain(peer);
   t.assert_eq(2, out.serial);
 
   let _ = vk_harness::draw_and_read(t, device, out.targets[1], existing, rb);
   assert_target_rgba(t, rb, 0, false, [180, 120, 60, 255]);
-  assert_target_rgba(t, rb, (12 * w + 12) * 4, false, [35, 25, 15, 255]);
+  assert_target_rgba(t, rb, (10 * w + 10) * 4, false, [35, 25, 15, 255]);
+  assert_target_rgba(t, rb, (42 * w + 42) * 4, false, [100, 150, 200, 255]);
 
   live::close_fd(peer);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
@@ -356,4 +380,50 @@ fn test_standalone_single_queue_fallback_readback(t: goosetest::Test&) {
   verify_fallback_frames(t, loop_ctx, srv, rx, tx, state);
   t.assert_eq(0, state.shm.live_fds);
   t.assert_eq(0, state.shm.total_copy_bytes);
+}
+
+// Verifies idempotent double-close, reopen, surviving direct-image detachment, and overlap fault recovery.
+fn test_standalone_reopen_and_overlap_fault(t: goosetest::Test&) {
+  var device = render::Device {};
+  t.assert_true(render::open_standalone_device(device, true));
+  defer render::close_device(device);
+
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  live::init_server(t, srv, true);
+  defer live::teardown_server(srv, rx, tx, state);
+
+  var out = render::StandaloneOutput {};
+  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
+  render::close_standalone_output(device, out, srv.epfd, state);
+  // Second close must be a safe no-op and leave `out` ready for reopen.
+  render::close_standalone_output(device, out, srv.epfd, state);
+  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
+  defer render::close_standalone_output(device, out, srv.epfd, state);
+
+  if device.dma != 0 {
+    let changed, tex_ok = render::ensure_standalone_texture(device, out, 64, 64, core::ShmFormat.Argb8888);
+    t.assert_true(changed && tex_ok);
+    var frame = render::StandaloneFrame {
+      src_buf: out.direct[0].buffer,
+      direct_slot: 0,
+      img_format: core::ShmFormat.Argb8888,
+      idx: 0,
+      full_bytes: 64 * 64 * 4,
+      covers_target: true,
+      ..
+    };
+    frame.snapshot.bounds = geom::rect(0, 0, 64, 64);
+    var outcome = render::SubmitOutcome {};
+    // Accept the DMA submission on device.dma, then inject failure on device.queue.
+    let ok = render::submit_standalone_overlap(device, out, frame, false, false, outcome) {
+      q,
+      desc => if q == device.dma { vk::submit_ex(q, desc) } else { -1 as i32 }
+    };
+    t.assert_false(ok);
+  }
 }

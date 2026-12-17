@@ -34,23 +34,27 @@ root struct StandaloneOutput {
   replay_pool: vk::CommandPool = 0,
   replay_cmds: vk::CommandBuffer[6] = [0; 6],
   replay_valid: bool[6] = [false; 6],
-  tex_dma_cmds: vk::CommandBuffer[2] = [0; 2],
-  tex_dma_valid: bool[2] = [false; 2],
-  gfx_replay_pool: vk::CommandPool = 0,
-  gfx_replay_cmds: vk::CommandBuffer[3] = [0; 3],
-  gfx_replay_valid: bool[3] = [false; 3],
-  gfx_replay_cov: Coverage[3] = [Coverage {}; 3],
   query_pool: vk::QueryPool = 0,
   rendered: vk::Fence = 0,
   dma_done_sem: vk::Semaphore = 0,
   ep_sem: vk::Semaphore = 0,
+  ep_sem_dirty: bool = false,
   sync_fd: i32 = -1,
   active_slot: i32 = -1,
   pin: core::Handle = core::Handle {},
   last: scene::Snapshot = scene::Snapshot {},
+  tex_surface: core::Handle = core::Handle {},
+  tex_image: core::Handle = core::Handle {},
+  tex_commit: u64 = 0,
+  tex_epoch: u64 = 0,
   saved: vk::Image = 0,
+  saved_surface: core::Handle = core::Handle {},
+  saved_image: core::Handle = core::Handle {},
   saved_commit: u64 = 0,
   saved_epoch: u64 = 0,
+  saved_width: u32 = 0,
+  saved_height: u32 = 0,
+  saved_format: core::ShmFormat = core::ShmFormat.Xrgb8888,
   epoch: u64 = 0,
   serial: u64 = 0,
   out_gen: u64 = 1,
@@ -101,6 +105,7 @@ fn open_standalone_device(device: Device&, enable_dma: bool = true) -> bool {
 fn open_standalone_output(
   device: const Device&, out: StandaloneOutput&, state: core::State&, width: u32, height: u32,
 ) -> bool {
+  guard !out.active else { return false; }
   guard width > 0 && height > 0 && width <= device.max_width && height <= device.max_height else {
     log::error("render", "offscreen dimensions exceed device limits") {
       it.uint("width", width).uint("height", height).uint("max_w", device.max_width).uint("max_h", device.max_height);
@@ -180,6 +185,15 @@ fn retire_standalone(
   let wait1 = if tracing { clock_ns() } else { 0 };
 
   out.submitted = false;
+  if out.ep_sem_dirty && out.ep_sem != 0 {
+    vk::destroy_semaphore(device.handle, out.ep_sem);
+    out.ep_sem = 0;
+    out.ep_sem_dirty = false;
+    if device.sync_fd_supported {
+      let _ = vk::create_export_semaphore(device.handle, out.ep_sem);
+    }
+  }
+
   if out.active_slot >= 0 && out.active_slot < core::DIRECT_SLOT_COUNT {
     state.direct_slots.slots[out.active_slot].in_flight = false;
     out.active_slot = -1;
@@ -231,32 +245,12 @@ fn prepare_standalone_frame(
     return false, true;
   }
 
-  let stage0 = if tracing { clock_ns() } else { 0 };
-  if !core::same_handle(frame.snapshot.image, out.last.image) {
-    if img.direct_slot >= 0 && img.direct_slot < core::DIRECT_SLOT_COUNT {
-      let slot = img.direct_slot as i64;
-      if !out.direct[slot].coherent {
-        let flushed = vk::flush_memory(device.handle, out.direct[slot].memory);
-        guard check_result("vkFlushMappedMemoryRanges", flushed) else { return false, false; }
-      }
-      frame.direct_slot = img.direct_slot;
-      frame.direct_opaque = img.direct_opaque;
-      frame.src_buf = out.direct[slot].buffer;
-    } else {
-      guard stage_fallback_image(device, out, state, img, img.byte_len) else { return false, false; }
-      frame.src_buf = out.fallback.buffer;
-    }
-    frame.upload_area = if img.damage_area.width > 0 {
-      img.damage_area
-    } else {
-      surface_upload_area(out.last, frame.snapshot, current.current.damage)
-    };
-  }
-  if tracing { out.trace.stage_ns = clock_ns() - stage0; }
-
   let changed, tex_ok = ensure_standalone_texture(device, out, img_width, img_height, frame.img_format);
   guard tex_ok else { return false, false; }
-  if changed { frame.upload_area = geom::Rect {}; }
+
+  let stage0 = if tracing { clock_ns() } else { 0 };
+  guard stage_standalone_source(device, out, state, frame, changed) else { return false, false; }
+  if tracing { out.trace.stage_ns = clock_ns() - stage0; }
 
   for i in 3 {
     let extent = geom::rect(0, 0, out.targets[i].width as i32, out.targets[i].height as i32);
@@ -356,7 +350,6 @@ fn service_standalone(
   } else {
     invalidate_replays(out);
     close_texture(device, out.texture);
-    out.saved = 0;
     for i in 3 { scene::reset_history(out.targets[i].history, 0); }
   }
 
@@ -402,7 +395,8 @@ fn service_standalone(
   return retire_standalone(device, out, srv.epfd, state, rt);
 }
 
-// Retires any in-flight GPU work, emits trace summary, clears direct slots, and frees resources.
+// Retires any in-flight GPU work, materializes surviving direct images, frees Vulkan resources,
+// and resets `out` to an empty state safe for repeated close or reopen.
 //
 // **Parameters**
 //
@@ -439,23 +433,26 @@ fn close_standalone_output(device: const Device&, out: StandaloneOutput&, epfd: 
     out.pin = core::Handle {};
   }
 
+  // detach or materialize surviving direct images before unmapping staging allocations
+  core::detach_direct_shm_images(state);
   for i in core::DIRECT_SLOT_COUNT { state.direct_slots.slots[i] = core::DirectSlot {}; }
   state.direct_slots.enabled = false;
 
   let handle = device.handle;
   if handle != 0 {
-    if log::frame_trace_enabled() {
+    if out.active && log::frame_trace_enabled() {
       if out.trace.active { out.trace_summary.frames_unresolved += 1; }
       emit_trace_summary(out.trace_summary);
-      out.trace = FrameTrace {};
     }
 
-    log::info("render", "command cache") {
-      it.uint("replays", out.replays)
-      .uint("copies", out.copies)
-      .uint("restores", out.restores)
-      .uint("vram_copies", out.vram_copies);
-    };
+    if out.active {
+      log::info("render", "command cache") {
+        it.uint("replays", out.replays)
+        .uint("copies", out.copies)
+        .uint("restores", out.restores)
+        .uint("vram_copies", out.vram_copies);
+      };
+    }
 
     if out.query_pool != 0 { vk::destroy_query_pool(handle, out.query_pool); }
     for i in core::DIRECT_SLOT_COUNT { close_direct_staging(device, out.direct[i]); }
@@ -465,12 +462,11 @@ fn close_standalone_output(device: const Device&, out: StandaloneOutput&, epfd: 
     close_pipeline(device, out.pipeline);
     vk::destroy_command_pool(handle, out.replay_pool);
     vk::destroy_command_pool(handle, out.dma_pool);
-    vk::destroy_command_pool(handle, out.gfx_replay_pool);
     vk::destroy_command_pool(handle, out.gfx_pool);
     vk::destroy_semaphore(handle, out.ep_sem);
     vk::destroy_semaphore(handle, out.dma_done_sem);
     vk::destroy_fence(handle, out.rendered);
   }
 
-  out.active = false;
+  reset_standalone_state(out);
 }

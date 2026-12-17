@@ -35,32 +35,35 @@ fn notify_ready(fd: i32, socket_name: const u8[:]) -> bool {
   return linux::write_fd(fd, line);
 }
 
-// Validates startup preconditions, acquires --ready-fd, opens the Wayland server, and notifies readiness.
-// Closes and unlinks the server if readiness notification fails so the caller never leaks resources.
+// Validates startup preconditions, acquires --ready-fd, and opens the Wayland server and optional nested worker.
+// Closes and unlinks the server if startup fails so the caller never leaks resources.
 //
 // **Parameters**
 //
 // - `srv` — Server state initialized with open epoll, signalfd, lock, and listening descriptors.
 // - `output` — Optional parent worker endpoint.
 // - `opts` — Parsed CLI options supplying socket_name and optional ready_fd.
+// - `ready_fd` — Receives the acquired `--ready-fd` descriptor (or `-1`) so the caller can signal readiness
+//   after any standalone GPU output initialization succeeds.
 //
 // **Returns**
 //
-// `true` if the server is listening and readiness was signaled.
+// `true` if the server is listening (caller must signal and close `ready_fd`).
 // `false` on any startup failure.
-fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Options&) -> bool {
-  var ready_fd: i32 = -1;
+fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Options&, ready_fd: i32&) -> bool {
+  ready_fd = -1;
+  var fd: i32 = -1;
   if opts.ready_fd >= 0 {
     // acquire --ready-fd before opening server descriptors so fd numbers cannot collide
-    ready_fd = linux::take_ready_fd(opts.ready_fd);
+    fd = linux::take_ready_fd(opts.ready_fd);
 
-    guard ready_fd >= 0 else {
+    guard fd >= 0 else {
       log::error("compositor", "invalid --ready-fd descriptor");
       return false;
     }
   }
 
-  defer linux::close_fd(ready_fd);
+  defer linux::close_fd(fd);
 
   var runtime_dir: u8[>..] = [];
 
@@ -97,16 +100,24 @@ fn start_server(srv: wire::Server&, output: nested::Output&, opts: const cli::Op
     parent_fd = -1;
   }
 
-  // tear down both the worker and server so startup failure leaks no resources
-  guard notify_ready(ready_fd, opts.socket_name) else {
+  ready_fd = fd;
+  fd = -1;
+  return true;
+}
+
+// Signals readiness and closes `ready_fd`, logging the listening socket on success.
+fn signal_ready(ready_fd: i32&, socket_name: const u8[:]) -> bool {
+  let fd = ready_fd;
+  ready_fd = -1;
+  defer linux::close_fd(fd);
+
+  guard notify_ready(fd, socket_name) else {
     log::error("compositor", "failed to signal readiness");
-    nested::stop(output);
-    wire::close_server(srv);
     return false;
   }
 
   log::info("compositor", "listening") {
-    it.str("socket", opts.socket_name);
+    it.str("socket", socket_name);
   };
 
   return true;
@@ -145,22 +156,27 @@ fn print_stats(srv: wire::Server&, state: core::State&) {
   );
 }
 
-// Runs the standalone single-thread Vulkan offscreen output directly inside the main epoll loop.
+// Runs the standalone single-thread Vulkan offscreen output directly inside the main epoll loop,
+// signaling `--ready-fd` only after GPU device and output initialization succeed.
 fn run_standalone(
   srv: wire::Server&,
   rx_pool: slice_pool<u8>&,
   tx_pool: slice_pool<u8>&,
   state: core::State&,
-  width: u32,
-  height: u32,
+  opts: const cli::Options&,
+  ready_fd: i32&,
 ) -> bool {
   var device = render::Device {};
   guard render::open_standalone_device(device) else { return false; }
   defer render::close_device(device);
 
   var out = render::StandaloneOutput {};
-  guard render::open_standalone_output(device, out, state, width, height) else { return false; }
+  guard render::open_standalone_output(device, out, state, opts.offscreen_width, opts.offscreen_height) else {
+    return false;
+  }
   defer render::close_standalone_output(device, out, srv.epfd, state);
+
+  guard signal_ready(ready_fd, opts.socket_name) else { return false; }
 
   let served = runtime::run_with_output(srv, rx_pool, tx_pool, state, -1, true) {
     s,
@@ -173,6 +189,24 @@ fn run_standalone(
   };
 
   return served;
+}
+
+// Runs the headless or nested event loop until shutdown.
+fn run_nested(
+  srv: wire::Server&,
+  rx_pool: slice_pool<u8>&,
+  tx_pool: slice_pool<u8>&,
+  state: core::State&,
+  output: nested::Output&,
+) -> bool {
+  let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
+
+  log::info("compositor", "shutting down") {
+    it.int("clients", srv.live_clients);
+  };
+
+  let stopped = nested::stop(output);
+  return served && stopped;
 }
 
 // Runs the full compositor lifecycle: parses CLI flags, allocates root I/O pools and state,
@@ -213,9 +247,11 @@ fn run() -> i32 {
 
   let ok = {
     var output = nested::Output {};
+    var ready_fd: i32 = -1;
 
     // startup failure exits immediately with status 1 without entering teardown
-    guard start_server(srv, output, opts) else { return 1; }
+    guard start_server(srv, output, opts, ready_fd) else { return 1; }
+    defer linux::close_fd(ready_fd);
 
     // tear down active clients before closing server so epoll and wire tables stay valid
     defer {
@@ -229,16 +265,12 @@ fn run() -> i32 {
     }
 
     if standalone_mode {
-      run_standalone(srv, rx_pool, tx_pool, state, opts.offscreen_width, opts.offscreen_height)
+      run_standalone(srv, rx_pool, tx_pool, state, opts, ready_fd)
+    } else if !signal_ready(ready_fd, opts.socket_name) {
+      let _ = nested::stop(output);
+      false
     } else {
-      let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
-
-      log::info("compositor", "shutting down") {
-        it.int("clients", srv.live_clients);
-      };
-
-      let stopped = nested::stop(output);
-      served && stopped
+      run_nested(srv, rx_pool, tx_pool, state, output)
     }
   };
 

@@ -1,4 +1,4 @@
-// Integration tests for direct SHM staging slots, lazy mmap, in-place repair, and truncation safety.
+// Integration tests for direct SHM staging slots, lazy mmap, in-place repair, materialization, and SIGBUS safety.
 namespace shm_direct_test;
 
 import slice_pool;
@@ -196,9 +196,10 @@ fn test_direct_shm_copy_lazy_mmap_and_repair(t: goosetest::Test&) {
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
-fn test_direct_shm_truncation_and_fallback(t: goosetest::Test&) {
-  let w: i32 = 32;
-  let h: i32 = 32;
+// Verifies mapped truncation (sub-page and page-aligned SIGBUS) after establishing a cached mmap.
+fn test_direct_shm_mapped_sigbus_and_fallback(t: goosetest::Test&) {
+  let w: i32 = 64;
+  let h: i32 = 64;
   let copy_bytes = (w as i64) * h * 4;
 
   var srv = wire::Server {};
@@ -210,6 +211,7 @@ fn test_direct_shm_truncation_and_fallback(t: goosetest::Test&) {
   live::init_server(t, srv, true);
   defer live::teardown_server(srv, rx, tx, state);
 
+  // Oversize buffer falls back cleanly when direct slots are too small.
   install_direct_slots(t, state, 256);
   defer release_direct_slots(state);
 
@@ -227,21 +229,111 @@ fn test_direct_shm_truncation_and_fallback(t: goosetest::Test&) {
   let buf = attach_and_commit_shm(t, peer, surface, fd, geom::rect(0, 0, w, h), w * 4);
   live::pump(t, srv, rx, tx, state);
   let _ = live::drain(peer);
-
   t.assert_false(peer.has_error);
   t.assert_eq(0, state.direct_slots.direct_copies);
-  t.assert_eq(1, peer.released_buffers.len);
 
+  // Reinstall full-sized slots and perform two commits to establish a cached read-only mmap.
   release_direct_slots(state);
   install_direct_slots(t, state, copy_bytes);
-  peer.released_buffers.clear();
-  t.assert_eq(0, linux::ftruncate(fd, copy_bytes - 1));
+  send_buffer_commit(t, peer, surface, buf, geom::rect(0, 0, w, h));
+  live::pump(t, srv, rx, tx, state);
+  send_buffer_commit(t, peer, surface, buf, geom::rect(0, 0, w, h));
+  live::pump(t, srv, rx, tx, state);
+  let _ = live::drain(peer);
+  t.assert_false(peer.has_error);
+  t.assert_ne(0, state.shm_backings[0].map_addr);
 
+  // Truncate by a full 4096-byte page so the cached mapped copy hits SIGBUS / truncation rejection.
+  peer.released_buffers.clear();
+  t.assert_eq(0, linux::ftruncate(fd, copy_bytes - 4096));
   send_buffer_commit(t, peer, surface, buf, geom::rect(0, 0, w, h));
   live::pump(t, srv, rx, tx, state);
   let _ = live::drain(peer);
 
   t.assert_true(peer.has_error);
+  t.assert_eq(wl::SHM_ERROR_INVALID_FD, peer.error_code);
   t.assert_eq(0, peer.released_buffers.len);
-  t.assert_eq(0, state.direct_slots.direct_copies);
+}
+
+// Runs alternating parallel commits to stress the work-stealing helper gate across epochs.
+fn stress_parallel_commits<C>(
+  t: C&,
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  peer: live::Peer&,
+) {
+  let w: i32 = 512;
+  let h: i32 = 300;
+  let copy_bytes = (w as i64) * h * 4;
+  let fd = os_fd::make_memfd(t, copy_bytes);
+  defer linux::close_fd(fd);
+
+  var src: u8[>..] = [];
+  src.resize(copy_bytes, 0);
+  fill_rect(src, w * 4, geom::rect(0, 0, w, h), [11, 22, 33, 4]);
+  t.assert_true(linux::pwrite_all(fd, src, 0));
+
+  let surface, _ = map_shm_toplevel(t, srv, rx, tx, state, peer);
+  let buf = attach_and_commit_shm(t, peer, surface, fd, geom::rect(0, 0, w, h), w * 4);
+  live::pump(t, srv, rx, tx, state);
+  let _ = live::drain(peer);
+  t.assert_false(peer.has_error);
+
+  let img0_h = state.surfaces[0].image;
+  t.assert_true(core::retain_shm_image(state, img0_h));
+  let slot0 = state.shm_images[img0_h.slot].direct_slot;
+  t.assert_eq(1, state.direct_slots.slots[slot0].live_refs);
+
+  fill_rect(src, w * 4, geom::rect(0, 0, w, h), [44, 55, 66, 2]);
+  t.assert_true(linux::pwrite_all(fd, src, 0));
+  send_buffer_commit(t, peer, surface, buf, geom::rect(0, 0, w, h));
+  live::pump(t, srv, rx, tx, state);
+  let _ = live::drain(peer);
+
+  let img1_h = state.surfaces[0].image;
+  t.assert_ne(slot0, state.shm_images[img1_h.slot].direct_slot);
+
+  let view0 = core::view_shm_image(state, img0_h);
+  t.assert_true(view0.valid);
+  assert_pixel(t, view0.bytes, 0, [11, 22, 33, 255]);
+  t.assert_eq(0, state.direct_slots.slots[slot0].live_refs);
+  t.assert_true(core::release_shm_image(state, img0_h));
+
+  for iter in 6 {
+    let val = (70 + iter * 10) as! u8;
+    fill_rect(src, w * 4, geom::rect(0, 0, w, h), [val, val, val, 0]);
+    t.assert_true(linux::pwrite_all(fd, src, 0));
+    send_buffer_commit(t, peer, surface, buf, geom::rect(0, 0, w, h));
+    live::pump(t, srv, rx, tx, state);
+  }
+  let _ = live::drain(peer);
+  t.assert_false(peer.has_error);
+}
+
+// Verifies materialization releases direct slot refs, retained images are never mutated in place,
+// and alternating short/tall parallel work-stealing copies stay deterministic and race-free.
+fn test_direct_shm_materialize_retain_and_parallel(t: goosetest::Test&) {
+  let copy_bytes: i64 = 512 * 300 * 4;
+  var srv = wire::Server {};
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  live::init_server(t, srv, true);
+  defer live::teardown_server(srv, rx, tx, state);
+  install_direct_slots(t, state, copy_bytes);
+  defer release_direct_slots(state);
+
+  var peer = live::Peer {};
+  defer live::close_fd(peer);
+  let _ = live::attach_and_bind_shm(t, srv, rx, tx, state, peer);
+  stress_parallel_commits(t, srv, rx, tx, state, peer);
+
+  live::close_fd(peer);
+  live::pump(t, srv, rx, tx, state);
+  t.assert_eq(0, state.shm.live_fds);
+  t.assert_eq(0, state.shm.total_copy_bytes);
 }

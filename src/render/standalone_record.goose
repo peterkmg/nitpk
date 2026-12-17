@@ -4,6 +4,7 @@ namespace render;
 import .texture;
 import native.vulkan;
 import src.geom.geom;
+import src.scene.latch;
 
 namespace vk = vulkan;
 
@@ -113,7 +114,8 @@ fn open_sampled_texture(
   guard device.handle != 0 && pipeline.handle != 0 && texture.image == 0 else { return false; }
   guard width > 0 && height > 0 && width <= pipeline.max_width && height <= pipeline.max_height else { return false; }
 
-  defer if texture.descriptor == 0 {
+  var ok = false;
+  defer if !ok {
     close_texture(device, texture);
   }
 
@@ -125,18 +127,19 @@ fn open_sampled_texture(
   };
   let handle = device.handle;
   let viewed = vk::create_color_view(handle, texture.image, SAMPLED.format, alpha, texture.view);
+  guard check_result("vkCreateImageView", viewed) else { return false; }
+
   let pooled = vk::create_sampler_pool(handle, 1, texture.pool);
+  guard check_result("vkCreateDescriptorPool", pooled) else { return false; }
+
   let set_res = vk::allocate_set(handle, texture.pool, pipeline.bindings, texture.descriptor);
-  guard check_result("vkCreateImageView", viewed) &&
-    check_result("vkCreateDescriptorPool", pooled) &&
-    check_result("vkAllocateDescriptorSets", set_res) else {
-      return false;
-  }
+  guard check_result("vkAllocateDescriptorSets", set_res) else { return false; }
 
   vk::write_sampler(handle, texture.descriptor, pipeline.sampler, texture.view, vk::LAYOUT_SHADER_READ);
   texture.format = format;
   texture.width = width;
   texture.height = height;
+  ok = true;
   return true;
 }
 
@@ -334,4 +337,87 @@ fn record_gfx_scene(
   if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, args.query_pool, 2); }
 
   return coverage;
+}
+
+// Computes total dirty bytes across a target's accumulated damage region.
+fn dirty_region_bytes(dirty: const geom::Region&) -> i64 {
+  var total: i64 = 0;
+  for i in dirty.rect_count {
+    let r = geom::region_rect(dirty, i);
+    if r.width > 0 && r.height > 0 {
+      total += (r.width as i64) * r.height * 4;
+    }
+  }
+  return total;
+}
+
+// Computes clipped upload damage bounding box from the current surface's damage region.
+fn surface_upload_area(
+  prev: const scene::Snapshot&, next: const scene::Snapshot&, damage: const geom::Region&,
+) -> geom::Rect {
+  if !core::same_handle(prev.surface, next.surface) || next.commit <= prev.commit ||
+    next.commit - prev.commit != 1 || damage.rect_count == 0 {
+      return geom::Rect {};
+  }
+
+  let limits = geom::rect(0, 0, next.bounds.width, next.bounds.height);
+  var left = limits.width;
+  var top = limits.height;
+  var right: i32 = 0;
+  var bottom: i32 = 0;
+  for i in damage.rect_count {
+    let area = geom::intersect(geom::region_rect(damage, i), limits);
+    if area.width <= 0 || area.height <= 0 { continue; }
+    left = min(left, area.x);
+    top = min(top, area.y);
+    right = max(right, area.x + area.width);
+    bottom = max(bottom, area.y + area.height);
+  }
+  if left >= right || top >= bottom { return geom::Rect {}; }
+  if left == 0 && top == 0 && right == limits.width && bottom == limits.height { return geom::Rect {}; }
+  return geom::rect(left, top, right - left, bottom - top);
+}
+
+// Clears all handles, caches, and counters on a closed `StandaloneOutput` so repeated close or reopen is safe.
+fn reset_standalone_state(out: StandaloneOutput&) {
+  out.active = false;
+  out.target_init = [false; 3];
+  out.gfx_pool = 0;
+  out.gfx_cmds = [0; 3];
+  out.dma_pool = 0;
+  out.dma_cmds = [0; 3];
+  out.replay_pool = 0;
+  out.replay_cmds = [0; 6];
+  out.replay_valid = [false; 6];
+  out.query_pool = 0;
+  out.rendered = 0;
+  out.dma_done_sem = 0;
+  out.ep_sem = 0;
+  out.ep_sem_dirty = false;
+  out.sync_fd = -1;
+  out.active_slot = -1;
+  out.pin = core::Handle {};
+  out.last = scene::Snapshot {};
+  out.tex_surface = core::Handle {};
+  out.tex_image = core::Handle {};
+  out.tex_commit = 0;
+  out.tex_epoch = 0;
+  out.saved = 0;
+  out.saved_surface = core::Handle {};
+  out.saved_image = core::Handle {};
+  out.saved_commit = 0;
+  out.saved_epoch = 0;
+  out.saved_width = 0;
+  out.saved_height = 0;
+  out.epoch = 0;
+  out.serial = 0;
+  out.out_gen = 1;
+  out.ready = true;
+  out.submitted = false;
+  out.replays = 0;
+  out.copies = 0;
+  out.restores = 0;
+  out.vram_copies = 0;
+  out.trace = FrameTrace {};
+  out.trace_summary = TraceSummary {};
 }

@@ -40,3 +40,5 @@ extern fn get_semaphore_fd(
 ) -> i32 = "shim_vk_get_semaphore_fd";
 
 extern fn submit_ex(queue: Queue, desc: const SubmitDesc&) -> i32 = "shim_vk_submit_ex";
+
+extern fn queue_wait_idle(queue: Queue) -> i32 = "shim_vk_queue_wait_idle";
