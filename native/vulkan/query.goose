@@ -5,6 +5,8 @@ extern fn destroy_query_pool(device: Device, pool: QueryPool, allocator: u64 = 0
 
 extern fn reset_query_pool(cmd: CommandBuffer, pool: QueryPool, first: u32, count: u32) = "vkCmdResetQueryPool";
 
+extern fn reset_host(device: Device, pool: QueryPool, first: u32, count: u32) = "vkResetQueryPool";
+
 extern fn write_timestamp(cmd: CommandBuffer, stage: u64, pool: QueryPool, query: u32) = "vkCmdWriteTimestamp2";
 
 extern fn create_timestamp_pool(device: Device, count: u32, pool: QueryPool&) -> i32 = "shim_vk_create_timestamp_pool";

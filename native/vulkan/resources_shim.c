@@ -1,19 +1,33 @@
 #include "vulkan_shim.h"
 
-int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usage, uint32_t width,
-                                   uint32_t height, void* out)
+struct shim_vk_image_desc {
+  int32_t format;
+  uint32_t usage;
+  uint32_t width;
+  uint32_t height;
+  uint32_t transfer;
+};
+
+static_assert(sizeof(struct shim_vk_image_desc) == 20);
+
+int32_t shim_vk_create_color_image_desc(uint64_t device, const void* desc_in, void* out)
 {
+  struct shim_vk_image_desc d;
+  memcpy(&d, desc_in, sizeof(d));
+  const uint32_t families[2] = { 0, d.transfer };
   const VkImageCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     .imageType = VK_IMAGE_TYPE_2D,
-    .format = (VkFormat)format,
-    .extent = { width, height, 1 },
+    .format = (VkFormat)d.format,
+    .extent = { d.width, d.height, 1 },
     .mipLevels = 1,
     .arrayLayers = 1,
     .samples = VK_SAMPLE_COUNT_1_BIT,
     .tiling = VK_IMAGE_TILING_OPTIMAL,
-    .usage = usage,
-    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    .usage = d.usage,
+    .sharingMode = d.transfer ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+    .queueFamilyIndexCount = d.transfer ? 2 : 0,
+    .pQueueFamilyIndices = d.transfer ? families : nullptr,
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
 
@@ -25,6 +39,13 @@ int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usa
   }
 
   return result;
+}
+
+int32_t shim_vk_create_color_image(uint64_t device, int32_t format, uint32_t usage, uint32_t width,
+                                   uint32_t height, void* out)
+{
+  const struct shim_vk_image_desc d = { format, usage, width, height, 0 };
+  return shim_vk_create_color_image_desc(device, &d, out);
 }
 
 void shim_vk_image_requirements(uint64_t device, uint64_t image, void* size_out, void* types_out)
@@ -58,13 +79,17 @@ int32_t shim_vk_create_color_view(uint64_t device, uint64_t image, int32_t forma
   return result;
 }
 
-int32_t shim_vk_create_buffer(uint64_t device, uint64_t size, uint32_t usage, void* out)
+int32_t shim_vk_create_buffer(uint64_t device, uint64_t size, uint32_t usage, void* out,
+                              uint32_t transfer)
 {
+  const uint32_t families[2] = { 0, transfer };
   const VkBufferCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
     .size = size,
     .usage = usage,
-    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    .sharingMode = transfer ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+    .queueFamilyIndexCount = transfer ? 2 : 0,
+    .pQueueFamilyIndices = transfer ? families : nullptr,
   };
 
   VkBuffer buffer;

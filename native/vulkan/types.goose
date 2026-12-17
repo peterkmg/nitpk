@@ -53,6 +53,7 @@ const BUFFER_TRANSFER_DST: u32 = 2;
 const MEMORY_DEVICE_LOCAL: u32 = 1;
 const MEMORY_HOST_VISIBLE: u32 = 2;
 const MEMORY_HOST_COHERENT: u32 = 4;
+const MEMORY_HOST_CACHED: u32 = 8;
 
 const LOAD_OP_LOAD: i32 = 0;
 const LOAD_OP_CLEAR: i32 = 1;
@@ -105,6 +106,7 @@ const EXT_KHR_SWAPCHAIN = "VK_KHR_swapchain";
 const EXT_KHR_SWAPCHAIN_MAINTENANCE_1 = "VK_KHR_swapchain_maintenance1";
 const EXT_KHR_CALIBRATED_TIMESTAMPS = "VK_KHR_calibrated_timestamps";
 const EXT_EXT_CALIBRATED_TIMESTAMPS = "VK_EXT_calibrated_timestamps";
+const EXT_KHR_EXTERNAL_SEMAPHORE_FD = "VK_KHR_external_semaphore_fd";
 
 // Synchronization2 stage and access masks passed together to the barrier shims.
 struct Scope {
