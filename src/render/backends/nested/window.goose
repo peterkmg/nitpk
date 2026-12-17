@@ -38,7 +38,7 @@ struct Window {
   width: u32 = 700,
   height: u32 = 500,
   update: bool = false,
-  wake_ns: i64 = 0,
+  configured: bool = false,
   redraw: bool = false,
   closed: bool = false,
 }
@@ -144,6 +144,7 @@ fn dispatch_pending(window: Window&) -> bool {
         }
 
         parent::ack(window.role, event.serial);
+        window.configured = true;
         window.redraw = true;
 
         log::debug("nested", "parent configure") {
@@ -172,7 +173,7 @@ fn dispatch_pending(window: Window&) -> bool {
 // **Returns**
 //
 // `Readable` for incoming events.
-// `Update` for a new child snapshot.
+// `Update` for a new image request.
 // `Retry` for a writable socket, timeout or interrupted wait.
 // `Stop` when the compositor requests shutdown.
 // `Failed` on a lost connection or system error.
@@ -241,7 +242,6 @@ fn wait_events(window: Window&, epfd: i32, fd: i32) -> bool {
   parent::cancel_read(display);
 
   if wake == Wake.Update {
-    if log::frame_trace_enabled() { window.wake_ns = clock_ns(); }
     window.update = true;
     window.redraw = true;
   }

@@ -1,21 +1,12 @@
-// Command buffer recording and staging helpers for single-thread standalone Vulkan output.
+// Command buffer recording and staging helpers for Vulkan output.
 namespace render;
 
-import .texture;
+import .staging;
 import native.vulkan;
 import src.geom.geom;
 import src.scene.latch;
 
 namespace vk = vulkan;
-
-// One persistently mapped host-visible staging buffer owned by the standalone renderer.
-struct DirectStaging {
-  buffer: vk::Buffer = 0,
-  memory: vk::Memory = 0,
-  mapped: u64 = 0,
-  capacity: i64 = 0,
-  coherent: bool = false,
-}
 
 // Parameters for recording a VRAM copy + PCIe sub-rectangle patch on the DMA queue.
 struct VramPatchArgs {
@@ -25,7 +16,7 @@ struct VramPatchArgs {
   query_pool: vk::QueryPool,
 }
 
-// Parameters for recording a standalone graphics composition pass.
+// Parameters for recording a graphics composition pass.
 struct GfxSceneArgs {
   transform: i32,
   bounds: geom::Rect,
@@ -35,113 +26,6 @@ struct GfxSceneArgs {
   saved: vk::Image,
   dma_overlapped: bool,
   opaque_cover: bool,
-}
-
-// Allocates a persistently mapped host-visible staging buffer shared across graphics and transfer queues.
-//
-// **Parameters**
-//
-// - `device` — Logical Vulkan device.
-// - `bytes` — Required capacity in bytes.
-// - `out` — Staging slot populated on success.
-//
-// **Returns**
-//
-// `true` on success, `false` on allocation or mapping failure.
-fn open_direct_staging(device: const Device&, bytes: i64, out: DirectStaging&) -> bool {
-  let handle = device.handle;
-  let created = vk::create_buffer(handle, bytes as u64, vk::BUFFER_TRANSFER_SRC, out.buffer, device.transfer);
-  guard check_result("vkCreateBuffer", created) else { return false; }
-
-  var size: u64 = 0;
-  var bits: u32 = 0;
-  vk::buffer_requirements(handle, out.buffer, size, bits);
-
-  let required = vk::MEMORY_HOST_VISIBLE | vk::MEMORY_HOST_COHERENT;
-  let index = find_memory_type(device, bits, required);
-  guard index >= 0 else {
-    vk::destroy_buffer(handle, out.buffer);
-    out = DirectStaging {};
-    return false;
-  }
-
-  guard check_result("vkAllocateMemory", vk::allocate_memory(handle, size, index as u32, out.memory)) &&
-    check_result("vkBindBufferMemory", vk::bind_buffer_memory(handle, out.buffer, out.memory)) &&
-    check_result("vkMapMemory", vk::map_memory(handle, out.memory, out.mapped)) else {
-      close_direct_staging(device, out);
-      return false;
-  }
-
-  out.capacity = bytes;
-  out.coherent = (device.memory_flags[index] & vk::MEMORY_HOST_COHERENT) != 0;
-  return true;
-}
-
-// Releases a persistently mapped direct staging allocation.
-//
-// **Parameters**
-//
-// - `device` — Logical Vulkan device.
-// - `slot` — Staging allocation to unmap and free.
-fn close_direct_staging(device: const Device&, slot: DirectStaging&) {
-  if slot.mapped != 0 { vk::unmap_memory(device.handle, slot.memory); }
-  vk::destroy_buffer(device.handle, slot.buffer);
-  vk::free_memory(device.handle, slot.memory);
-  slot = DirectStaging {};
-}
-
-// Allocates a sampled texture matching `(width, height, format)` without staging pixels.
-//
-// **Parameters**
-//
-// - `device` — Logical Vulkan device.
-// - `pipeline` — Textured quad pipeline supplying descriptor layout and sampler.
-// - `width` — Texture width in pixels.
-// - `height` — Texture height in pixels.
-// - `format` — Source SHM pixel format determining alpha swizzle.
-// - `texture` — Empty texture owner populated on success.
-//
-// **Returns**
-//
-// `true` on success, `false` on validation or Vulkan allocation failure.
-fn open_sampled_texture(
-  device: const Device&,
-  pipeline: const QuadPipeline&,
-  width: u32,
-  height: u32,
-  format: core::ShmFormat,
-  texture: Texture&,
-) -> bool {
-  guard device.handle != 0 && pipeline.handle != 0 && texture.image == 0 else { return false; }
-  guard width > 0 && height > 0 && width <= pipeline.max_width && height <= pipeline.max_height else { return false; }
-
-  var ok = false;
-  defer if !ok {
-    close_texture(device, texture);
-  }
-
-  guard allocate_image(device, SAMPLED, width, height, texture.image, texture.memory) else { return false; }
-
-  let alpha = match format {
-    Xrgb8888 => vk::SWIZZLE_ONE,
-    Argb8888 => vk::SWIZZLE_IDENTITY,
-  };
-  let handle = device.handle;
-  let viewed = vk::create_color_view(handle, texture.image, SAMPLED.format, alpha, texture.view);
-  guard check_result("vkCreateImageView", viewed) else { return false; }
-
-  let pooled = vk::create_sampler_pool(handle, 1, texture.pool);
-  guard check_result("vkCreateDescriptorPool", pooled) else { return false; }
-
-  let set_res = vk::allocate_set(handle, texture.pool, pipeline.bindings, texture.descriptor);
-  guard check_result("vkAllocateDescriptorSets", set_res) else { return false; }
-
-  vk::write_sampler(handle, texture.descriptor, pipeline.sampler, texture.view, vk::LAYOUT_SHADER_READ);
-  texture.format = format;
-  texture.width = width;
-  texture.height = height;
-  ok = true;
-  return true;
 }
 
 // Records a reusable full-frame DMA transfer directly from a staging buffer into a color target.
@@ -335,6 +219,9 @@ fn record_gfx_scene(
   }
 
   let coverage = composite(cmd, pipeline, target, black, quads, args.opaque_cover);
+  if target.layout != vk::LAYOUT_COLOR_ATTACHMENT {
+    vk::image_barrier(cmd, target.image, vk::LAYOUT_COLOR_ATTACHMENT, target.layout, vk::COLOR_WRITE, vk::UNUSED);
+  }
 
   if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, args.query_pool, 2); }
 
@@ -378,48 +265,4 @@ fn surface_upload_area(
   if left >= right || top >= bottom { return geom::Rect {}; }
   if left == 0 && top == 0 && right == limits.width && bottom == limits.height { return geom::Rect {}; }
   return geom::rect(left, top, right - left, bottom - top);
-}
-
-// Clears all handles, caches, and counters on a closed `StandaloneOutput` so repeated close or reopen is safe.
-fn reset_standalone_state(out: StandaloneOutput&) {
-  out.active = false;
-  out.target_init = [false; 3];
-  out.gfx_pool = 0;
-  out.gfx_cmds = [0; 3];
-  out.dma_pool = 0;
-  out.dma_cmds = [0; 3];
-  out.replay_pool = 0;
-  out.replay_cmds = [0; 6];
-  out.replay_valid = [false; 6];
-  out.query_pool = 0;
-  out.rendered = 0;
-  out.dma_done_sem = 0;
-  out.ep_sem = 0;
-  out.ep_sem_dirty = false;
-  out.sync_fd = -1;
-  out.active_slot = -1;
-  out.pin = core::Handle {};
-  out.last = scene::Snapshot {};
-  out.tex_surface = core::Handle {};
-  out.tex_image = core::Handle {};
-  out.tex_commit = 0;
-  out.tex_epoch = 0;
-  out.saved = 0;
-  out.saved_surface = core::Handle {};
-  out.saved_image = core::Handle {};
-  out.saved_commit = 0;
-  out.saved_epoch = 0;
-  out.saved_width = 0;
-  out.saved_height = 0;
-  out.epoch = 0;
-  out.serial = 0;
-  out.out_gen = 1;
-  out.ready = true;
-  out.submitted = false;
-  out.replays = 0;
-  out.copies = 0;
-  out.restores = 0;
-  out.vram_copies = 0;
-  out.trace = FrameTrace {};
-  out.trace_summary = TraceSummary {};
 }

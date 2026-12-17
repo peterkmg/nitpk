@@ -4,9 +4,10 @@ namespace render_test;
 import goosetest;
 import native.vulkan;
 import src.log.log;
+import src.render.backends.nested.swapchain;
 import src.render.device_probe;
-import src.render.swapchain;
 import src.render.texture;
+import tests.common.upload;
 
 namespace vk = vulkan;
 
@@ -93,25 +94,25 @@ fn test_swapchain_capabilities(t: goosetest::Test&) {
 fn test_rejected_present_still_owns_its_wait(t: goosetest::Test&) {
   let acquired = [vk::SUCCESS, vk::SUBOPTIMAL];
   for result in acquired {
-    t.assert_true(render::has_image(result));
-    t.assert_true(render::has_present_wait(result));
+    t.assert_true(nested::has_image(result));
+    t.assert_true(nested::has_present_wait(result));
   }
 
   let unavailable = [vk::NOT_READY, vk::TIMEOUT, vk::OUT_OF_DATE, vk::SURFACE_LOST];
   for result in unavailable {
-    t.assert_false(render::has_image(result));
+    t.assert_false(nested::has_image(result));
   }
 
-  t.assert_true(render::has_present_wait(vk::OUT_OF_DATE));
-  t.assert_true(render::has_present_wait(vk::SURFACE_LOST));
-  t.assert_false(render::has_present_wait(-1));
+  t.assert_true(nested::has_present_wait(vk::OUT_OF_DATE));
+  t.assert_true(nested::has_present_wait(vk::SURFACE_LOST));
+  t.assert_false(nested::has_present_wait(-1));
 
   // a completed render alone cannot release views or reuse the semaphore
   var device = render::Device {};
-  var out = render::Presenter {};
+  var out = nested::Presenter {};
   out.queued = true;
-  t.assert_false(render::replace_swapchain(device, out, 700, 500));
-  t.assert_true(render::present_scene(device, out) == render::FrameResult.Failed);
+  t.assert_false(nested::replace_swapchain(device, out, 700, 500));
+  t.assert_true(nested::present(device, out, 0, false) == nested::FrameResult.Failed);
 }
 
 fn test_visible_pixel_span(t: goosetest::Test&) {
@@ -124,27 +125,27 @@ fn test_visible_pixel_span(t: goosetest::Test&) {
     bytes: bytes[..],
   };
 
-  t.assert_true(render::has_valid_rows(view));
+  t.assert_true(vk_fixture::has_valid_rows(view));
   view.bytes = bytes[..16];
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 
   view.stride = 7;
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 
   view.stride = 8;
   view.valid = false;
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 
   view.valid = true;
   view.height = 0;
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 
   view.height = 2147483647;
   view.stride = 2147483647;
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 
   view.width = 2147483647;
-  t.assert_false(render::has_valid_rows(view));
+  t.assert_false(vk_fixture::has_valid_rows(view));
 }
 
 // Forces odd-offset packing (offsetof == 1) for Vulkan handles passed across the C boundary.

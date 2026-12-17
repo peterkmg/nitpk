@@ -1,4 +1,4 @@
-// End-to-end Vulkan tests for single-thread StandaloneOutput DMA, overlap, fallback, and teardown safety.
+// End-to-end Vulkan tests for single-thread Renderer DMA, overlap, fallback, and teardown safety.
 namespace standalone_test;
 
 import slice_pool;
@@ -11,9 +11,10 @@ import src.core.state;
 import src.geom.geom;
 import src.proto.wayland;
 import src.proto.xdg_shell;
+import src.render.backends.offscreen;
 import src.render.device;
-import src.render.standalone;
-import src.render.standalone_submit;
+import src.render.renderer;
+import src.render.submit;
 import src.runtime.event_loop;
 import src.runtime.scheduler;
 import src.wire.server;
@@ -28,7 +29,7 @@ namespace vk = vulkan;
 // Pairs Vulkan standalone output state with its runtime scheduler for concise test helpers.
 struct StandaloneLoop {
   device: render::Device&? = null,
-  out: render::StandaloneOutput&? = null,
+  out: render::Renderer&? = null,
   rt: runtime::Loop&? = null,
 }
 
@@ -71,7 +72,7 @@ fn pump_standalone<C>(
     let ok = runtime::step_with_output(srv, rx, tx, state, rt, events, core::drain_requests) {
       s,
       st,
-      loop_rt => render::service_standalone(device, out, s, tx, st, loop_rt)
+      loop_rt => offscreen::service(device, out, s, tx, st, loop_rt)
     };
     t.assert_true(ok);
     if out.ready && !out.submitted && srv.flush_mask == 0 && srv.buffered_mask == 0 {
@@ -325,7 +326,7 @@ fn verify_fallback_frames<C>(
 
 fn test_standalone_dma_replay_patch_and_readback(t: goosetest::Test&) {
   var device = render::Device {};
-  t.assert_true(render::open_standalone_device(device, true));
+  t.assert_true(render::open_render_device(device, true));
   defer render::close_device(device);
 
   var srv = wire::Server {};
@@ -337,12 +338,12 @@ fn test_standalone_dma_replay_patch_and_readback(t: goosetest::Test&) {
   live::init_server(t, srv, true);
   defer live::teardown_server(srv, rx, tx, state);
 
-  var out = render::StandaloneOutput {};
-  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
-  defer render::close_standalone_output(device, out, srv.epfd, state);
+  var out = render::Renderer {};
+  t.assert_true(offscreen::open_output(device, out, state, 64, 64));
+  defer render::close_renderer(device, out, srv.epfd, state);
 
   var rt = runtime::Loop {};
-  rt.link.repaint.restricted = true;
+  rt.repaint.restricted = true;
   var loop_ctx = StandaloneLoop {};
   loop_ctx.device .= device;
   loop_ctx.out .= out;
@@ -355,7 +356,7 @@ fn test_standalone_dma_replay_patch_and_readback(t: goosetest::Test&) {
 
 fn test_standalone_single_queue_fallback_readback(t: goosetest::Test&) {
   var device = render::Device {};
-  t.assert_true(render::open_standalone_device(device, false));
+  t.assert_true(render::open_render_device(device, false));
   defer render::close_device(device);
   t.assert_eq(0, device.dma);
 
@@ -368,12 +369,12 @@ fn test_standalone_single_queue_fallback_readback(t: goosetest::Test&) {
   live::init_server(t, srv, true);
   defer live::teardown_server(srv, rx, tx, state);
 
-  var out = render::StandaloneOutput {};
-  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
-  defer render::close_standalone_output(device, out, srv.epfd, state);
+  var out = render::Renderer {};
+  t.assert_true(offscreen::open_output(device, out, state, 64, 64));
+  defer render::close_renderer(device, out, srv.epfd, state);
 
   var rt = runtime::Loop {};
-  rt.link.repaint.restricted = true;
+  rt.repaint.restricted = true;
   var loop_ctx = StandaloneLoop {};
   loop_ctx.device .= device;
   loop_ctx.out .= out;
@@ -387,7 +388,7 @@ fn test_standalone_single_queue_fallback_readback(t: goosetest::Test&) {
 // Verifies idempotent double-close, reopen, surviving direct-image detachment, and overlap fault recovery.
 fn test_standalone_reopen_and_overlap_fault(t: goosetest::Test&) {
   var device = render::Device {};
-  t.assert_true(render::open_standalone_device(device, true));
+  t.assert_true(render::open_render_device(device, true));
   defer render::close_device(device);
 
   var srv = wire::Server {};
@@ -399,18 +400,18 @@ fn test_standalone_reopen_and_overlap_fault(t: goosetest::Test&) {
   live::init_server(t, srv, true);
   defer live::teardown_server(srv, rx, tx, state);
 
-  var out = render::StandaloneOutput {};
-  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
-  render::close_standalone_output(device, out, srv.epfd, state);
+  var out = render::Renderer {};
+  t.assert_true(offscreen::open_output(device, out, state, 64, 64));
+  render::close_renderer(device, out, srv.epfd, state);
   // Second close must be a safe no-op and leave `out` ready for reopen.
-  render::close_standalone_output(device, out, srv.epfd, state);
-  t.assert_true(render::open_standalone_output(device, out, state, 64, 64));
-  defer render::close_standalone_output(device, out, srv.epfd, state);
+  render::close_renderer(device, out, srv.epfd, state);
+  t.assert_true(offscreen::open_output(device, out, state, 64, 64));
+  defer render::close_renderer(device, out, srv.epfd, state);
 
   if device.dma != 0 {
-    let changed, tex_ok = render::ensure_standalone_texture(device, out, 64, 64, core::ShmFormat.Argb8888);
+    let changed, tex_ok = render::ensure_texture(device, out, 64, 64, core::ShmFormat.Argb8888);
     t.assert_true(changed && tex_ok);
-    var frame = render::StandaloneFrame {
+    var frame = render::Frame {
       src_buf: out.direct[0].buffer,
       direct_slot: 0,
       img_format: core::ShmFormat.Argb8888,
@@ -422,7 +423,7 @@ fn test_standalone_reopen_and_overlap_fault(t: goosetest::Test&) {
     frame.snapshot.bounds = geom::rect(0, 0, 64, 64);
     var outcome = render::SubmitOutcome {};
     // Accept the DMA submission on device.dma, then inject failure on device.queue.
-    let ok = render::submit_standalone_overlap(device, out, frame, false, false, outcome) {
+    let ok = render::submit_overlap(device, out, frame, false, false, outcome) {
       q,
       desc => if q == device.dma { vk::submit_ex(q, desc) } else { -1 as i32 }
     };

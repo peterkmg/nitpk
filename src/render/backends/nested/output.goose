@@ -4,10 +4,9 @@ namespace nested;
 import binary;
 import os;
 
+import .swapchain;
 import .window;
-import src.geom.geom;
-import src.render.swapchain;
-import src.scene.latch;
+import src.render.renderer;
 
 // Libc expects a terminating zero even for an empty value.
 const WAYLAND_SOCKET = "WAYLAND_SOCKET\0";
@@ -18,9 +17,13 @@ const SHUTDOWN_GRACE_MS: i64 = 1000;
 // Main thread's endpoint. Closing the socket wakes a sleeping worker and vice versa.
 struct Output {
   name: u32 = 0,
+  device: render::Device = render::Device {},
   control: i32 = -1,
   interrupt: i32 = -1,
   worker: i64 = 0,
+  index: i64 = -1,
+  pending: bool = false,
+  ready: bool = false,
 }
 
 // Terminal status sent by the single parent worker.
@@ -28,44 +31,15 @@ struct WorkerResult {
   success: bool,
 }
 
-// Consumes the single signaled update after the previous submission retires.
-//
-// **Parameters**
-//
-// - `control` — Worker endpoint.
-// - `device` — Present-capable device.
-// - `out` — Idle presenter.
-// - `wake_ns` — Monotonic worker wakeup timestamp when frame tracing is active.
-//
-// **Returns**
-//
-// `true` if the new content is staged.
-// `false` on a broken channel or texture failure.
-fn receive_scene(control: i32, device: const render::Device&, out: render::Presenter&, wake_ns: i64) -> bool {
-  let tracing = log::frame_trace_enabled();
-  let qpoll0 = if tracing { clock_ns() } else { 0 };
-  var signal: u8[1] = [0];
-  guard linux::socket_read(control, signal) == 1 else { return false; }
-
-  var update, found = qpoll<scene::Update>();
-  guard found else { return false; }
-  defer geom::clear_region(update.damage);
-
-  let dequeue_ns = if tracing { clock_ns() } else { 0 };
-  guard render::update_scene(device, out.scene, out.targets, update) else { return false; }
-
-  if tracing {
-    out.trace.active = true;
-    out.trace.handoff = update.trace;
-    out.trace.wake_ns = wake_ns;
-    out.trace.dequeue_ns = dequeue_ns;
-    out.trace.qpoll_ns = dequeue_ns - qpoll0;
-    out.trace.tex_close_ns = out.scene.last_tex_close_ns;
-    out.trace.tex_alloc_ns = out.scene.last_tex_alloc_ns;
-    out.trace.stage_ns = out.scene.last_stage_ns;
-  }
-
-  return true;
+// Only the acquired attachment and its synchronization contract cross threads.
+struct Lease {
+  target: Attachment,
+  generation: u64,
+  count: i64,
+  index: u32,
+  format: i32,
+  signal: u64,
+  trace: render::AcquisitionTrace,
 }
 
 // Writes one bounded control packet. The single parent connection owns one output generation.
@@ -88,7 +62,7 @@ fn send_extent(fd: i32, name: u32, width: u32, height: u32) -> bool {
   return linux::socket_write(fd, packet);
 }
 
-// Runs parent dispatch and draws on configure, child update or deferred acquisition.
+// Runs parent dispatch and handles requests for writable images.
 //
 // **Parameters**
 //
@@ -134,7 +108,7 @@ fn run_output(fd: i32, stop: i32, name: u32) -> bool {
 // - `window` — Configured parent window.
 // - `epfd` — Worker epoll instance.
 // - `fd` — Parent display descriptor.
-// - `control` — Worker endpoint for scene updates and shutdown.
+// - `control` — Worker endpoint for image requests and shutdown.
 //
 // **Returns**
 //
@@ -142,86 +116,92 @@ fn run_output(fd: i32, stop: i32, name: u32) -> bool {
 // `false` on a connection or rendering failure.
 fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
   var device = render::Device {};
-  guard render::open_device(device, window.display, window.surface) else { return false; }
+  guard render::open_render_device(device, true, window.display, window.surface) else { return false; }
   defer {
     render::close_device(device);
     log::debug("nested", "destroyed device and surface");
   }
 
-  var presenter = render::Presenter {};
-  guard render::open_presenter(device, presenter) else { return false; }
-  defer render::close_presenter(device, presenter);
+  var presenter = Presenter {};
+  guard open_presenter(device, presenter) else { return false; }
+  defer close_presenter(device, presenter);
 
-  guard send_extent(control, window.output_name, window.width, window.height) else { return false; }
+  // the main loop borrows the device until it closes the endpoint. on parent loss
+  // signal EOF first and drain any racing request before reclaiming GPU objects.
+  guard qput(device) else { return false; }
   defer {
     let _ = send_extent(control, window.output_name, 0, 0);
+    let _ = linux::shut_write(control);
+    var drain: u8[1] = [0];
+    while linux::socket_read(control, drain) > 0 {}
   }
 
   return present_window(window, epfd, fd, control, device, presenter);
 }
 
-// Processes scene and parent changes until shutdown or a failed presentation.
+// Waits for demand, lends one acquired image and presents it after submission.
+// The worker and renderer alternate ownership of the queue, including on resize.
 fn present_window(
-  window: Window&, epfd: i32, fd: i32, control: i32, device: render::Device&, presenter: render::Presenter&,
+  window: Window&, epfd: i32, fd: i32, control: i32, device: const render::Device&, out: Presenter&,
 ) -> bool {
   var recreate = true;
-  var initial = true;
-  var notify = true;
-
-  var width = window.width;
-  var height = window.height;
+  var requested = false;
+  var packet: u8[1] = [0];
 
   while !window.closed {
-    if width != window.width || height != window.height {
-      width = window.width;
-      height = window.height;
-      guard send_extent(control, window.output_name, width, height) else { return false; }
-    }
-
-    guard render::retire_frame(device, presenter) else { return false; }
-
-    if recreate || window.width != presenter.width || window.height != presenter.height {
-      guard render::replace_swapchain(device, presenter, window.width, window.height) else { return false; }
-      recreate = false;
-    }
-
     if window.update {
-      let wake_ns = window.wake_ns;
-      window.wake_ns = 0;
-      guard receive_scene(control, device, presenter, wake_ns) else { return false; }
       window.update = false;
-      notify = true;
+      guard linux::socket_read(control, packet) == 1 else { return true; }
+      guard !requested && packet[0] == 1 else { return false; }
+      requested = true;
     }
 
-    match render::present_scene(device, presenter) {
-      Queued => {
-        window.redraw = false;
-
-        if initial {
-          let pipeline .= presenter.scene.pipeline;
-          guard qput(scene::Limits { width: pipeline.max_width, height: pipeline.max_height }) else { return false; }
-          initial = false;
-        }
-
-        // return exactly one credit, even across a resize or acquisition retry;
-        // a closed control socket signals normal shutdown from the main thread
-        if notify && !linux::socket_write(control, [1 as u8]) { return true; }
-        notify = false;
-      },
-      Retry => {},
-      Recreate => { recreate = true; },
-      Failed => { return false; },
+    if window.configured {
+      window.configured = false;
+      guard send_extent(control, window.output_name, window.width, window.height) else { return true; }
     }
 
-    // park one retired transfer buffer until replacement or shutdown
-    if presenter.submitted {
-      guard render::retire_render(device, presenter) else { return false; }
-      render::park_upload(device, presenter.scene.upload);
+    window.redraw = requested;
+    if requested {
+      guard retire_presentation(device, out) else { return false; }
+      if recreate || window.width != out.width || window.height != out.height {
+        guard replace_swapchain(device, out, window.width, window.height) else { return false; }
+        recreate = false;
+      }
+
+      var index: u32 = 0;
+      var suboptimal = false;
+      match acquire_swapchain_image(device.handle, out, log::frame_trace_enabled(), index, suboptimal) {
+        Failed => { return false; },
+        Retry => {},
+        Recreate => { recreate = true; },
+        Queued => {
+          guard index < out.targets.len else { return false; }
+          guard qput(Lease {
+            target: out.targets[index as i64], generation: out.out_gen, format: out.format,
+            index: index, count: out.targets.len, signal: out.ready, trace: out.trace,
+          }) else { return false; }
+          out.trace = render::AcquisitionTrace {};
+          guard linux::socket_write(control, [1 as u8]) && linux::socket_read(control, packet) == 1 else {
+            return true;
+          }
+          guard packet[0] == 2 else { return false; }
+          match present(device, out, index, suboptimal) {
+            Queued => {},
+            Recreate => {
+              recreate = true;
+              guard send_extent(control, window.output_name, window.width, window.height) else { return true; }
+            },
+            _ => { return false; },
+          }
+          requested = false;
+          window.redraw = false;
+        },
+      }
     }
 
     guard wait_for_redraw(window, epfd, fd) else { return false; }
   }
-
   return true;
 }
 
@@ -285,9 +265,13 @@ fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
     return false;
   }
 
+  output.index = -1;
+  output.pending = false;
+  output.ready = false;
   output.interrupt = interrupt;
   output.control = pair[0];
-  qlimit<scene::Update>(1);
+  qlimit<Lease>(1);
+  qlimit<render::Device>(1);
   output.name = if output.name == 0 { core::FIRST_OUTPUT } else { output.name + 1 };
   output.worker = thread_spawn(worker, fd, pair[1], output.name);
 
@@ -319,19 +303,11 @@ fn stop(output: Output&) -> bool {
   linux::close_fd(output.interrupt);
   output.interrupt = -1;
   thread_wait(output.worker);
+  output.device = render::Device {};
 
-  // shutdown can win the race with queued updates or an unread initial credit
-  loop {
-    var pending, found = qpoll<scene::Update>();
-    if !found { break; }
-
-    geom::clear_region(pending.damage);
-  }
-
-  loop {
-    let _, found = qpoll<scene::Limits>();
-    if !found { break; }
-  }
+  // shutdown may precede delivery of the device or the last target
+  let _, _ = qpoll<Lease>();
+  let _, _ = qpoll<render::Device>();
 
   return if finished { result.success } else { qget<WorkerResult>().success };
 }

@@ -8,9 +8,13 @@ import src.scene.damage;
 
 namespace vk = vulkan;
 
-// Owns the view. Offscreen targets also own the image and its backing memory.
-// Swapchain targets borrow the image and leave memory zero.
+// Local targets own image, memory and view. Borrowed targets leave memory zero.
 struct Target {
+  layout: i32 = vk::LAYOUT_COLOR_ATTACHMENT,
+  // transfer and saved-image replay require exclusive access even between frames
+  retained_transfer: bool = false,
+  replay: vk::CommandBuffer[2] = [0; 2],
+  recorded: bool[2] = [false; 2],
   history: scene::History = scene::History {},
   image: vk::Image = 0,
   memory: vk::Memory = 0,
@@ -58,6 +62,7 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
   let viewed = vk::create_color_view(device.handle, target.image, spec.format, vk::SWIZZLE_IDENTITY, target.view);
   guard check_result("vkCreateImageView", viewed) else { return false; }
 
+  target.retained_transfer = device.dma != 0;
   target.width = width;
   target.height = height;
   return true;
@@ -127,9 +132,9 @@ fn begin_redraw(
   cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&, load_op: i32 = vk::LOAD_OP_CLEAR,
 ) {
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
-  if load_op == vk::LOAD_OP_LOAD && target.memory == 0 {
+  if load_op == vk::LOAD_OP_LOAD && target.layout != layout {
     // borrowed swapchain images return from presentation after their acquire fence
-    vk::image_barrier(cmd, target.image, vk::LAYOUT_PRESENT, layout, vk::UNUSED, vk::COLOR_BLEND);
+    vk::image_barrier(cmd, target.image, target.layout, layout, vk::UNUSED, vk::COLOR_BLEND);
   } else if load_op == vk::LOAD_OP_LOAD {
     vk::image_barrier(cmd, target.image, layout, layout, vk::COLOR_WRITE, vk::COLOR_BLEND);
   } else {

@@ -4,7 +4,7 @@ namespace runtime;
 import std;
 
 import .completion;
-import .handoff;
+import src.core.dispatch;
 
 const DEFAULT_FRAME_INTERVAL_NS: i64 = 16_666_667;
 const NS_PER_MS: i64 = 1_000_000;
@@ -36,7 +36,8 @@ root struct Loop {
   next_completion_id: u64 = 1,
   completions: Completion[>..] = [],
   stats: Stats = Stats {},
-  link: Handoff = Handoff {},
+  repaint: core::Repaint = core::Repaint {},
+  output_event: bool = false,
   // optional neutral deadline for out-of-band output retirement checks
   recheck_ns: i64 = 0,
   gpu_fence_ready: bool = false,
@@ -101,7 +102,7 @@ fn run_due_work(
     rt.has_repaint_deadline = false;
     rt.next_repaint_ns = 0;
 
-    let delivered = core::deliver_repaint_batches(srv, tx, state, time_ms, rt.link.repaint);
+    let delivered = core::deliver_repaint_batches(srv, tx, state, time_ms, rt.repaint);
     if delivered > 0 {
       rt.has_last_repaint = true;
       rt.last_repaint_ns = now;
@@ -142,7 +143,7 @@ fn run_due_work(
 fn poll_timeout_ms(srv: wire::Server&, state: core::State&, rt: Loop&) -> i32 {
   if srv.buffered_mask != 0 || srv.flush_mask != 0 { return 0; }
 
-  let has_frames = core::has_repaint_batches(srv, state, rt.link.repaint);
+  let has_frames = core::has_repaint_batches(srv, state, rt.repaint);
   if rt.recheck_ns == 0 && !has_frames && rt.completions.len == 0 && srv.close_deadline_mask == 0 {
     update_repaint_deadline(state, rt, false, 0);
     return -1;

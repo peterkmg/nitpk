@@ -8,13 +8,13 @@ import native.linux;
 import native.vulkan;
 import src.core.state;
 import src.proto.wayland;
-import src.render.offscreen;
 import src.runtime.scheduler;
 import src.wire.server;
 import tests.common.live.peer;
 import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
+import tests.common.submissions;
 import tests.common.vulkan;
 
 namespace vk = vulkan;
@@ -101,7 +101,7 @@ fn verify_generation_reuse(
   live::assert_sync_done(t, replacement, wake_sync);
   t.assert_eq(4, loop_state.out.retired);
 
-  let final_slot = (loop_state.out.next_slot + render::FRAME_SLOTS - 1) % render::FRAME_SLOTS;
+  let final_slot = (loop_state.out.next_slot + vk_fixture::FRAME_SLOTS - 1) % vk_fixture::FRAME_SLOTS;
   assert_solid_target(t, device, loop_state.out.slots[final_slot].target, next_color);
 }
 
@@ -169,7 +169,7 @@ fn run_gated_backpressure(
     vk_harness::step_offscreen(t, srv, rx, tx, state, loop_state);
   }
   t.assert_eq(3, loop_state.out.retired);
-  let last_slot = (loop_state.out.next_slot + render::FRAME_SLOTS - 1) % render::FRAME_SLOTS;
+  let last_slot = (loop_state.out.next_slot + vk_fixture::FRAME_SLOTS - 1) % vk_fixture::FRAME_SLOTS;
   assert_solid_target(t, device, loop_state.out.slots[last_slot].target, colors[3]);
 }
 
@@ -191,8 +191,8 @@ fn test_backpressure_and_gen_reuse_oracle(t: goosetest::Test&) {
   var loop_state = vk_harness::OffscreenLoop {};
   loop_state.rt .= rt;
   loop_state.device .= device;
-  t.assert_true(render::open_offscreen(device, loop_state.out, 4, 4));
-  defer render::close_offscreen(device, state, loop_state.out);
+  t.assert_true(vk_fixture::open_offscreen(device, loop_state.out, 4, 4));
+  defer vk_fixture::close_offscreen(device, state, loop_state.out);
 
   run_gated_backpressure(t, srv, rx, tx, state, loop_state);
   vk_harness::step_offscreen(t, srv, rx, tx, state, loop_state);

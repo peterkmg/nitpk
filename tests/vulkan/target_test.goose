@@ -6,6 +6,7 @@ import native.vulkan;
 import src.geom.geom;
 import src.log.log;
 import src.render.texture;
+import tests.common.upload;
 import tests.common.vulkan;
 
 namespace vk = vulkan;
@@ -107,11 +108,11 @@ fn check_upload_rollback(
     defer log::set_level(level);
 
     log::set_level(log::Level.Off);
-    render::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload)
+    vk_fixture::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload)
   };
 
   let empty_texture = render::Texture {};
-  let empty_upload = render::Upload {};
+  let empty_upload = vk_fixture::Upload {};
 
   t.assert_false(opened);
   t.assert_struct_eq(empty_texture, layers.back);
@@ -130,8 +131,8 @@ fn test_sampled_shm_layers_and_upload_rollback(t: goosetest::Test&) {
   var layers = vk_harness::Layers {};
   t.assert_true(render::open_pipeline(device, layers.pipeline));
   defer {
-    render::close_upload(device, layers.front_upload);
-    render::close_upload(device, layers.back_upload);
+    vk_fixture::close_upload(device, layers.front_upload);
+    vk_fixture::close_upload(device, layers.back_upload);
     render::close_texture(device, layers.front);
     render::close_texture(device, layers.back);
     render::close_pipeline(device, layers.pipeline);
@@ -153,7 +154,7 @@ fn test_sampled_shm_layers_and_upload_rollback(t: goosetest::Test&) {
   };
 
   check_upload_rollback(t, device, layers, back);
-  t.assert_true(render::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload));
+  t.assert_true(vk_fixture::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload));
 
   // premultiplied BGRA, including both alpha endpoints and their immediate neighbors
   let front_bytes: u8[36] = [
@@ -177,7 +178,7 @@ fn test_sampled_shm_layers_and_upload_rollback(t: goosetest::Test&) {
     props &= ~vk::MEMORY_HOST_COHERENT;
   }
 
-  t.assert_true(render::prepare_texture(device, layers.pipeline, front, layers.front, layers.front_upload));
+  t.assert_true(vk_fixture::prepare_texture(device, layers.pipeline, front, layers.front, layers.front_upload));
 
   device.memory_flags = flags;
 
@@ -221,8 +222,8 @@ fn check_composite(
   var pixels: u8[80] = [0; 80];
   for frame in 2 {
     if frame == 1 {
-      render::close_upload(device, layers.back_upload);
-      render::close_upload(device, layers.front_upload);
+      vk_fixture::close_upload(device, layers.back_upload);
+      vk_fixture::close_upload(device, layers.front_upload);
     }
 
     vk_harness::draw_and_read(t, device, target, layers, pixels);

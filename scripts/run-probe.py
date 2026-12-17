@@ -139,11 +139,13 @@ def check_nested_frames(trace):
     """Require one upload per paced commit and both retirements per submission."""
     frame_bytes = 1280 * 720 * 4
     draws = [dict(field.split("=", 1) for field in line.split("submit ", 1)[1].split())
-             for line in trace.splitlines() if "[nested] submit frame=" in line]
-    uploads = [int(draw["commit"]) for draw in draws if int(draw["upload"]) == frame_bytes]
+             for line in trace.splitlines() if "[render] submit frame=" in line]
+    uploads = [int(draw["commit"]) for draw in draws if 0 < int(draw["upload"]) <= frame_bytes]
     # The initial empty xdg commit is outside the 24 samples.
     if uploads != list(range(2, 26)):
         raise RuntimeError(f"unexpected SHM upload sequence: {uploads}")
+    if not any(0 < int(draw["upload"]) < frame_bytes for draw in draws):
+        raise RuntimeError("no partial texture repair")
     if not any(int(draw["prev"]) and 0 < int(draw["drawn"]) < 840 * 600 for draw in draws):
         raise RuntimeError("no partial redraw on a reused image")
     if any(int(draws[-1][field]) for field in ("commit", "drawn", "upload")):
@@ -212,7 +214,7 @@ def run_nested(server, client, root):
             # Wait for the empty scene after the motion client drops its surface.
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                _, _, cleared = log.read_text(errors="replace").partition("latch slot=-1 ")
+                _, _, cleared = log.read_text(errors="replace").rpartition("slot=-1")
                 if "present ns=" in cleared:
                     break
                 time.sleep(0.01)

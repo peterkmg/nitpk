@@ -8,13 +8,13 @@ import native.linux;
 import native.vulkan;
 import src.core.state;
 import src.proto.wayland;
-import src.render.offscreen;
 import src.runtime.scheduler;
 import src.wire.server;
 import tests.common.live.peer;
 import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
+import tests.common.submissions;
 import tests.common.vulkan;
 
 namespace vk = vulkan;
@@ -52,7 +52,7 @@ fn paint(t: goosetest::Test&, peer: live::Peer&, fd: i32, surface: u32, buffer: 
 // - `t` — Test assertions.
 // - `device` — Open device.
 // - `out` — Drained output.
-fn check_targets(t: goosetest::Test&, device: const render::Device&, out: const render::Offscreen&) {
+fn check_targets(t: goosetest::Test&, device: const render::Device&, out: const vk_fixture::Offscreen&) {
   let existing = vk_harness::Control.Existing;
   for &slot, turn in out.slots {
     var bytes: u8[64] = [0; 64];
@@ -84,8 +84,8 @@ fn test_disconnect_with_two_unsignaled_fences(t: goosetest::Test&) {
   var loop_state = vk_harness::OffscreenLoop {};
   loop_state.rt .= rt;
   loop_state.device .= device;
-  t.assert_true(render::open_offscreen(device, loop_state.out, 4, 4));
-  defer render::close_offscreen(device, state, loop_state.out);
+  t.assert_true(vk_fixture::open_offscreen(device, loop_state.out, 4, 4));
+  defer vk_fixture::close_offscreen(device, state, loop_state.out);
 
   // hold the whole queue until both sockets have closed, regardless of GPU speed
   var gate: vk::Semaphore = 0;
@@ -105,8 +105,8 @@ fn test_disconnect_with_two_unsignaled_fences(t: goosetest::Test&) {
   exercise_peers(t, srv, rx, tx, state, loop_state);
 
   for id in 2 {
-    let result = render::retire_submission(device, state, loop_state.out, id as u64 + 1, 0);
-    t.assert_eq(render::Retirement.Pending, result);
+    let result = vk_fixture::retire_submission(device, state, loop_state.out, id as u64 + 1, 0);
+    t.assert_eq(vk_fixture::Retirement.Pending, result);
   }
 
   // even a timeout without progress must rearm the check with no client FDs
@@ -152,8 +152,8 @@ fn test_failed_submit_propagates_through_runtime(t: goosetest::Test&) {
   var loop_state = vk_harness::OffscreenLoop {};
   loop_state.rt .= rt;
   loop_state.device .= device;
-  t.assert_true(render::open_offscreen(device, loop_state.out, 4, 4));
-  defer render::close_offscreen(device, state, loop_state.out);
+  t.assert_true(vk_fixture::open_offscreen(device, loop_state.out, 4, 4));
+  defer vk_fixture::close_offscreen(device, state, loop_state.out);
 
   var owner = live::Peer {};
   defer live::close_fd(owner);

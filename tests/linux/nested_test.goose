@@ -8,7 +8,8 @@ import native.linux;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
-import src.runtime.handoff;
+import src.render.backends.nested.adapter;
+import src.runtime.event_loop;
 import src.scene.latch;
 import src.wire.server;
 import tests.common.harness.harness;
@@ -16,7 +17,7 @@ import tests.common.live.peer;
 import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 
-fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
+fn test_pending_target_reselects_reused_slot(t: goosetest::Test&) {
   var srv = wire::Server {};
   srv.allow_client_fds = true;
   var rx = slice_pool<u8> {};
@@ -30,15 +31,14 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   defer linux::close_fd(link_fd);
   defer linux::close_fd(worker_fd);
 
-  var link = runtime::Handoff {};
-  link.control = link_fd;
-  link.repaint.restricted = true;
-  t.assert_true(qput(scene::Limits {
-    width: 2,
-    height: 2
-  }));
-  t.assert_true(linux::socket_write(worker_fd, [1 as u8]));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
+  var link = nested::Output {
+    control: link_fd,
+    ..
+  };
+  var out = render::Renderer {};
+  var rt = runtime::Loop {};
+  rt.repaint.restricted = true;
+  core::report_output(srv, tx, state, core::FIRST_OUTPUT, 800, 600);
 
   var first = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, first);
@@ -46,8 +46,12 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   wl_req::req_surface_damage(first.req, ids.wl_id, 0, 0, 1, 1);
   wl_req::req_surface_commit(first.req, ids.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, first));
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
-  t.assert_false(link.ready);
+  t.assert_true(nested::service(link, out, srv, tx, state, rt));
+  t.assert_true(link.pending);
+  let old = state.direct_slots.selected;
+  t.assert_true(core::is_set(old));
+  rt.repaint.surface = old;
+  rt.repaint.commit = 3;
   core::disconnect_client(srv, rx, tx, state, first.slot);
   t.assert_eq(0, state.live_shm_images);
 
@@ -56,31 +60,36 @@ fn test_pending_scene_survives_slot_reuse(t: goosetest::Test&) {
   let replacement = harness::map_toplevel(t, srv, rx, tx, state, next);
   let _ = harness::commit_frame(next, replacement.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, next));
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
+  t.assert_true(nested::service(link, out, srv, tx, state, rt));
 
   var signal: u8[2] = [0; 2];
   t.assert_eq(1, linux::socket_read(worker_fd, signal));
-  var old, found = qpoll<scene::Update>();
-  t.assert_true(found);
-  defer geom::clear_region(old.damage);
-  t.assert_eq(16, old.bytes.len);
-  t.assert_true(geom::region_contains(old.damage, 0, 0));
-  t.assert_eq(3, old.snapshot.commit);
+  let current = state.direct_slots.selected;
+  t.assert_eq(old.slot, current.slot);
+  t.assert_ne(old.gen, current.gen);
+  t.assert_false(core::has_repaint_batches(srv, state, rt.repaint));
+  t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 10, rt.repaint));
+  rt.repaint.surface = current;
+  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 20, rt.repaint));
+}
 
-  t.assert_true(linux::socket_write(worker_fd, [1 as u8]));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
-  t.assert_false(core::has_repaint_batches(srv, state, link.repaint));
-  t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 10, link.repaint));
-
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
-  let current, queued = qpoll<scene::Update>();
-  t.assert_true(queued);
-  t.assert_eq(old.snapshot.surface.slot, current.snapshot.surface.slot);
-  t.assert_ne(old.snapshot.surface.gen, current.snapshot.surface.gen);
-  t.assert_eq(old.snapshot.commit, current.snapshot.commit);
-  t.assert_true(linux::socket_write(worker_fd, [1 as u8]));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
-  t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 20, link.repaint));
+fn test_duplicate_target_response_is_rejected(t: goosetest::Test&) {
+  var srv = wire::Server {};
+  var tx = slice_pool<u8> {};
+  var state = core::State {};
+  var out = render::Renderer {};
+  let fd, peer = os_fd::make_socketpair(t);
+  defer linux::close_fd(fd);
+  defer linux::close_fd(peer);
+  var link = nested::Output {
+    control: fd,
+    ..
+  };
+  for i in 3 {
+    if i == 1 { link.pending = true; }
+    t.assert_true(linux::socket_write(peer, [1 as u8]));
+    t.assert_eq(i == 1, nested::receive_parent(srv, tx, state, link, out));
+  }
 }
 
 fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
@@ -93,12 +102,10 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   state.pixels .= pixels;
   defer live::teardown_server(srv, rx, tx, state);
 
-  var link = runtime::Handoff {};
-  link.ready = true;
-  link.limits = scene::Limits {
-    width: 1,
-    height: 2
-  };
+  var renderer = render::Renderer {};
+  renderer.pipeline.max_width = 1;
+  renderer.pipeline.max_height = 2;
+  var device = render::Device {};
 
   var owner = harness::Session {};
   var peer = harness::Session {};
@@ -106,32 +113,24 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   harness::open_session(t, srv, rx, tx, state, peer);
   let _ = harness::map_toplevel(t, srv, rx, tx, state, owner);
 
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
+  var rt = runtime::Loop {};
+  renderer.active = true;
+  renderer.targets.push(render::Target {});
+  let ok = render::service_frame(device, renderer, srv, tx, state, rt) {
+    serial => render::Acquisition { index: 0, .. }
+  };
+  t.assert_true(ok);
+  t.assert_ne(0, rt.recheck_ns);
+  t.assert_eq(0, renderer.serial);
+  t.assert_false(renderer.submitted);
   t.assert_true(srv.clients[owner.slot].closing);
   t.assert_false(srv.clients[peer.slot].closing);
-  t.assert_true(link.ready);
-  t.assert_false(core::is_set(link.last.surface));
-  t.assert_false(core::is_set(core::select_surface(srv, state, link.last.surface)));
+  t.assert_false(core::is_set(renderer.last.surface));
+  t.assert_false(core::is_set(core::select_surface(srv, state, renderer.last.surface)));
 
   core::disconnect_client(srv, rx, tx, state, owner.slot);
   t.assert_eq(0, state.live_shm_images);
   t.assert_eq(0, state.shm.total_copy_bytes);
-}
-
-// Grants one worker credit on `worker_fd`, triggers `send_scene`, and drains the worker wake byte.
-fn grant_and_send_scene(
-  t: goosetest::Test&,
-  srv: wire::Server&,
-  tx: slice_pool<u8>&,
-  state: core::State&,
-  link: runtime::Handoff&,
-  worker_fd: i32,
-) {
-  t.assert_true(linux::socket_write(worker_fd, [1 as u8]));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
-  var sig: u8[2] = [0; 2];
-  t.assert_eq(1, linux::socket_read(worker_fd, sig));
 }
 
 fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
@@ -148,51 +147,50 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
   defer linux::close_fd(link_fd);
   defer linux::close_fd(worker_fd);
 
-  var link = runtime::Handoff {};
-  link.control = link_fd;
-  link.limits = scene::Limits {
-    width: 2,
-    height: 2
+  var link = nested::Output {
+    control: link_fd,
+    ..
   };
-  link.ready = false;
+  var out = render::Renderer {};
+  var rt = runtime::Loop {};
+  core::report_output(srv, tx, state, core::FIRST_OUTPUT, 800, 600);
 
   var s = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, s);
   let ids = harness::map_toplevel(t, srv, rx, tx, state, s);
   let buf_id = s.released_buffers[0];
 
-  // two commits arrive while worker has no credit -> send_scene holds until credit returns
+  // two commits arrive while the target is unavailable
   wl_req::req_surface_attach(s.req, ids.wl_id, buf_id, 0, 0);
   wl_req::req_surface_damage(s.req, ids.wl_id, 0, 0, 1, 1);
   wl_req::req_surface_commit(s.req, ids.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
-  let _, none_yet = qpoll<scene::Update>();
-  t.assert_false(none_yet);
+  t.assert_true(nested::service(link, out, srv, tx, state, rt));
+  t.assert_true(link.pending);
 
   wl_req::req_surface_attach(s.req, ids.wl_id, buf_id, 0, 0);
   wl_req::req_surface_damage(s.req, ids.wl_id, 1, 1, 1, 1);
   wl_req::req_surface_commit(s.req, ids.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
-  // returning credit latches the latest commit (commit 4) and notifies the worker
-  grant_and_send_scene(t, srv, tx, state, link, worker_fd);
-  var upd, has_upd = qpoll<scene::Update>();
-  t.assert_true(has_upd);
-  defer geom::clear_region(upd.damage);
-  t.assert_eq(4, upd.snapshot.commit);
-  t.assert_eq(16, upd.bytes.len);
+  t.assert_true(nested::service(link, out, srv, tx, state, rt));
+  var packet: u8[1] = [0];
+  t.assert_eq(1, linux::socket_read(worker_fd, packet));
+  t.assert_eq(1, packet[0]);
+  var frame = render::Frame {};
+  t.assert_true(render::latch_frame(out, state, frame));
+  t.assert_eq(4, frame.snapshot.commit);
+  out.last = frame.snapshot;
+  t.assert_true(core::release_shm_image(state, frame.snapshot.image));
 
-  // unmapping the toplevel publishes an empty cleared scene once credit returns
   wl_req::req_surface_attach(s.req, ids.wl_id, 0, 0, 0);
   wl_req::req_surface_commit(s.req, ids.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(0, state.live_shm_images);
 
-  grant_and_send_scene(t, srv, tx, state, link, worker_fd);
-  var cleared, has_clear = qpoll<scene::Update>();
-  t.assert_true(has_clear);
-  defer geom::clear_region(cleared.damage);
-  t.assert_false(core::is_set(cleared.snapshot.image));
-  t.assert_eq(0, cleared.bytes.len);
+  t.assert_true(nested::service(link, out, srv, tx, state, rt));
+  var clear = render::Frame {};
+  t.assert_true(render::latch_frame(out, state, clear));
+  t.assert_true(clear.is_clear);
+  t.assert_false(core::is_set(clear.snapshot.image));
 }

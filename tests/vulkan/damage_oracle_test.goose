@@ -6,6 +6,7 @@ import src.core.pixels;
 import src.geom.geom;
 import src.render.texture;
 import src.scene.damage;
+import tests.common.upload;
 import tests.common.vulkan;
 
 // Separate reference and candidate attachments share only the input scene.
@@ -46,8 +47,8 @@ fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: vk
     bytes: red[..],
   };
 
-  t.assert_true(render::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload));
-  t.assert_true(render::prepare_texture(device, layers.pipeline, front, layers.front, layers.front_upload));
+  t.assert_true(vk_fixture::prepare_texture(device, layers.pipeline, back, layers.back, layers.back_upload));
+  t.assert_true(vk_fixture::prepare_texture(device, layers.pipeline, front, layers.front, layers.front_upload));
 
   let base = geom::rect(0, 0, 7, 5);
   let overlay = geom::rect(1, 1, 2, 2);
@@ -90,8 +91,8 @@ fn compare_frame(
 
   let partial = vk_harness::draw_and_read(t, device, target, layers, actual[..size]);
   if layers.back_upload.buffer != 0 {
-    render::close_upload(device, layers.back_upload);
-    render::close_upload(device, layers.front_upload);
+    vk_fixture::close_upload(device, layers.back_upload);
+    vk_fixture::close_upload(device, layers.front_upload);
   }
   let full = vk_harness::draw_and_read(t, device, reference, layers, expected[..size]);
 
@@ -150,8 +151,8 @@ fn test_rotating_damage_matches_full_redraw(t: goosetest::Test&) {
   let layers .= oracle.layers;
   t.assert_true(render::open_pipeline(device, layers.pipeline));
   defer {
-    render::close_upload(device, layers.front_upload);
-    render::close_upload(device, layers.back_upload);
+    vk_fixture::close_upload(device, layers.front_upload);
+    vk_fixture::close_upload(device, layers.back_upload);
     render::close_texture(device, layers.front);
     render::close_texture(device, layers.back);
     render::close_pipeline(device, layers.pipeline);

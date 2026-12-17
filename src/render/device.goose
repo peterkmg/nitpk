@@ -26,8 +26,8 @@ const PACKED_TARGET = ImageSpec {
   usage: vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC | vk::IMAGE_TRANSFER_DST,
 };
 
-// Owns the Vulkan instance and logical device. The queues belong to the logical device.
-root struct Device {
+// Immutable after setup. Only the creating backend closes the device after all borrowers retire.
+struct Device {
   instance: vk::Instance = 0,
   surface: vk::Surface = 0,
   physical: vk::PhysicalDevice = 0,
@@ -325,9 +325,9 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
 
   var width: u32 = 0;
   var height: u32 = 0;
-  let want_dma = req.enable_dma && device.surface == 0;
-  let spec = if want_dma { PACKED_TARGET } else { OFFSCREEN };
-  guard vk::image_limits(physical, spec.format, spec.usage, width, height) == vk::SUCCESS else {
+  let want_dma = req.enable_dma &&
+    vk::image_limits(physical, PACKED_TARGET.format, PACKED_TARGET.usage, width, height) == vk::SUCCESS;
+  if !want_dma && vk::image_limits(physical, OFFSCREEN.format, OFFSCREEN.usage, width, height) != vk::SUCCESS {
     return skip_device(props, DeviceReject.UnsupportedImageFormat);
   }
 
@@ -358,7 +358,7 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
   }
 
   let transfer = if want_dma && family == 0 && valid_bits == 64 { probe_transfer_family(physical) } else { 0 };
-  let use_sync_fd = req.enable_sync_fd && device.surface == 0 &&
+  let use_sync_fd = req.enable_sync_fd &&
     probe_sync_fd_ext(physical, extensions, dev_ext_bytes, dev_ext_count);
 
   let cfg = vk::DeviceConfig {

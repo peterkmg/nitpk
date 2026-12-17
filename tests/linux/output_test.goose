@@ -9,8 +9,8 @@ import src.core.dispatch;
 import src.core.state;
 import src.io.span;
 import src.proto.wayland;
-import src.render.nested.output;
-import src.runtime.handoff;
+import src.render.backends.nested.adapter;
+import src.render.backends.nested.output;
 import src.wire.objects;
 import src.wire.server;
 import tests.common.harness.harness;
@@ -172,29 +172,29 @@ fn test_resize_during_busy_frame(t: goosetest::Test&) {
   defer linux::close_fd(pair[0]);
   defer linux::close_fd(pair[1]);
 
-  var link = runtime::Handoff {
+  var link = nested::Output {
     control: pair[0]
   };
-  link.limits.width = 1024;
-  link.last.commit = 9;
+  link.pending = true;
+  var out = render::Renderer {};
   t.assert_true(nested::send_extent(pair[1], core::FIRST_OUTPUT, 800, 600));
   t.assert_true(nested::send_extent(pair[1], core::FIRST_OUTPUT, 700, 500));
   t.assert_true(linux::socket_write(pair[1], [1 as u8]));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
   t.assert_eq(800, state.output.width);
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
   t.assert_eq(700, state.output.width);
   t.assert_eq(500, state.output.height);
   t.assert_false(link.ready);
-  t.assert_eq(0, link.repaint.commit);
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
+  t.assert_true(out.redraw);
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
   t.assert_true(link.ready);
-  t.assert_eq(9, link.repaint.commit);
+  t.assert_true(link.pending);
   t.assert_true(nested::send_extent(pair[1], core::FIRST_OUTPUT, 0, 0));
-  t.assert_true(runtime::receive_parent(srv, tx, state, link));
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
   t.assert_eq(0, state.output.width);
   t.assert_true(link.ready);
-  t.assert_true(runtime::send_scene(srv, tx, state, link));
+  t.assert_false(out.redraw);
   t.assert_true(link.ready);
 }
 

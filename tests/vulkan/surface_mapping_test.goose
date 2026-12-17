@@ -10,8 +10,7 @@ import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
 import src.proto.wayland;
-import src.render.composition;
-import src.render.offscreen;
+import src.render.renderer;
 import src.scene.damage;
 import src.scene.latch;
 import src.wire.server;
@@ -19,6 +18,7 @@ import tests.common.harness.harness;
 import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
+import tests.common.submissions;
 import tests.common.vulkan;
 
 namespace vk = vulkan;
@@ -26,7 +26,7 @@ namespace vk = vulkan;
 // Submit the same revision with rotating preservation and with forced discard.
 fn compare_frame(
   t: goosetest::Test&, device: const render::Device&, state: core::State&,
-  outputs: render::Offscreen[2]&, actual: u8[:],
+  outputs: vk_fixture::Offscreen[2]&, actual: u8[:],
 ) {
   let surface = core::make_handle(0, state.surfaces[0].gen);
   var full: u8[>..] = [];
@@ -36,9 +36,9 @@ fn compare_frame(
   for &out, i in outputs {
     let slot = out.next_slot;
     if i == 1 { scene::reset_history(out.slots[slot].target.history, 0); }
-    t.assert_eq(render::Redraw.Submitted, render::redraw(device, state, out, surface, vk::submit));
-    let retired = render::retire_submission(device, state, out, out.submitted, vk::WAIT_FOREVER);
-    t.assert_eq(render::Retirement.Retired, retired);
+    t.assert_eq(vk_fixture::Redraw.Submitted, vk_fixture::redraw(device, state, out, surface, vk::submit));
+    let retired = vk_fixture::retire_submission(device, state, out, out.submitted, vk::WAIT_FOREVER);
+    t.assert_eq(vk_fixture::Retirement.Retired, retired);
 
     if i == 0 {
       vk_harness::draw_and_read(t, device, out.slots[slot].target, existing, actual);
@@ -102,11 +102,11 @@ fn test_scaled_transform_and_relative_placement(t: goosetest::Test&) {
   var device = render::Device {};
   t.assert_true(render::open_device(device));
   defer render::close_device(device);
-  var outputs: render::Offscreen[2] = [render::Offscreen {}; 2];
+  var outputs: vk_fixture::Offscreen[2] = [vk_fixture::Offscreen {}; 2];
   defer {
-    for &out in outputs { render::close_offscreen(device, state, out); }
+    for &out in outputs { vk_fixture::close_offscreen(device, state, out); }
   }
-  for &out in outputs { t.assert_true(render::open_offscreen(device, out, 4, 4)); }
+  for &out in outputs { t.assert_true(vk_fixture::open_offscreen(device, out, 4, 4)); }
 
   var actual: u8[64] = [0; 64];
   wl_req::req_surface_set_buffer_scale(s.req, id, 2);
@@ -166,11 +166,11 @@ fn replay_toolkit(t: goosetest::Test&, ghostty: bool) {
   var device = render::Device {};
   t.assert_true(render::open_device(device));
   defer render::close_device(device);
-  var outputs: render::Offscreen[2] = [render::Offscreen {}; 2];
+  var outputs: vk_fixture::Offscreen[2] = [vk_fixture::Offscreen {}; 2];
   defer {
-    for &out in outputs { render::close_offscreen(device, state, out); }
+    for &out in outputs { vk_fixture::close_offscreen(device, state, out); }
   }
-  for &out in outputs { t.assert_true(render::open_offscreen(device, out, width as u32, height as u32)); }
+  for &out in outputs { t.assert_true(vk_fixture::open_offscreen(device, out, width as u32, height as u32)); }
 
   var actual: u8[>..] = [];
   var source: u8[>..] = [];
@@ -221,91 +221,88 @@ fn test_kwrite_disjoint_damage(t: goosetest::Test&) {
   replay_toolkit(t, false);
 }
 
-fn test_nested_update_uses_raw_texture_dimensions(t: goosetest::Test&) {
+fn test_raw_sample_and_target_generations(t: goosetest::Test&) {
   var device = render::Device {};
-  t.assert_true(render::open_device(device));
+  t.assert_true(render::open_render_device(device, false));
   defer render::close_device(device);
-  var content = render::Composition {};
-  t.assert_true(render::open_pipeline(device, content.pipeline));
-  defer {
-    render::close_upload(device, content.upload);
-    render::close_texture(device, content.texture);
-    render::close_pipeline(device, content.pipeline);
-  }
-
-  var targets: render::Target[1] = [render::Target {}];
-  var update = scene::Update {};
-  update.snapshot.image = core::make_handle(0, 1);
-  update.snapshot.pixels = geom::Size {
+  var out = render::Renderer {};
+  var state = core::State {};
+  let format = render::OFFSCREEN.format;
+  let first = render::TargetSet {
+    generation: 1,
+    count: 4,
+    width: 2,
+    height: 3,
+    format: format
+  };
+  let next = render::TargetSet {
+    generation: 2,
+    count: 4,
     width: 6,
-    height: 4
+    height: 4,
+    format: format
   };
-  update.snapshot.mapping = geom::BufferMapping {
-    scale: 2,
-    transform: 1
+  let invalid = render::TargetSet {
+    generation: 1,
+    count: 2,
+    width: 6,
+    height: 4,
+    format: format
   };
-  update.snapshot.bounds = geom::rect(-1, 0, 2, 3);
-  update.bytes.resize(96, 255);
-  t.assert_true(render::update_scene(device, content, targets, update));
-  t.assert_eq(6, content.texture.width);
-  t.assert_eq(4, content.texture.height);
+  t.assert_true(render::configure_targets(device, out, state, first));
+  defer render::close_renderer(device, out, -1, state);
+  let changed, ok = render::ensure_texture(device, out, 6, 4, core::ShmFormat.Xrgb8888);
+  t.assert_true(changed && ok);
+  t.assert_eq(6, out.texture.width);
+  t.assert_eq(4, out.texture.height);
+  t.assert_true(render::configure_targets(device, out, state, first));
+  out.targets[3].history.revision = 42;
+  out.tex_commit = 7;
+  out.saved = 21;
+  t.assert_true(render::configure_targets(device, out, state, first));
+  t.assert_eq(42, out.targets[3].history.revision);
+  t.assert_false(render::configure_targets(device, out, state, invalid));
+  out.submitted = true;
+  t.assert_false(render::configure_targets(device, out, state, next));
+  out.submitted = false;
+  t.assert_true(render::configure_targets(device, out, state, next));
+  t.assert_eq(0, out.targets[3].history.revision);
+  t.assert_eq(0, out.saved);
+  t.assert_eq(7, out.tex_commit);
+  t.assert_eq(96, out.direct[0].capacity);
+  t.assert_false(render::configure_targets(device, out, state, first));
 }
 
-// Exercises allocation ownership without submitting commands. No GPU readers exist here.
-fn test_retired_nested_upload_reuse(t: goosetest::Test&) {
+fn test_retired_upload_reuse(t: goosetest::Test&) {
   var device = render::Device {};
   t.assert_true(render::open_device(device));
   defer render::close_device(device);
-  var content = render::Composition {};
-  t.assert_true(render::open_pipeline(device, content.pipeline));
-  defer {
-    render::close_upload(device, content.upload);
-    render::close_texture(device, content.texture);
-    render::close_pipeline(device, content.pipeline);
-  }
-
-  var targets: render::Target[1] = [render::Target {}];
-  var update = scene::Update {};
-  update.snapshot.image = core::make_handle(0, 1);
-  update.snapshot.pixels = geom::Size {
+  var upload = vk_fixture::Upload {};
+  defer vk_fixture::close_upload(device, upload);
+  let bytes: u8[64] = [255; 64];
+  var view = core::PixelView {
+    valid: true,
     width: 4,
-    height: 4
+    height: 4,
+    stride: 16,
+    bytes: bytes[..],
+    ..
   };
-  update.bytes.resize(64, 255);
-  t.assert_true(render::update_scene(device, content, targets, update));
-
-  let upload .= content.upload;
+  t.assert_true(vk_fixture::stage_pixels(device, view, upload));
   let buffer = upload.buffer;
   let mapped = upload.mapped;
-  t.assert_ne(0, buffer);
-  t.assert_ne(0, mapped);
-  render::park_upload(device, upload);
-  t.assert_eq(0, upload.buffer);
-  t.assert_true(render::update_scene(device, content, targets, update));
-  t.assert_eq(0, upload.buffer);
+  vk_fixture::park_upload(device, upload);
   t.assert_eq(buffer, upload.parked);
-
-  update.snapshot.image = core::make_handle(0, 2);
-  update.bytes[0] = 12;
-  t.assert_true(render::update_scene(device, content, targets, update));
+  t.assert_eq(0, upload.buffer);
+  t.assert_true(vk_fixture::stage_pixels(device, view, upload));
   t.assert_eq(buffer, upload.buffer);
   t.assert_eq(mapped, upload.mapped);
-  t.assert_eq(0, upload.parked);
-  render::park_upload(device, upload);
-
-  update.snapshot.image = core::make_handle(0, 3);
-  update.snapshot.pixels.width = 2;
-  t.assert_true(render::update_scene(device, content, targets, update));
+  vk_fixture::park_upload(device, upload);
+  view.width = 2;
+  t.assert_true(vk_fixture::stage_pixels(device, view, upload));
   t.assert_eq(32, upload.capacity);
-  render::park_upload(device, upload);
-
-  let blank = scene::Update {};
-  t.assert_true(render::update_scene(device, content, targets, blank));
-  let empty = render::Upload {};
-  t.assert_struct_eq(empty, upload);
-
-  t.assert_true(render::update_scene(device, content, targets, update));
-  upload.allocation = render::MAX_RETAINED_UPLOAD + 1;
-  render::park_upload(device, upload);
+  upload.allocation = vk_fixture::MAX_RETAINED_UPLOAD + 1;
+  vk_fixture::park_upload(device, upload);
+  let empty = vk_fixture::Upload {};
   t.assert_struct_eq(empty, upload);
 }

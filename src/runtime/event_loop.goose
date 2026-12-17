@@ -36,12 +36,12 @@ fn tick(
   let flushed = flush_pending_clients(srv, rx, tx, state, rt);
   let expired = expire_closing_clients(srv, rx, tx, state, now);
 
-  update_repaint_deadline(state, rt, core::has_repaint_batches(srv, state, rt.link.repaint), now);
+  update_repaint_deadline(state, rt, core::has_repaint_batches(srv, state, rt.repaint), now);
 
   return ran_work || flushed || expired;
 }
 
-// Dispatches one ready `epoll_wait` event to the parent link, signal fd, listener, or client slot.
+// Dispatches one ready `epoll_wait` event to the output adapter, signal fd, listener, or client slot.
 //
 // **Parameters**
 //
@@ -49,7 +49,7 @@ fn tick(
 // - `rx` — Shared receive byte pool.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol entity state.
-// - `rt` — Runtime scheduler owning the nested handoff link.
+// - `rt` — Runtime scheduler tracking output readiness.
 // - `ev` — Ready poll event returned by `linux::epoll_wait`.
 // - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
 //
@@ -74,10 +74,7 @@ fn dispatch_poll_event<DrainRequests>(
     },
 
     wire::TAG_PARENT => {
-      if !receive_parent(srv, tx, state, rt.link) {
-        log::warn("runtime", "nested output worker channel closed");
-        srv.running = false;
-      }
+      rt.output_event = true;
     },
 
     wire::TAG_SIGNAL => {
@@ -114,7 +111,7 @@ fn dispatch_poll_event<DrainRequests>(
 
 // Executes one full `epoll_wait` iteration of the runtime loop: waits up to the earliest
 // deadline, dispatches ready FDs, drains buffered frames, runs due repaints and completions,
-// flushes deferred outbound traffic, expires stalled closing clients, hands off nested scenes,
+// flushes deferred outbound traffic, expires stalled closing clients,
 // and invokes the caller's optional output servicing hook.
 //
 // **Parameters**
@@ -126,12 +123,12 @@ fn dispatch_poll_event<DrainRequests>(
 // - `rt` — Runtime scheduler owning pacing deadlines, completions and counters.
 // - `events` — Reusable scratch array for `linux::epoll_wait`.
 // - `DrainRequests` — Per-client frame drainer returning `true` when more buffered frames remain.
-// - `ServiceOutput` — Compile-time output servicing callback invoked after `send_scene`.
+// - `ServiceOutput` — Compile-time output servicing callback invoked after client dispatch.
 //
 // **Returns**
 //
 // `true` if the iteration succeeded.
-// `false` on fatal polling, nested channel, or output servicing failure.
+// `false` on fatal polling or output servicing failure.
 fn step_with_output<DrainRequests, ServiceOutput>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
@@ -166,11 +163,6 @@ fn step_with_output<DrainRequests, ServiceOutput>(
     let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
 
-    guard send_scene(srv, tx, state, rt.link) else {
-      log::error("runtime", "nested scene handoff failed");
-      return false;
-    }
-
     guard ServiceOutput(srv, state, rt) else { return false; }
 
     // arm or run due frame callbacks if the in-thread output just released repaint credit
@@ -201,7 +193,7 @@ fn step_with_output<DrainRequests, ServiceOutput>(
 // **Returns**
 //
 // `true` if the iteration succeeded.
-// `false` on fatal polling or nested channel failure.
+// `false` on fatal polling failure.
 fn step<DrainRequests>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
@@ -225,20 +217,18 @@ fn step<DrainRequests>(
 // - `rx` — Shared receive byte pool for client sockets.
 // - `tx` — Shared transmit byte pool for client sockets.
 // - `state` — Core Wayland protocol entity state.
-// - `control` — Nested worker endpoint, or -1 when headless or standalone.
 // - `restrict_repaint` — Whether frame callback pacing waits for output repaint credit.
 // - `ServiceOutput` — Compile-time output servicing callback invoked each iteration.
 //
 // **Returns**
 //
 // `true` on shutdown.
-// `false` on fatal polling, nested channel, or output servicing failure.
+// `false` on fatal polling or output servicing failure.
 fn run_with_output<ServiceOutput>(
   srv: wire::Server&,
   rx: slice_pool<u8>&,
   tx: slice_pool<u8>&,
   state: core::State&,
-  control: i32,
   restrict_repaint: bool,
 ) -> bool {
   if state.pixels {
@@ -247,8 +237,7 @@ fn run_with_output<ServiceOutput>(
   defer core::stop_shm_workers(srv, state);
 
   var rt = Loop {};
-  rt.link.control = control;
-  rt.link.repaint.restricted = restrict_repaint;
+  rt.repaint.restricted = restrict_repaint;
   defer retire_all_completions(state, rt);
 
   var events: linux::PollEvent[64] = [linux::PollEvent {
@@ -261,26 +250,4 @@ fn run_with_output<ServiceOutput>(
   }
 
   return true;
-}
-
-// Runs the compositor epoll event loop until a shutdown signal or parent worker exit.
-//
-// **Parameters**
-//
-// - `srv` — Open wire server owning epoll, signalfd, listen socket, and client table.
-// - `rx` — Shared receive byte pool for client sockets.
-// - `tx` — Shared transmit byte pool for client sockets.
-// - `state` — Core Wayland protocol entity state.
-// - `control` — Nested worker endpoint, or -1 when headless.
-//
-// **Returns**
-//
-// `true` on shutdown. The caller collects the parent worker result separately.
-// `false` on fatal polling or nested channel failure.
-fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&, control: i32) -> bool {
-  return run_with_output(srv, rx, tx, state, control, control >= 0) {
-    s,
-    st,
-    loop_rt => true
-  };
 }

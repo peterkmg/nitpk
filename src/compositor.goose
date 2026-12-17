@@ -7,8 +7,9 @@ import .cli.parse;
 import .core.dispatch;
 import .core.state;
 import .log.log;
-import .render.nested.output;
-import .render.standalone;
+import .render.backends.nested.adapter;
+import .render.backends.offscreen;
+import .render.renderer;
 import .runtime.event_loop;
 import .wire.server;
 import native.linux;
@@ -156,62 +157,62 @@ fn print_stats(srv: wire::Server&, state: core::State&) {
   );
 }
 
-// Runs the standalone single-thread Vulkan offscreen output directly inside the main epoll loop,
-// signaling `--ready-fd` only after GPU device and output initialization succeed.
-fn run_standalone(
-  srv: wire::Server&,
-  rx_pool: slice_pool<u8>&,
-  tx_pool: slice_pool<u8>&,
-  state: core::State&,
-  opts: const cli::Options&,
-  ready_fd: i32&,
-) -> bool {
-  var device = render::Device {};
-  guard render::open_standalone_device(device) else { return false; }
-  defer render::close_device(device);
-
-  var out = render::StandaloneOutput {};
-  guard render::open_standalone_output(device, out, state, opts.offscreen_width, opts.offscreen_height) else {
-    return false;
-  }
-  defer render::close_standalone_output(device, out, srv.epfd, state);
-
-  guard signal_ready(ready_fd, opts.socket_name) else { return false; }
-
-  let served = runtime::run_with_output(srv, rx_pool, tx_pool, state, -1, true) {
-    s,
-    st,
-    loop_rt => render::service_standalone(device, out, s, tx_pool, st, loop_rt)
-  };
-
-  log::info("compositor", "shutting down") {
-    it.int("clients", srv.live_clients);
-  };
-
-  return served;
+// Child listener readiness and the optional parent endpoint have the same startup lifetime.
+struct Startup {
+  ready_fd: i32 = -1,
+  parent: nested::Output = nested::Output {},
 }
 
-// Runs the headless or nested event loop until shutdown.
-fn run_nested(
-  srv: wire::Server&,
-  rx_pool: slice_pool<u8>&,
-  tx_pool: slice_pool<u8>&,
-  state: core::State&,
-  output: nested::Output&,
+// Only startup, target acquisition and shutdown depend on the selected output.
+fn serve(
+  srv: wire::Server&, rx_pool: slice_pool<u8>&, tx_pool: slice_pool<u8>&,
+  state: core::State&, opts: const cli::Options&, startup: Startup&,
 ) -> bool {
-  let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
+  let output .= startup.parent;
+  let standalone_mode = opts.offscreen_width > 0;
+  var device = render::Device {};
+  var renderer = render::Renderer {};
+
+  // nested devices are borrowed until the worker is stopped
+  if standalone_mode {
+    guard render::open_render_device(device) else { return false; }
+    guard offscreen::open_output(device, renderer, state, opts.offscreen_width, opts.offscreen_height) else {
+      render::close_device(device);
+      return false;
+    }
+  }
+
+  var served = false;
+  if signal_ready(startup.ready_fd, opts.socket_name) {
+    served = runtime::run_with_output(srv, rx_pool, tx_pool, state, standalone_mode || output.control >= 0) {
+      s,
+      st,
+      rt => {
+        if standalone_mode {
+          offscreen::service(device, renderer, s, tx_pool, st, rt)
+        } else if output.control >= 0 {
+          nested::service(output, renderer, s, tx_pool, st, rt)
+        } else { true }
+      }
+    };
+  }
 
   log::info("compositor", "shutting down") {
     it.int("clients", srv.live_clients);
   };
-
+  if renderer.active {
+    if standalone_mode {
+      render::close_renderer(device, renderer, srv.epfd, state);
+    } else {
+      render::close_renderer(output.device, renderer, srv.epfd, state);
+    }
+  }
+  if standalone_mode { render::close_device(device); }
   let stopped = nested::stop(output);
   return served && stopped;
 }
 
-// Runs the full compositor lifecycle: parses CLI flags, allocates root I/O pools and state,
-// starts the Wayland socket server, drives the epoll loop until shutdown, tears down all
-// live clients in order, and prints object/client leak stats when --log-stats is set.
+// Runs the compositor until shutdown, closing clients before their backing pools.
 //
 // **Returns**
 //
@@ -246,12 +247,9 @@ fn run() -> i32 {
   }
 
   let ok = {
-    var output = nested::Output {};
-    var ready_fd: i32 = -1;
-
-    // startup failure exits immediately with status 1 without entering teardown
-    guard start_server(srv, output, opts, ready_fd) else { return 1; }
-    defer linux::close_fd(ready_fd);
+    var startup = Startup {};
+    guard start_server(srv, startup.parent, opts, startup.ready_fd) else { return 1; }
+    defer linux::close_fd(startup.ready_fd);
 
     // tear down active clients before closing server so epoll and wire tables stay valid
     defer {
@@ -264,14 +262,7 @@ fn run() -> i32 {
       wire::close_server(srv);
     }
 
-    if standalone_mode {
-      run_standalone(srv, rx_pool, tx_pool, state, opts, ready_fd)
-    } else if !signal_ready(ready_fd, opts.socket_name) {
-      let _ = nested::stop(output);
-      false
-    } else {
-      run_nested(srv, rx_pool, tx_pool, state, output)
-    }
+    serve(srv, rx_pool, tx_pool, state, opts, startup)
   };
 
   if opts.log_stats {

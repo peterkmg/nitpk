@@ -6,8 +6,8 @@ import native.linux;
 import native.wayland.wayland_client;
 import src.core.dispatch;
 import src.geom.geom;
-import src.render.nested.output;
-import src.scene.latch;
+import src.render.backends.nested.output;
+import src.render.device;
 import src.wire.server;
 
 fn test_parent_retry_cancels_read_before_sync_reply(t: goosetest::Test&) {
@@ -83,7 +83,7 @@ fn test_parent_stop_before_first_configure(t: goosetest::Test&) {
   t.assert_true(nested::run_output(display[0], stop[0], core::FIRST_OUTPUT));
 }
 
-fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
+fn test_parent_stop_drains_unclaimed_image(t: goosetest::Test&) {
   var display: i32[2] = [-1; 2];
   let flags = linux::SOCK_STREAM | linux::SOCK_CLOEXEC;
   t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, display[0]));
@@ -96,31 +96,26 @@ fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
   var output = nested::Output {};
   t.assert_true(nested::start(output, display[0], epfd, wire::TAG_PARENT));
 
-  qlimit<scene::Update>(2);
-  defer qlimit<scene::Update>(1);
-
-  for turn in 2 {
-    var update = scene::Update {};
-    let x = (turn * 4) as i32;
-    // two disjoint boxes force a heap-backed Pixman region to verify cleanup on shutdown
-    t.assert_true(geom::apply_region_rect(update.damage, geom::RegionOp.Add, geom::rect(x, 0, 1, 1)));
-    t.assert_true(geom::apply_region_rect(update.damage, geom::RegionOp.Add, geom::rect(x + 2, 0, 1, 1)));
-    t.assert_eq(2, update.damage.rect_count);
-    t.assert_true(qput(update));
-  }
-
-  t.assert_true(qput(scene::Limits {
-    width: 8,
-    height: 8
+  t.assert_true(qput(render::Device {}));
+  t.assert_true(qput(nested::Lease {
+    target: nested::Attachment {
+      image: 1,
+      width: 8,
+      height: 8,
+      ..
+    },
+    generation: 1,
+    count: 2,
+    index: 0,
+    format: 0,
+    signal: 0,
+    trace: render::AcquisitionTrace {},
   }));
   t.assert_true(nested::stop(output));
-
-  var leftover, has_update = qpoll<scene::Update>();
-  if has_update { geom::clear_region(leftover.damage); }
-  t.assert_false(has_update);
-
-  let _, has_limits = qpoll<scene::Limits>();
-  t.assert_false(has_limits);
+  let _, has_target = qpoll<nested::Lease>();
+  t.assert_false(has_target);
+  let _, has_device = qpoll<render::Device>();
+  t.assert_false(has_device);
   t.assert_eq(core::FIRST_OUTPUT, output.name);
 
   var replacement: i32[2] = [-1; 2];

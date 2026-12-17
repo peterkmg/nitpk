@@ -10,11 +10,11 @@ import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
 import src.log.log;
-import src.render.offscreen;
 import src.render.texture;
 import src.runtime.event_loop;
 import src.runtime.scheduler;
 import src.wire.server;
+import tests.common.submissions;
 
 namespace vk = vulkan;
 
@@ -31,15 +31,15 @@ struct Layers {
   pipeline: render::QuadPipeline = render::QuadPipeline {},
   back: render::Texture = render::Texture {},
   front: render::Texture = render::Texture {},
-  back_upload: render::Upload = render::Upload {},
-  front_upload: render::Upload = render::Upload {},
+  back_upload: vk_fixture::Upload = vk_fixture::Upload {},
+  front_upload: vk_fixture::Upload = vk_fixture::Upload {},
 }
 
 // Test-only holder pairing the runtime loop with concrete offscreen state outside runtime.
 struct OffscreenLoop {
   rt: runtime::Loop&? = null,
   device: render::Device&? = null,
-  out: render::Offscreen = render::Offscreen {},
+  out: vk_fixture::Offscreen = vk_fixture::Offscreen {},
   surface: core::Handle = core::Handle {},
 }
 
@@ -104,8 +104,8 @@ fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, control: 
 // Clear and draw coverage of the recorded scene.
 fn record_frame(cmd: vk::CommandBuffer, target: const render::Target&, layers: const Layers&) -> render::Coverage {
   if layers.back_upload.buffer != 0 {
-    render::record_upload(cmd, layers.back, layers.back_upload);
-    render::record_upload(cmd, layers.front, layers.front_upload);
+    vk_fixture::record_upload(cmd, layers.back, layers.back_upload);
+    vk_fixture::record_upload(cmd, layers.front, layers.front_upload);
   }
 
   let blue: f32[4] = [0.0, 0.0, 1.0, 1.0];
@@ -231,7 +231,7 @@ fn step_offscreen(
   let ok = runtime::step_with_output(srv, rx, tx, state, rt, events, core::drain_requests) {
     s,
     st,
-    loop_rt => render::service_offscreen(
+    loop_rt => vk_fixture::service_offscreen(
       device,
       st,
       loop_state.out,
@@ -281,7 +281,7 @@ fn step_offscreen_rejected(
   return runtime::step_with_output(srv, rx, tx, state, rt, events, core::drain_requests) {
     s,
     st,
-    loop_rt => render::service_offscreen(
+    loop_rt => vk_fixture::service_offscreen(
       device,
       st,
       loop_state.out,

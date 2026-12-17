@@ -1,4 +1,4 @@
-// Per-frame nested latency attribution, asynchronous GPU timestamps, and trace output.
+// Per-frame latency attribution, asynchronous GPU timestamps, and trace output.
 namespace render;
 
 import os;
@@ -47,18 +47,20 @@ struct OutputTrace {
   recreate_ns: i64 = 0,
 }
 
-// Host submission and presentation timings recorded for one queued frame.
-struct PresentTiming {
-  index: u32 = 0,
-  prev_rev: u64 = 0,
-  submit_call_ns: i64 = 0,
-  submit_ns: i64 = 0,
-  present_call_ns: i64 = 0,
-  present_res: i32 = 0,
+// Target readiness timings travel with the acquired image.
+struct AcquisitionTrace {
+  retire_prev_ns: i64 = 0,
+  recreate_ns: i64 = 0,
+  acq_retries: u64 = 0,
+  acq_retry_start_ns: i64 = 0,
+  acq_retry_wait_ns: i64 = 0,
+  acq_call_ns: i64 = 0,
+  acq_fence_ns: i64 = 0,
 }
 
-// Complete joined host and GPU stage measurements for one nested presentation.
+// Complete joined host and GPU stage measurements for one submission.
 struct FrameTrace {
+  acquisition: AcquisitionTrace = AcquisitionTrace {},
   direct: bool = false,
   active: bool = false,
   out_gen: u64 = 0,
@@ -73,23 +75,14 @@ struct FrameTrace {
   upload_bytes: i64 = 0,
   handoff: scene::HandoffTrace = scene::HandoffTrace {},
   wake_ns: i64 = 0,
-  retire_prev_ns: i64 = 0,
-  recreate_ns: i64 = 0,
   dequeue_ns: i64 = 0,
   qpoll_ns: i64 = 0,
   tex_close_ns: i64 = 0,
   tex_alloc_ns: i64 = 0,
   stage_ns: i64 = 0,
-  acq_retries: u64 = 0,
-  acq_retry_start_ns: i64 = 0,
-  acq_retry_wait_ns: i64 = 0,
-  acq_call_ns: i64 = 0,
-  acq_fence_ns: i64 = 0,
   record_ns: i64 = 0,
   submit_call_ns: i64 = 0,
   submit_ns: i64 = 0,
-  present_call_ns: i64 = 0,
-  present_res: i32 = 0,
   render_fence_ns: i64 = 0,
   observed_ns: i64 = 0,
   gpu_avail: bool = false,
@@ -279,7 +272,7 @@ fn trace_flush(buf: u8[..1536]&, trace_bytes: u64&) {
   trace_bytes += buf.len as u64;
 }
 
-// Emits GPU timestamp and calibration capabilities once when tracing opens a nested presenter.
+// Emits GPU timestamp and calibration capabilities once when tracing starts.
 //
 // **Parameters**
 //
@@ -331,7 +324,7 @@ fn emit_trace_output(info: OutputTrace, trace_bytes: u64&) {
   trace_flush(buf, trace_bytes);
 }
 
-// Emits one atomic single-write joined record for a completed nested frame.
+// Emits one atomic single-write joined record for a completed frame.
 //
 // **Parameters**
 //
@@ -372,22 +365,20 @@ fn emit_frame_trace(t: const FrameTrace&, trace_bytes: u64&) {
   trace_int(buf, "qcopy_ns", t.handoff.qcopy_ns);
   trace_int(buf, "enqueue_ns", t.handoff.enqueue_ns);
   trace_int(buf, "wake_ns", t.wake_ns);
-  trace_int(buf, "retire_prev_ns", t.retire_prev_ns);
-  trace_int(buf, "recreate_ns", t.recreate_ns);
+  trace_int(buf, "retire_prev_ns", t.acquisition.retire_prev_ns);
+  trace_int(buf, "recreate_ns", t.acquisition.recreate_ns);
   trace_int(buf, "dequeue_ns", t.dequeue_ns);
   trace_int(buf, "qpoll_ns", t.qpoll_ns);
   trace_int(buf, "tex_close_ns", t.tex_close_ns);
   trace_int(buf, "tex_alloc_ns", t.tex_alloc_ns);
   trace_int(buf, "stage_ns", t.stage_ns);
-  trace_uint(buf, "retries", t.acq_retries);
-  trace_int(buf, "retry_wait_ns", t.acq_retry_wait_ns);
-  trace_int(buf, "acq_call_ns", t.acq_call_ns);
-  trace_int(buf, "acq_fence_ns", t.acq_fence_ns);
+  trace_uint(buf, "retries", t.acquisition.acq_retries);
+  trace_int(buf, "retry_wait_ns", t.acquisition.acq_retry_wait_ns);
+  trace_int(buf, "acq_call_ns", t.acquisition.acq_call_ns);
+  trace_int(buf, "acq_fence_ns", t.acquisition.acq_fence_ns);
   trace_int(buf, "record_ns", t.record_ns);
   trace_int(buf, "submit_call_ns", t.submit_call_ns);
   trace_int(buf, "submit_ns", t.submit_ns);
-  trace_int(buf, "present_call_ns", t.present_call_ns);
-  trace_int(buf, "present_res", t.present_res);
   trace_int(buf, "render_fence_ns", t.render_fence_ns);
   trace_int(buf, "observed_ns", t.observed_ns);
   trace_flag(buf, "gpu_avail", t.gpu_avail);
@@ -401,7 +392,7 @@ fn emit_frame_trace(t: const FrameTrace&, trace_bytes: u64&) {
   trace_flush(buf, trace_bytes);
 }
 
-// Emits final frame-trace counters and byte volume on nested presenter teardown.
+// Emits final frame-trace counters and byte volume on renderer teardown.
 //
 // **Parameters**
 //
