@@ -92,3 +92,23 @@ fn test_explicit_parent_display(t: goosetest::Test&) {
   t.assert_true(cli::parse(["nitpk", "--nested", path[..107]], opts));
   t.assert_false(cli::parse(["nitpk", "--nested", path[..]], opts));
 }
+
+fn test_parse_offscreen_size(t: goosetest::Test&) {
+  var opts = cli::Options {};
+  t.assert_true(cli::parse(["nitpk", "--offscreen", "1280x720"], opts));
+  t.assert_eq(1280, opts.offscreen_width);
+  t.assert_eq(720, opts.offscreen_height);
+
+  t.assert_true(cli::parse(["nitpk", "--offscreen", "3840x2160"], opts));
+  t.assert_eq(3840, opts.offscreen_width);
+  t.assert_eq(2160, opts.offscreen_height);
+
+  t.assert_false(cli::parse(["nitpk", "--offscreen"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "0x720"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "1280x0"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "16385x720"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "1280"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "1280X720"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "-1x720"], opts));
+  t.assert_false(cli::parse(["nitpk", "--offscreen", "1280x720", "--nested", "wayland-0"], opts));
+}

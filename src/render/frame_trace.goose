@@ -59,6 +59,7 @@ struct PresentTiming {
 
 // Complete joined host and GPU stage measurements for one nested presentation.
 struct FrameTrace {
+  direct: bool = false,
   active: bool = false,
   out_gen: u64 = 0,
   frame: u64 = 0,
@@ -358,6 +359,8 @@ fn emit_frame_trace(t: const FrameTrace&, trace_bytes: u64&) {
   trace_int(buf, "cleared", t.cleared);
   trace_int(buf, "drawn", t.drawn);
   trace_int(buf, "bytes", t.handoff.commit.copied_bytes);
+  trace_int(buf, "input", t.handoff.commit.read_bytes);
+  trace_flag(buf, "direct", t.direct);
   trace_int(buf, "upload", t.upload_bytes);
   trace_uint(buf, "replaced", t.handoff.replaced);
   trace_int(buf, "arrival_ns", t.handoff.commit.arrival_ns);

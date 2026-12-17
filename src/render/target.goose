@@ -52,9 +52,10 @@ fn open_target(device: const Device&, target: Target&, width: u32, height: u32) 
     close_target(device, target);
   }
 
-  guard allocate_image(device, OFFSCREEN, width, height, target.image, target.memory) else { return false; }
+  let spec = if device.dma != 0 { PACKED_TARGET } else { OFFSCREEN };
+  guard allocate_image(device, spec, width, height, target.image, target.memory) else { return false; }
 
-  let viewed = vk::create_color_view(device.handle, target.image, OFFSCREEN.format, vk::SWIZZLE_IDENTITY, target.view);
+  let viewed = vk::create_color_view(device.handle, target.image, spec.format, vk::SWIZZLE_IDENTITY, target.view);
   guard check_result("vkCreateImageView", viewed) else { return false; }
 
   target.width = width;
@@ -86,7 +87,14 @@ fn allocate_image(
   image: vk::Image&,
   memory: vk::Memory&,
 ) -> bool {
-  let created = vk::create_color_image(device.handle, spec.format, spec.usage, width, height, image);
+  let desc = vk::ColorImageDesc {
+    format: spec.format,
+    usage: spec.usage,
+    width: width,
+    height: height,
+    transfer: device.transfer,
+  };
+  let created = vk::create_color_image_desc(device.handle, desc, image);
   guard check_result("vkCreateImage", created) else { return false; }
 
   var size: u64 = 0;

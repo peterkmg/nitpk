@@ -69,6 +69,10 @@ fn dispatch_poll_event<DrainRequests>(
       core::poll_shm_workers(srv, state);
     },
 
+    wire::TAG_GPU_FENCE => {
+      rt.gpu_fence_ready = true;
+    },
+
     wire::TAG_PARENT => {
       if !accept_credit(rt.link) {
         log::warn("runtime", "nested output worker channel closed");
@@ -169,6 +173,11 @@ fn step_with_output<DrainRequests, ServiceOutput>(
 
     guard ServiceOutput(srv, state, rt) else { return false; }
 
+    // arm or run due frame callbacks if the in-thread output just released repaint credit
+    if srv.running && (srv.flush_mask != 0 || (state.live_frame_batches > 0 && !rt.has_repaint_deadline)) {
+      let _ = tick(srv, rx, tx, state, rt);
+    }
+
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;
     }
@@ -208,9 +217,53 @@ fn step<DrainRequests>(
   };
 }
 
-// Runs the compositor epoll event loop until a shutdown signal or parent worker exit,
-// coordinating client I/O, repaint pacing, completions, deferred flushes, and close expiration,
-// and retiring any remaining completions before returning.
+// Runs the compositor epoll event loop with an in-thread output hook until shutdown or fatal error.
+//
+// **Parameters**
+//
+// - `srv` — Open wire server owning epoll, signalfd, listen socket, and client table.
+// - `rx` — Shared receive byte pool for client sockets.
+// - `tx` — Shared transmit byte pool for client sockets.
+// - `state` — Core Wayland protocol entity state.
+// - `control` — Nested worker endpoint, or -1 when headless or standalone.
+// - `restrict_repaint` — Whether frame callback pacing waits for output repaint credit.
+// - `ServiceOutput` — Compile-time output servicing callback invoked each iteration.
+//
+// **Returns**
+//
+// `true` on shutdown.
+// `false` on fatal polling, nested channel, or output servicing failure.
+fn run_with_output<ServiceOutput>(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  control: i32,
+  restrict_repaint: bool,
+) -> bool {
+  if state.pixels {
+    let _ = core::start_shm_workers(state, srv.epfd);
+  }
+  defer core::stop_shm_workers(srv, state);
+
+  var rt = Loop {};
+  rt.link.control = control;
+  rt.link.repaint.restricted = restrict_repaint;
+  defer retire_all_completions(state, rt);
+
+  var events: linux::PollEvent[64] = [linux::PollEvent {
+    tag: 0,
+    events: 0
+  }; 64];
+
+  while srv.running {
+    guard step_with_output(srv, rx, tx, state, rt, events, core::drain_requests, ServiceOutput) else { return false; }
+  }
+
+  return true;
+}
+
+// Runs the compositor epoll event loop until a shutdown signal or parent worker exit.
 //
 // **Parameters**
 //
@@ -225,24 +278,9 @@ fn step<DrainRequests>(
 // `true` on shutdown. The caller collects the parent worker result separately.
 // `false` on fatal polling or nested channel failure.
 fn run(srv: wire::Server&, rx: slice_pool<u8>&, tx: slice_pool<u8>&, state: core::State&, control: i32) -> bool {
-  if state.pixels {
-    let _ = core::start_shm_workers(state, srv.epfd);
-  }
-  defer core::stop_shm_workers(srv, state);
-
-  var rt = Loop {};
-  rt.link.control = control;
-  rt.link.repaint.restricted = control >= 0;
-  defer retire_all_completions(state, rt);
-
-  var events: linux::PollEvent[64] = [linux::PollEvent {
-    tag: 0,
-    events: 0
-  }; 64];
-
-  while srv.running {
-    guard step(srv, rx, tx, state, rt, events, core::drain_requests) else { return false; }
-  }
-
-  return true;
+  return run_with_output(srv, rx, tx, state, control, control >= 0) {
+    s,
+    st,
+    loop_rt => true
+  };
 }
