@@ -60,6 +60,7 @@ const MEMORY_HOST_CACHED: u32 = 8;
 
 const LOAD_OP_LOAD: i32 = 0;
 const LOAD_OP_CLEAR: i32 = 1;
+const LOAD_OP_DONT_CARE: i32 = 2;
 
 const LAYOUT_UNDEFINED: i32 = 0;
 const LAYOUT_COLOR_ATTACHMENT: i32 = 2;

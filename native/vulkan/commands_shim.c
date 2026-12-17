@@ -263,3 +263,57 @@ void shim_vk_bind_graphics_set(uint64_t cmd, uint64_t layout, uint64_t descripto
   vkCmdBindDescriptorSets(VK_DISPATCH(VkCommandBuffer, cmd), VK_PIPELINE_BIND_POINT_GRAPHICS,
                           VK_HANDLE(VkPipelineLayout, layout), 0, 1, &set, 0, nullptr);
 }
+
+struct shim_vk_image_barrier {
+  uint64_t image;
+  int32_t old_layout;
+  int32_t new_layout;
+  struct shim_vk_scope source;
+  struct shim_vk_scope destination;
+};
+
+static_assert(sizeof(struct shim_vk_image_barrier) == 48);
+
+void shim_vk_image_barriers2(uint64_t cmd, const void* first_in, const void* second_in)
+{
+  struct shim_vk_image_barrier b[2];
+  memcpy(&b[0], first_in, sizeof(b[0]));
+  memcpy(&b[1], second_in, sizeof(b[1]));
+
+  const VkImageMemoryBarrier2 barriers[2] = {
+    {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = b[0].source.stage,
+        .srcAccessMask = b[0].source.access,
+        .dstStageMask = b[0].destination.stage,
+        .dstAccessMask = b[0].destination.access,
+        .oldLayout = (VkImageLayout)b[0].old_layout,
+        .newLayout = (VkImageLayout)b[0].new_layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = VK_HANDLE(VkImage, b[0].image),
+        .subresourceRange = shim_vk_color_range,
+    },
+    {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = b[1].source.stage,
+        .srcAccessMask = b[1].source.access,
+        .dstStageMask = b[1].destination.stage,
+        .dstAccessMask = b[1].destination.access,
+        .oldLayout = (VkImageLayout)b[1].old_layout,
+        .newLayout = (VkImageLayout)b[1].new_layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = VK_HANDLE(VkImage, b[1].image),
+        .subresourceRange = shim_vk_color_range,
+    },
+  };
+
+  const VkDependencyInfo dependency = {
+    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+    .imageMemoryBarrierCount = 2,
+    .pImageMemoryBarriers = barriers,
+  };
+
+  vkCmdPipelineBarrier2(VK_DISPATCH(VkCommandBuffer, cmd), &dependency);
+}

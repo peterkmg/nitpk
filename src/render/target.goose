@@ -129,16 +129,23 @@ fn allocate_image(
 // - `color` — Linear RGBA clear value.
 // - `load_op` — Clear on full redraw or load the preserved pixels.
 fn begin_redraw(
-  cmd: vk::CommandBuffer, target: const Target&, color: const f32[4]&, load_op: i32 = vk::LOAD_OP_CLEAR,
+  cmd: vk::CommandBuffer,
+  target: const Target&,
+  color: const f32[4]&,
+  load_op: i32 = vk::LOAD_OP_CLEAR,
+  skip_barrier: bool = false,
 ) {
   let layout = vk::LAYOUT_COLOR_ATTACHMENT;
-  if load_op == vk::LOAD_OP_LOAD && target.layout != layout {
-    // borrowed swapchain images return from presentation after their acquire fence
-    vk::image_barrier(cmd, target.image, target.layout, layout, vk::UNUSED, vk::COLOR_BLEND);
-  } else if load_op == vk::LOAD_OP_LOAD {
-    vk::image_barrier(cmd, target.image, layout, layout, vk::COLOR_WRITE, vk::COLOR_BLEND);
-  } else {
-    vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, vk::UNUSED, vk::COLOR_BLEND);
+  if !skip_barrier {
+    if load_op == vk::LOAD_OP_LOAD && target.layout != layout {
+      // borrowed swapchain images return from presentation after their acquire fence
+      vk::image_barrier(cmd, target.image, target.layout, layout, vk::UNUSED, vk::COLOR_BLEND);
+    } else if load_op == vk::LOAD_OP_LOAD {
+      vk::image_barrier(cmd, target.image, layout, layout, vk::COLOR_WRITE, vk::COLOR_BLEND);
+    } else {
+      let src = if target.history.revision != 0 && target.layout == layout { vk::COLOR_WRITE } else { vk::UNUSED };
+      vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, layout, src, vk::COLOR_BLEND);
+    }
   }
 
   let pass = vk::ColorPass {

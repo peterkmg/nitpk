@@ -28,7 +28,7 @@ struct GfxSceneArgs {
   opaque_cover: bool,
 }
 
-// Records a reusable full-frame DMA transfer directly from a staging buffer into a color target.
+// Records a replay full-frame DMA transfer directly from a staging buffer into a color target.
 fn record_dma_full(
   cmd: vk::CommandBuffer,
   src_buf: vk::Buffer,
@@ -59,8 +59,10 @@ fn record_dma_partial(
   target: const Target&,
   query_pool: vk::QueryPool,
   upload_bytes: i64&,
+  need_reset: bool = true,
 ) -> bool {
-  guard vk::reset_cmd(cmd) == vk::SUCCESS && vk::begin_commands(cmd) == vk::SUCCESS else { return false; }
+  if need_reset { guard vk::reset_cmd(cmd) == vk::SUCCESS else { return false; } }
+  guard vk::begin_commands(cmd) == vk::SUCCESS else { return false; }
 
   if query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, query_pool, 0); }
 
@@ -99,15 +101,30 @@ fn record_dma_vram_patch(
   target: const Target&,
   args: const VramPatchArgs&,
   upload_bytes: i64&,
+  need_reset: bool = true,
 ) -> bool {
-  guard vk::reset_cmd(cmd) == vk::SUCCESS && vk::begin_commands(cmd) == vk::SUCCESS else { return false; }
+  if need_reset { guard vk::reset_cmd(cmd) == vk::SUCCESS else { return false; } }
+  guard vk::begin_commands(cmd) == vk::SUCCESS else { return false; }
 
   if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, args.query_pool, 0); }
 
   let src = vk::LAYOUT_TRANSFER_SRC;
   let dst = vk::LAYOUT_TRANSFER_DST;
-  vk::image_barrier(cmd, args.saved, vk::LAYOUT_COLOR_ATTACHMENT, src, vk::UNUSED, vk::COPY_READ);
-  vk::image_barrier(cmd, target.image, vk::LAYOUT_UNDEFINED, dst, vk::UNUSED, vk::COPY_WRITE);
+  let b0 = vk::ImageBarrier {
+    image: args.saved,
+    old_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    new_layout: src,
+    source: vk::UNUSED,
+    destination: vk::COPY_READ,
+  };
+  let b1 = vk::ImageBarrier {
+    image: target.image,
+    old_layout: vk::LAYOUT_UNDEFINED,
+    new_layout: dst,
+    source: vk::UNUSED,
+    destination: vk::COPY_WRITE,
+  };
+  vk::image_barriers2(cmd, b0, b1);
   vk::copy_color_image(cmd, args.saved, target.image, target.width, target.height);
 
   vk::image_barrier(cmd, target.image, dst, dst, vk::COPY_WRITE, vk::COPY_WRITE);
@@ -122,8 +139,21 @@ fn record_dma_vram_patch(
 
   if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_COPY, args.query_pool, 1); }
 
-  vk::image_barrier(cmd, args.saved, src, vk::LAYOUT_COLOR_ATTACHMENT, vk::COPY_READ, vk::UNUSED);
-  vk::image_barrier(cmd, target.image, dst, vk::LAYOUT_COLOR_ATTACHMENT, vk::COPY_WRITE, vk::UNUSED);
+  let e0 = vk::ImageBarrier {
+    image: args.saved,
+    old_layout: src,
+    new_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    source: vk::COPY_READ,
+    destination: vk::UNUSED,
+  };
+  let e1 = vk::ImageBarrier {
+    image: target.image,
+    old_layout: dst,
+    new_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    source: vk::COPY_WRITE,
+    destination: vk::UNUSED,
+  };
+  vk::image_barriers2(cmd, e0, e1);
 
   if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, args.query_pool, 2); }
 
@@ -138,10 +168,11 @@ fn record_dma_texture_upload(
   texture: const Texture&,
   query_pool: vk::QueryPool,
   replay: bool,
+  need_reset: bool = true,
 ) -> bool {
-  guard vk::reset_cmd(cmd) == vk::SUCCESS else { return false; }
-  let begun = if replay { vk::begin_reusable(cmd) } else { vk::begin_commands(cmd) };
-  guard begun == vk::SUCCESS else { return false; }
+  if need_reset { guard vk::reset_cmd(cmd) == vk::SUCCESS else { return false; } }
+  let began = if replay { vk::begin_reusable(cmd) } else { vk::begin_commands(cmd) };
+  guard began == vk::SUCCESS else { return false; }
 
   if query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, query_pool, 0); }
 
@@ -152,6 +183,80 @@ fn record_dma_texture_upload(
   if query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_COPY, query_pool, 1); }
 
   return vk::end_commands(cmd) == vk::SUCCESS;
+}
+
+// Transitions the uploaded texture to shader-read, batching the target color-attachment barrier
+// when the pass will draw.
+fn finish_texture_upload_barrier(
+  cmd: vk::CommandBuffer, texture: const Texture&, target: const Target&, will_draw: bool,
+) -> bool {
+  let dst = vk::LAYOUT_TRANSFER_DST;
+  if !will_draw {
+    vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
+    return false;
+  }
+
+  let preserve_target = target.history.revision != 0 && !full_target_dirty(target);
+  let tgt_old = if preserve_target { target.layout } else { vk::LAYOUT_UNDEFINED };
+  let tgt_src = if target.history.revision != 0 && target.layout == vk::LAYOUT_COLOR_ATTACHMENT {
+    vk::COLOR_WRITE
+  } else {
+    vk::UNUSED
+  };
+  let tex_b = vk::ImageBarrier {
+    image: texture.image,
+    old_layout: dst,
+    new_layout: vk::LAYOUT_SHADER_READ,
+    source: vk::COPY_WRITE,
+    destination: vk::SAMPLE_READ,
+  };
+  let tgt_b = vk::ImageBarrier {
+    image: target.image,
+    old_layout: tgt_old,
+    new_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    source: tgt_src,
+    destination: vk::COLOR_BLEND,
+  };
+  vk::image_barriers2(cmd, tex_b, tgt_b);
+  return true;
+}
+
+// Copies a previously saved color target back into the sampled texture using batched barriers.
+fn restore_texture_from_saved(cmd: vk::CommandBuffer, saved: vk::Image, texture: const Texture&) {
+  let src = vk::LAYOUT_TRANSFER_SRC;
+  let dst = vk::LAYOUT_TRANSFER_DST;
+  let b0 = vk::ImageBarrier {
+    image: saved,
+    old_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    new_layout: src,
+    source: vk::UNUSED,
+    destination: vk::COPY_READ,
+  };
+  let b1 = vk::ImageBarrier {
+    image: texture.image,
+    old_layout: vk::LAYOUT_UNDEFINED,
+    new_layout: dst,
+    source: vk::UNUSED,
+    destination: vk::COPY_WRITE,
+  };
+  vk::image_barriers2(cmd, b0, b1);
+  vk::copy_color_image(cmd, saved, texture.image, texture.width, texture.height);
+
+  let e0 = vk::ImageBarrier {
+    image: texture.image,
+    old_layout: dst,
+    new_layout: vk::LAYOUT_SHADER_READ,
+    source: vk::COPY_WRITE,
+    destination: vk::SAMPLE_READ,
+  };
+  let e1 = vk::ImageBarrier {
+    image: saved,
+    old_layout: src,
+    new_layout: vk::LAYOUT_COLOR_ATTACHMENT,
+    source: vk::COPY_READ,
+    destination: vk::COLOR_BLEND,
+  };
+  vk::image_barriers2(cmd, e0, e1);
 }
 
 // Records a graphics composition pass, optionally restoring `texture` from `args.saved` or
@@ -168,17 +273,12 @@ fn record_gfx_scene(
   }
 
   let dst = vk::LAYOUT_TRANSFER_DST;
-  if args.saved != 0 {
-    let src = vk::LAYOUT_TRANSFER_SRC;
-    vk::image_barrier(cmd, args.saved, vk::LAYOUT_COLOR_ATTACHMENT, src, vk::UNUSED, vk::COPY_READ);
-    vk::image_barrier(cmd, texture.image, vk::LAYOUT_UNDEFINED, dst, vk::UNUSED, vk::COPY_WRITE);
-    vk::copy_color_image(cmd, args.saved, texture.image, texture.width, texture.height);
-    vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
-    vk::image_barrier(cmd, args.saved, src, vk::LAYOUT_COLOR_ATTACHMENT, vk::COPY_READ, vk::COLOR_BLEND);
-  }
+  if args.saved != 0 { restore_texture_from_saved(cmd, args.saved, texture); }
 
+  let will_draw = !(target.history.revision != 0 && target.history.dirty.rect_count == 0);
+  var target_barrier_done = false;
   if args.dma_overlapped {
-    vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
+    target_barrier_done = finish_texture_upload_barrier(cmd, texture, target, will_draw);
   } else if args.src_buf != 0 {
     if args.upload_area.width > 0 && args.upload_area.height > 0 {
       vk::image_barrier(cmd, texture.image, vk::LAYOUT_SHADER_READ, dst, vk::SAMPLE_READ, vk::COPY_WRITE);
@@ -194,7 +294,7 @@ fn record_gfx_scene(
       vk::image_barrier(cmd, texture.image, vk::LAYOUT_UNDEFINED, dst, vk::UNUSED, vk::COPY_WRITE);
       vk::copy_buffer_to_image(cmd, args.src_buf, texture.image, dst, texture.width, texture.height);
     }
-    vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
+    target_barrier_done = finish_texture_upload_barrier(cmd, texture, target, will_draw);
   }
 
   if args.query_pool != 0 && !args.dma_overlapped {
@@ -202,7 +302,7 @@ fn record_gfx_scene(
     vk::write_timestamp(cmd, stage, args.query_pool, 1);
   }
 
-  if target.history.revision != 0 && target.history.dirty.rect_count == 0 {
+  if !will_draw {
     if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, args.query_pool, 2); }
     return Coverage {};
   }
@@ -218,7 +318,11 @@ fn record_gfx_scene(
     });
   }
 
-  let coverage = composite(cmd, pipeline, target, black, quads, args.opaque_cover);
+  let opts = CompositeOptions {
+    opaque_cover: args.opaque_cover,
+    skip_target_barrier: target_barrier_done,
+  };
+  let coverage = composite(cmd, pipeline, target, black, quads, opts);
   if target.layout != vk::LAYOUT_COLOR_ATTACHMENT {
     vk::image_barrier(cmd, target.image, vk::LAYOUT_COLOR_ATTACHMENT, target.layout, vk::COLOR_WRITE, vk::UNUSED);
   }

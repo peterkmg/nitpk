@@ -208,12 +208,33 @@ static void copy_row_scalar(uint8_t* dst, const uint8_t* src, size_t len, bool o
 }
 #endif
 
+static void unblock_sigbus()
+{
+  sigset_t mask;
+  sigemptyset(&mask);
+  sigaddset(&mask, SIGBUS);
+  pthread_sigmask(SIG_UNBLOCK, &mask, nullptr);
+}
+
 static void write_row(uint8_t* dst, const uint8_t* src, size_t len, bool opaque, bool* streamed)
 {
 #if defined(__x86_64__)
-  if (!(len % 128) && !((uintptr_t)dst % 16)) {
-    stream_span_sse2(dst, src, len, opaque);
-    *streamed = true;
+  if (len >= 128) {
+    const uintptr_t mis = (uintptr_t)dst & 15u;
+    size_t off = 0;
+    if (mis != 0) {
+      off = 16u - mis;
+      copy_row_sse2(dst, src, off, opaque);
+    }
+    const size_t body = (len - off) & ~(size_t)127u;
+    if (body > 0) {
+      stream_span_sse2(dst + off, src + off, body, opaque);
+      *streamed = true;
+      off += body;
+    }
+    if (off < len) {
+      copy_row_sse2(dst + off, src + off, len - off, opaque);
+    }
     return;
   }
   copy_row_sse2(dst, src, len, opaque);
@@ -240,36 +261,45 @@ static int32_t pread_exact(int32_t fd, uint8_t* buf, size_t len, int64_t off)
   return 0;
 }
 
-static int32_t copy_mapped_rows(const uint8_t* src_base, uint8_t* dst_base, int64_t y0, int64_t y1,
-                                int64_t row_bytes, int64_t src_stride, int64_t dst_stride,
-                                bool opaque)
+static void copy_mapped_rows_body(const uint8_t* src_base, uint8_t* dst_base, int64_t y0,
+                                  int64_t y1, int64_t row_bytes, int64_t src_stride,
+                                  int64_t dst_stride, bool opaque, bool* streamed)
 {
   const int64_t rows = y1 - y0;
   const uint8_t* src = src_base + (size_t)y0 * (size_t)src_stride;
   uint8_t* dst = dst_base + (size_t)y0 * (size_t)dst_stride;
   const size_t src_span = (size_t)(rows - 1) * (size_t)src_stride + (size_t)row_bytes;
 
-  if (sigsetjmp(source_escape, 1)) {
+  atomic_store_explicit(&source_start, (uintptr_t)src, memory_order_relaxed);
+  atomic_store_explicit(&source_limit, (uintptr_t)src + src_span, memory_order_relaxed);
+
+  if (src_stride == row_bytes && dst_stride == row_bytes) {
+    write_row(dst, src, (size_t)rows * (size_t)row_bytes, opaque, streamed);
+  } else {
+    for (int64_t y = 0; y < rows; ++y) {
+      write_row(dst + (size_t)y * (size_t)dst_stride, src + (size_t)y * (size_t)src_stride,
+                (size_t)row_bytes, opaque, streamed);
+    }
+  }
+
+  atomic_store_explicit(&source_limit, 0, memory_order_relaxed);
+}
+
+static int32_t copy_mapped_rows(const uint8_t* src_base, uint8_t* dst_base, int64_t y0, int64_t y1,
+                                int64_t row_bytes, int64_t src_stride, int64_t dst_stride,
+                                bool opaque)
+{
+  if (sigsetjmp(source_escape, 0)) {
+    unblock_sigbus();
 #if defined(__x86_64__)
     _mm_sfence();
 #endif
     return 1;
   }
 
-  atomic_store_explicit(&source_start, (uintptr_t)src, memory_order_relaxed);
-  atomic_store_explicit(&source_limit, (uintptr_t)src + src_span, memory_order_relaxed);
-
   bool streamed = false;
-  if (src_stride == row_bytes && dst_stride == row_bytes) {
-    write_row(dst, src, (size_t)rows * (size_t)row_bytes, opaque, &streamed);
-  } else {
-    for (int64_t y = 0; y < rows; ++y) {
-      write_row(dst + (size_t)y * (size_t)dst_stride, src + (size_t)y * (size_t)src_stride,
-                (size_t)row_bytes, opaque, &streamed);
-    }
-  }
-
-  atomic_store_explicit(&source_limit, 0, memory_order_relaxed);
+  copy_mapped_rows_body(src_base, dst_base, y0, y1, row_bytes, src_stride, dst_stride, opaque,
+                        &streamed);
 #if defined(__x86_64__)
   if (streamed) {
     _mm_sfence();
@@ -384,6 +414,18 @@ static void ws_execute_strips(struct ws_job* job)
 {
   const int64_t nstrips = job->num_strips;
   const int64_t strip_rows = job->strip_rows;
+  bool streamed = false;
+
+  if (!job->use_pread && sigsetjmp(source_escape, 0)) {
+    unblock_sigbus();
+#if defined(__x86_64__)
+    _mm_sfence();
+#endif
+    int32_t expected = 0;
+    atomic_compare_exchange_strong_explicit(&job->status, &expected, 1, memory_order_acq_rel,
+                                            memory_order_relaxed);
+    return;
+  }
 
   for (;;) {
     int64_t s = atomic_fetch_add_explicit(&job->next_strip, 1, memory_order_acq_rel);
@@ -396,22 +438,26 @@ static void ws_execute_strips(struct ws_job* job)
       int64_t y1 = y0 + strip_rows;
       if (y1 > job->rows) y1 = job->rows;
 
-      int32_t rc;
       if (!job->use_pread) {
-        rc = copy_mapped_rows(job->src, job->dst, y0, y1, job->row_bytes, job->src_stride,
-                              job->dst_stride, job->opaque);
+        copy_mapped_rows_body(job->src, job->dst, y0, y1, job->row_bytes, job->src_stride,
+                              job->dst_stride, job->opaque, &streamed);
       } else {
-        rc = pread_rows_span(job->fd, job->base_off, job->dst, y0, y1, job->row_bytes,
-                             job->src_stride, job->dst_stride, job->opaque);
-      }
-
-      if (rc != 0) {
-        int32_t expected = 0;
-        atomic_compare_exchange_strong_explicit(&job->status, &expected, rc, memory_order_acq_rel,
-                                                memory_order_relaxed);
+        int32_t rc = pread_rows_span(job->fd, job->base_off, job->dst, y0, y1, job->row_bytes,
+                                     job->src_stride, job->dst_stride, job->opaque);
+        if (rc != 0) {
+          int32_t expected = 0;
+          atomic_compare_exchange_strong_explicit(&job->status, &expected, rc, memory_order_acq_rel,
+                                                  memory_order_relaxed);
+        }
       }
     }
   }
+
+#if defined(__x86_64__)
+  if (streamed) {
+    _mm_sfence();
+  }
+#endif
 }
 
 static void ws_helper_try_enter(uint64_t seen)

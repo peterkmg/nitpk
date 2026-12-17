@@ -99,6 +99,7 @@ fn dispatch_poll_event<DrainRequests>(
           slot: slot,
           gen: wire::tag_gen(ev.tag),
           flags: ev.events,
+          defer_flush: true,
         }, DrainRequests);
 
         return wire::slot_bit(slot);
@@ -156,19 +157,21 @@ fn step_with_output<DrainRequests, ServiceOutput>(
 
   let pending_buffered = srv.buffered_mask & ~serviced;
   if srv.running && pending_buffered != 0 {
-    drain_buffered_clients(srv, rx, tx, state, pending_buffered, DrainRequests);
+    drain_buffered_clients(srv, rx, tx, state, pending_buffered, true, DrainRequests);
   }
 
   if srv.running {
-    let did_work = tick(srv, rx, tx, state, rt);
     let checking = rt.recheck_ns != 0;
 
+    // submit ready output work before flushing replies and running tick so GPU work overlaps socket I/O
     guard ServiceOutput(srv, state, rt) else { return false; }
 
-    // arm or run due frame callbacks if the in-thread output just released repaint credit
-    if srv.running && (srv.flush_mask != 0 || (state.live_frame_batches > 0 && !rt.has_repaint_deadline)) {
-      let _ = tick(srv, rx, tx, state, rt);
+    let flush_set = serviced | pending_buffered;
+    if srv.running && flush_set != 0 {
+      flush_serviced_clients(srv, rx, tx, state, flush_set);
     }
+
+    let did_work = if srv.running { tick(srv, rx, tx, state, rt) } else { false };
 
     if n == 0 && !had_buffered && !did_work && !checking {
       rt.stats.idle_wakeups += 1;

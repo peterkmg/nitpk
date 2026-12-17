@@ -62,12 +62,32 @@ root struct Renderer {
   out_gen: u64 = 1,
   ready: bool = true,
   submitted: bool = false,
+  fence_dirty: bool = false,
+  query_dirty: bool = true,
+  dma_cmd_dirty: bool = false,
+  gfx_cmd_dirty: bool = false,
   replays: u64 = 0,
   copies: u64 = 0,
   restores: u64 = 0,
   vram_copies: u64 = 0,
   trace: FrameTrace = FrameTrace {},
   trace_summary: TraceSummary = TraceSummary {},
+}
+
+// Pre-resets the retired fence, timestamp query pool, and dynamic command buffers during idle time
+// so the next commit skips reset overhead on the critical path.
+fn reset_idle_frame_state(device: const Device&, out: Renderer&) {
+  if vk::reset_fence(device.handle, out.rendered) == vk::SUCCESS { out.fence_dirty = false; }
+  if out.query_pool != 0 {
+    vk::reset_host(device.handle, out.query_pool, 0, TIMESTAMP_QUERIES);
+    out.query_dirty = false;
+  }
+  if out.dma_cmd_dirty && out.dma_cmd != 0 {
+    if vk::reset_cmd(out.dma_cmd) == vk::SUCCESS { out.dma_cmd_dirty = false; }
+  }
+  if out.gfx_cmd_dirty && out.gfx_cmd != 0 {
+    if vk::reset_cmd(out.gfx_cmd) == vk::SUCCESS { out.gfx_cmd_dirty = false; }
+  }
 }
 
 // Retires the completed in-flight GPU submission, resolves timestamps, and returns repaint credit.
@@ -88,7 +108,8 @@ fn retire_frame(
 ) -> bool {
   if !out.submitted { return true; }
 
-  if out.sync_fd >= 0 {
+  let had_sync_fd = out.sync_fd >= 0;
+  if had_sync_fd {
     if epfd >= 0 { let _ = linux::epoll_ctl(epfd, linux::EPOLL_CTL_DEL, out.sync_fd, 0, 0); }
     linux::close_fd(out.sync_fd);
     out.sync_fd = -1;
@@ -96,7 +117,8 @@ fn retire_frame(
 
   let tracing = log::frame_trace_enabled();
   let wait0 = if tracing { clock_ns() } else { 0 };
-  let status = vk::wait_fence(device.handle, out.rendered, 0);
+  let wait_ns: u64 = if had_sync_fd { 100_000 } else { 1_000_000 };
+  let status = vk::wait_fence(device.handle, out.rendered, wait_ns);
   if status == vk::TIMEOUT {
     // a semaphore can signal before its fence. Never park dispatch on the driver.
     rt.recheck_ns = clock_ns() + 1_000_000;
@@ -134,6 +156,8 @@ fn retire_frame(
     emit_frame_trace(out.trace, out.trace_summary.trace_bytes);
     out.trace = FrameTrace {};
   }
+
+  reset_idle_frame_state(device, out);
 
   out.ready = true;
   log::debug("render", "render complete") {
@@ -329,8 +353,14 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   let can_dma = target.retained_transfer && mapping.scale == 1 && mapping.transform == 0 && device.dma != 0 &&
     frame.covers_target && frame.direct_opaque && frame.img_format == core::ShmFormat.Xrgb8888 && frame.src_buf != 0;
 
-  guard check_result("vkResetFences", vk::reset_fence(device.handle, out.rendered)) else { return false; }
-  if out.query_pool != 0 { vk::reset_host(device.handle, out.query_pool, 0, TIMESTAMP_QUERIES); }
+  if out.fence_dirty {
+    guard check_result("vkResetFences", vk::reset_fence(device.handle, out.rendered)) else { return false; }
+    out.fence_dirty = false;
+  }
+  if out.query_pool != 0 && out.query_dirty {
+    vk::reset_host(device.handle, out.query_pool, 0, TIMESTAMP_QUERIES);
+    out.query_dirty = false;
+  }
 
   if tracing { outcome.rec0 = clock_ns(); }
   if can_dma {
@@ -348,6 +378,8 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   };
   scene::reset_history(target.history, out.serial);
   out.last = frame.snapshot;
+  out.fence_dirty = true;
+  out.query_dirty = true;
   out.submitted = true;
   out.ready = false;
 

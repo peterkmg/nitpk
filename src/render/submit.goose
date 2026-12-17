@@ -124,7 +124,10 @@ fn submit_dma(
 
   if target.history.revision != 0 && dirty_bytes > 0 && dirty_bytes * 4 < frame.full_bytes {
     cmd = out.dma_cmd;
-    guard record_dma_partial(cmd, frame.src_buf, target, out.query_pool, result.upload_bytes) else { return false; }
+    let need_rst = out.dma_cmd_dirty;
+    out.dma_cmd_dirty = true;
+    let ok = record_dma_partial(cmd, frame.src_buf, target, out.query_pool, result.upload_bytes, need_rst);
+    guard ok else { return false; }
   } else if frame.upload_area.width > 0 && out.saved != target.image && saved_matches_prev(out, frame) {
     cmd = out.dma_cmd;
     let patch = VramPatchArgs {
@@ -133,7 +136,9 @@ fn submit_dma(
       area: frame.upload_area,
       query_pool: out.query_pool,
     };
-    guard record_dma_vram_patch(cmd, target, patch, result.upload_bytes) else { return false; }
+    let need_rst = out.dma_cmd_dirty;
+    out.dma_cmd_dirty = true;
+    guard record_dma_vram_patch(cmd, target, patch, result.upload_bytes, need_rst) else { return false; }
     out.vram_copies += 1;
   } else if frame.direct_slot >= 0 {
     let rslot = frame.direct_slot as i64;
@@ -203,8 +208,13 @@ fn submit_overlap<SubmitFn>(
   let dma_cmd = out.dma_cmd;
   let gfx_cmd = out.gfx_cmd;
 
-  guard record_dma_texture_upload(dma_cmd, frame.src_buf, out.texture, out.query_pool, false) else { return false; }
-  guard vk::reset_cmd(gfx_cmd) == vk::SUCCESS && vk::begin_commands(gfx_cmd) == vk::SUCCESS else { return false; }
+  let dma_rst = out.dma_cmd_dirty;
+  out.dma_cmd_dirty = true;
+  let dma_ok = record_dma_texture_upload(dma_cmd, frame.src_buf, out.texture, out.query_pool, false, dma_rst);
+  guard dma_ok else { return false; }
+  if out.gfx_cmd_dirty { guard vk::reset_cmd(gfx_cmd) == vk::SUCCESS else { return false; } }
+  out.gfx_cmd_dirty = true;
+  guard vk::begin_commands(gfx_cmd) == vk::SUCCESS else { return false; }
   result.coverage = record_gfx_scene(gfx_cmd, out.pipeline, out.texture, target, gfx_args);
   guard vk::end_commands(gfx_cmd) == vk::SUCCESS else { return false; }
 
@@ -298,7 +308,9 @@ fn submit_gfx(
       dma_overlapped: false,
       opaque_cover: opaque_cover,
     };
-    guard vk::reset_cmd(gfx_cmd) == vk::SUCCESS && vk::begin_commands(gfx_cmd) == vk::SUCCESS else { return false; }
+    if out.gfx_cmd_dirty { guard vk::reset_cmd(gfx_cmd) == vk::SUCCESS else { return false; } }
+    out.gfx_cmd_dirty = true;
+    guard vk::begin_commands(gfx_cmd) == vk::SUCCESS else { return false; }
     result.coverage = record_gfx_scene(gfx_cmd, out.pipeline, out.texture, target, gfx_args);
     guard vk::end_commands(gfx_cmd) == vk::SUCCESS else { return false; }
 

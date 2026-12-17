@@ -145,31 +145,42 @@ fn draw_layers(
   }
 }
 
+// Rendering options for `composite`.
+struct CompositeOptions {
+  opaque_cover: bool = false,
+  skip_target_barrier: bool = false,
+}
+
+// Reports whether `target`'s accumulated dirty region is a single full-target rectangle.
+fn full_target_dirty(target: const Target&) -> bool {
+  let dirty .= target.history.dirty;
+  if dirty.rect_count != 1 { return false; }
+  let r = geom::region_rect(dirty, 0);
+  return r.x == 0 && r.y == 0 && r.width == target.width as i32 && r.height == target.height as i32;
+}
+
 // Rebuilds damaged pixels from the background up, preserving the rest of a valid image.
-//
-// **Parameters**
-//
-// - `cmd` — Recording command buffer outside a render pass.
-// - `pipeline` — Open textured pipeline.
-// - `target` — Retired offscreen image or acquired presentation image.
-// - `color` — Premultiplied RGBA background.
-// - `quads` — Ordered scene shared by full and partial redraws.
-// - `opaque_cover` — Skip preserved dirty-rect clear when an opaque quad covers the full target.
-//
-// **Returns**
-//
-// Clear and draw coverage for the recorded pass.
-// Zero coverage if the preserved image is already current.
 fn composite(
-  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&,
-  color: const f32[4]&, quads: const Quad[:], opaque_cover: bool = false,
+  cmd: vk::CommandBuffer,
+  pipeline: const QuadPipeline&,
+  target: const Target&,
+  color: const f32[4]&,
+  quads: const Quad[:],
+  opts: CompositeOptions = CompositeOptions {},
 ) -> Coverage {
-  let preserve = target.history.revision != 0;
   let dirty .= target.history.dirty;
   var coverage = Coverage {};
-  if preserve && dirty.rect_count == 0 { return coverage; }
+  if target.history.revision != 0 && dirty.rect_count == 0 { return coverage; }
 
-  begin_redraw(cmd, target, color, if preserve { vk::LOAD_OP_LOAD } else { vk::LOAD_OP_CLEAR });
+  let preserve = target.history.revision != 0 && !full_target_dirty(target);
+  let load_op = if preserve {
+    vk::LOAD_OP_LOAD
+  } else if opts.opaque_cover {
+    vk::LOAD_OP_DONT_CARE
+  } else {
+    vk::LOAD_OP_CLEAR
+  };
+  begin_redraw(cmd, target, color, load_op, opts.skip_target_barrier);
   vk::bind_pipeline(cmd, vk::BIND_POINT_GRAPHICS, pipeline.handle);
   vk::set_viewport(cmd, target.width, target.height);
 
@@ -178,12 +189,12 @@ fn composite(
     var area = geom::rect(0, 0, target.width as i32, target.height as i32);
     if preserve {
       area = geom::region_rect(dirty, i);
-      if !opaque_cover {
+      if !opts.opaque_cover {
         vk::clear_color_rect(cmd, area.x, area.y, area.width as u32, area.height as u32, color);
       }
     }
 
-    coverage.cleared += if preserve && opaque_cover { 0 } else { (area.width as i64) * area.height };
+    coverage.cleared += if opts.opaque_cover { 0 } else { (area.width as i64) * area.height };
     draw_layers(cmd, pipeline, target, area, quads, coverage);
   }
 

@@ -87,6 +87,9 @@ fn open_renderer(device: const Device&, out: Renderer&, state: core::State&, for
     if device.host_query_reset && device.timestamps.valid_bits > 0 && device.timestamps.period_ns > 0.0 {
       if vk::create_timestamp_pool(device.handle, TIMESTAMP_QUERIES, out.query_pool) != vk::SUCCESS {
         out.query_pool = 0;
+      } else {
+        vk::reset_host(device.handle, out.query_pool, 0, TIMESTAMP_QUERIES);
+        out.query_dirty = false;
       }
     }
   }
@@ -208,6 +211,10 @@ fn reset_renderer(out: Renderer&) {
   out.out_gen = 1;
   out.ready = true;
   out.submitted = false;
+  out.fence_dirty = false;
+  out.query_dirty = true;
+  out.dma_cmd_dirty = false;
+  out.gfx_cmd_dirty = false;
   out.replays = 0;
   out.copies = 0;
   out.restores = 0;

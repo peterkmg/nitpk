@@ -96,3 +96,18 @@ extern fn set_scissor(cmd: CommandBuffer, x: i32, y: i32, width: u32, height: u3
 extern fn bind_graphics_set(
   cmd: CommandBuffer, layout: PipelineLayout, descriptor: DescriptorSet,
 ) = "shim_vk_bind_graphics_set";
+
+// Packed image layout and pipeline-scope transition for batched barrier calls.
+struct ImageBarrier {
+  image: Image,
+  old_layout: i32,
+  new_layout: i32,
+  source: Scope,
+  destination: Scope,
+}
+
+extern fn image_barriers2(
+  cmd: CommandBuffer,
+  first: const ImageBarrier&,
+  second: const ImageBarrier&,
+) = "shim_vk_image_barriers2";

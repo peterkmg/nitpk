@@ -11,6 +11,7 @@ struct ClientEvent {
   slot: i32,
   gen: u32,
   flags: u32 = 0,
+  defer_flush: bool = false,
 }
 
 // Result of reading and dispatching incoming data for a single client turn.
@@ -151,6 +152,10 @@ fn finish_client_turn(
     return;
   }
 
+  if ev.defer_flush && !closing && !client.want_out && pending > 0 && (ev.flags & linux::EPOLLOUT) == 0 {
+    return;
+  }
+
   // after EAGAIN only a writable notification should retry sendmsg; skip sendmsg when queue is empty
   let retry_send = !client.want_out || (ev.flags & linux::EPOLLOUT) != 0;
   let ok = if retry_send && pending > 0 {
@@ -259,6 +264,7 @@ fn drain_buffered_clients<DrainRequests>(
   tx: slice_pool<u8>&,
   state: core::State&,
   pending_mask: u64,
+  defer_flush: bool = false,
 ) {
   var mask = pending_mask;
 
@@ -270,6 +276,7 @@ fn drain_buffered_clients<DrainRequests>(
     handle_client_event(srv, rx, tx, state, ClientEvent {
       slot: slot as i32,
       gen: srv.clients[slot].gen,
+      defer_flush: defer_flush,
       ..
     }, DrainRequests);
   }
@@ -354,4 +361,28 @@ fn expire_closing_clients(
   }
 
   return expired;
+}
+
+// Flushes outbound replies queued by clients serviced before `ServiceOutput` so GPU submission
+// starts before socket writes.
+fn flush_serviced_clients(
+  srv: wire::Server&,
+  rx: slice_pool<u8>&,
+  tx: slice_pool<u8>&,
+  state: core::State&,
+  serviced_mask: u64,
+) {
+  var mask = serviced_mask;
+  while mask != 0 {
+    let slot = ctz(mask);
+    mask = mask & (mask - 1);
+    let client = wire::live_client(srv, slot as i32, srv.clients[slot].gen);
+    if !client { continue; }
+    if io::pending_bytes(client.send) == 0 && !client.closing && !client.peer_hup { continue; }
+    finish_client_turn(srv, rx, tx, state, ClientEvent {
+      slot: slot as i32,
+      gen: srv.clients[slot].gen,
+      ..
+    });
+  }
 }
