@@ -104,3 +104,7 @@ fuzz-list:
 # Run each libFuzzer target for a bounded time, optionally filtering by stable ID.
 fuzz seconds="3" filter="": _parent-protocol _shaders
     goosetest fuzz --project . --target nitpk --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}
+
+# Run self-contained Wayland frame-latency benchmarks or safety checks (quick, 720p, 4k, contend, safety).
+bench preset="quick" *args: build
+    python3 -B scripts/bench.py --preset {{ quote(preset) }} {{ args }}
