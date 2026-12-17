@@ -273,11 +273,17 @@ fn view_shm_image(state: State&, handle: Handle) -> PixelView {
     let dst = pixels.alloc_slice(img.byte_len);
     let pixel_off = pixels.items.range_index(dst);
     linux::read_mapped(img.mmap_addr, 0, pixels.items[pixel_off], img.byte_len as u64);
-    if img.direct_slot < 0 {
+    let prev_slot = img.direct_slot;
+    if prev_slot < 0 {
       let _ = linux::munmap_anon(img.mmap_addr, img.byte_len as u64);
+    } else if prev_slot < DIRECT_SLOT_COUNT && state.direct_slots.slots[prev_slot].live_refs > 0 {
+      state.direct_slots.slots[prev_slot].live_refs -= 1;
     }
     img.mmap_addr = 0;
     img.direct_slot = -1;
+    img.direct_opaque = false;
+    img.repaired_bytes = 0;
+    img.damage_area = geom::Rect {};
     img.pixel_off = pixel_off;
   }
 
@@ -364,4 +370,25 @@ fn release_shm_image(state: State&, handle: Handle) -> bool {
   }
 
   return true;
+}
+
+// Materializes any surviving live `ShmImage` referencing a renderer-owned direct staging slot
+// before the renderer unmaps those staging buffers.
+//
+// **Parameters**
+//
+// - `state` — Core state owning live SHM images and direct slot descriptors.
+fn detach_direct_shm_images(state: State&) {
+  for i in state.shm_images.len {
+    if !state.shm_images[i].active || state.shm_images[i].direct_slot < 0 { continue; }
+    let handle = make_handle(i as i32, state.shm_images[i].gen);
+    if state.pixels {
+      let _ = view_shm_image(state, handle);
+    } else {
+      state.shm_images[i].mmap_addr = 0;
+      state.shm_images[i].direct_slot = -1;
+      state.shm_images[i].direct_opaque = false;
+      state.shm_images[i].damage_area = geom::Rect {};
+    }
+  }
 }

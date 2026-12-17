@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 uint64_t shim_mmap_anon(uint64_t len)
@@ -126,6 +127,12 @@ uint64_t shim_map_shm_source(int32_t fd, uint64_t len)
       || !source_ready) {
     return 0;
   }
+  struct statfs sfs;
+  // restrict cached mappings to ordinary tmpfs/shmem (reject hugetlbfs where munmap needs huge-page
+  // alignment)
+  if (fstatfs(fd, &sfs) != 0 || (uint64_t)sfs.f_type != 0x01021994ull) {
+    return 0;
+  }
   void* ptr = mmap(NULL, (size_t)len, PROT_READ, MAP_SHARED, fd, 0);
   return ptr == MAP_FAILED ? 0 : (uint64_t)(uintptr_t)ptr;
 }
@@ -163,8 +170,7 @@ static void copy_row_sse2(uint8_t* dst, const uint8_t* src, size_t len, int opaq
     memcpy(dst + i, &px, 4);
   }
 }
-#endif
-
+#else
 static void copy_row_scalar(uint8_t* dst, const uint8_t* src, size_t len, int opaque)
 {
   if (!opaque) {
@@ -186,6 +192,7 @@ static void copy_row_scalar(uint8_t* dst, const uint8_t* src, size_t len, int op
     memcpy(dst + i, &px, 4);
   }
 }
+#endif
 
 static void write_row(uint8_t* dst, const uint8_t* src, size_t len, int opaque, int* streamed)
 {
@@ -329,21 +336,21 @@ static int32_t pread_rows_span(int32_t fd, int64_t base_off, uint8_t* dst_base, 
   return 0;
 }
 
-// Work-stealing helper pool (3 lightweight helpers + calling main thread = 4-way peak).
-// Helpers sleep in FUTEX_WAIT_PRIVATE at idle (0 CPU) and dynamically steal small row strips so
-// a late-waking or preempted helper never stalls the frame.
+// Active-reader-gated work-stealing helper pool (helpers sleep in FUTEX_WAIT_PRIVATE at idle).
+// Gate layout: [63..16] = 48-bit monotonic epoch, [15] = open bit, [14..0] = active helper count.
+// The caller closes the open bit and drains active == 0 before returning, guaranteeing zero
+// slot-reuse ABA races and zero dangling accesses to src/dst mappings after return.
 enum {
   WS_HELPERS = 3,
-  WS_STRIP_ROWS = 30,
-  WS_MIN_BYTES = 512 * 1024,
-  WS_SLOTS = 4,
 };
 
-struct ws_slot {
+#define WS_GATE_OPEN ((uint64_t)1u << 15)
+#define WS_GATE_ACTIVE_MASK ((uint64_t)0x7FFFu)
+
+struct ws_job {
+  _Atomic uint64_t gate;
   _Atomic int64_t next_strip;
-  _Atomic int64_t strips_done;
   _Atomic int32_t status;
-  _Atomic uint32_t epoch;
   int mode; // 0 = mapped, 1 = pread
   int32_t fd;
   int64_t base_off;
@@ -353,62 +360,76 @@ struct ws_slot {
   int64_t row_bytes;
   int64_t src_stride;
   int64_t dst_stride;
-  int opaque;
+  int64_t strip_rows;
   int64_t num_strips;
+  int opaque;
 };
 
-static _Atomic uint32_t g_ws_epoch;
+static _Atomic uint64_t g_ws_epoch64;
+static _Atomic uint32_t g_ws_futex;
 static _Atomic int32_t g_ws_quit;
-static struct ws_slot g_ws_slots[WS_SLOTS];
+static struct ws_job g_ws_job;
 static pthread_t g_ws_threads[WS_HELPERS];
 static pthread_once_t g_ws_once = PTHREAD_ONCE_INIT;
 static int g_ws_ready;
 
-static void ws_execute_slot(struct ws_slot* slot, uint32_t my_epoch)
+static void ws_execute_strips(struct ws_job* job)
 {
-  const int64_t nstrips = slot->num_strips;
+  const int64_t nstrips = job->num_strips;
+  const int64_t strip_rows = job->strip_rows;
 
   for (;;) {
-    if (atomic_load_explicit(&slot->epoch, memory_order_acquire) != my_epoch) {
-      break;
-    }
-    int64_t s = atomic_fetch_add_explicit(&slot->next_strip, 1, memory_order_acq_rel);
+    int64_t s = atomic_fetch_add_explicit(&job->next_strip, 1, memory_order_acq_rel);
     if (s >= nstrips) {
       break;
     }
 
-    if (atomic_load_explicit(&slot->status, memory_order_acquire) == 0) {
-      int64_t y0 = s * WS_STRIP_ROWS;
-      int64_t y1 = y0 + WS_STRIP_ROWS;
-      if (y1 > slot->rows) y1 = slot->rows;
+    if (atomic_load_explicit(&job->status, memory_order_acquire) == 0) {
+      int64_t y0 = s * strip_rows;
+      int64_t y1 = y0 + strip_rows;
+      if (y1 > job->rows) y1 = job->rows;
 
       int32_t rc;
-      if (slot->mode == 0) {
-        rc = copy_mapped_rows(slot->src, slot->dst, y0, y1, slot->row_bytes, slot->src_stride,
-                              slot->dst_stride, slot->opaque);
+      if (job->mode == 0) {
+        rc = copy_mapped_rows(job->src, job->dst, y0, y1, job->row_bytes, job->src_stride,
+                              job->dst_stride, job->opaque);
       } else {
-        rc = pread_rows_span(slot->fd, slot->base_off, slot->dst, y0, y1, slot->row_bytes,
-                             slot->src_stride, slot->dst_stride, slot->opaque);
+        rc = pread_rows_span(job->fd, job->base_off, job->dst, y0, y1, job->row_bytes,
+                             job->src_stride, job->dst_stride, job->opaque);
       }
 
       if (rc != 0) {
         int32_t expected = 0;
-        atomic_compare_exchange_strong_explicit(&slot->status, &expected, rc, memory_order_acq_rel,
+        atomic_compare_exchange_strong_explicit(&job->status, &expected, rc, memory_order_acq_rel,
                                                 memory_order_relaxed);
       }
     }
-
-    atomic_fetch_add_explicit(&slot->strips_done, 1, memory_order_release);
   }
+}
+
+static void ws_helper_try_enter(uint64_t seen)
+{
+  uint64_t g = atomic_load_explicit(&g_ws_job.gate, memory_order_acquire);
+  for (;;) {
+    if ((g >> 16) != seen || (g & WS_GATE_OPEN) == 0) {
+      return;
+    }
+    if (atomic_compare_exchange_weak_explicit(&g_ws_job.gate, &g, g + 1, memory_order_acquire,
+                                              memory_order_acquire)) {
+      break;
+    }
+  }
+  ws_execute_strips(&g_ws_job);
+  atomic_fetch_sub_explicit(&g_ws_job.gate, 1, memory_order_release);
 }
 
 static void* ws_helper_main(void* unused)
 {
   (void)unused;
-  uint32_t seen = 0;
+  uint64_t seen = 0;
   for (;;) {
     for (;;) {
-      uint32_t cur = atomic_load_explicit(&g_ws_epoch, memory_order_acquire);
+      uint64_t cur = atomic_load_explicit(&g_ws_epoch64, memory_order_acquire);
       if (cur != seen) {
         seen = cur;
         break;
@@ -416,12 +437,12 @@ static void* ws_helper_main(void* unused)
       if (atomic_load_explicit(&g_ws_quit, memory_order_acquire)) {
         return NULL;
       }
-      syscall(SYS_futex, &g_ws_epoch, FUTEX_WAIT_PRIVATE, seen, NULL, NULL, 0);
+      syscall(SYS_futex, &g_ws_futex, FUTEX_WAIT_PRIVATE, (uint32_t)seen, NULL, NULL, 0);
     }
     if (atomic_load_explicit(&g_ws_quit, memory_order_acquire)) {
       return NULL;
     }
-    ws_execute_slot(&g_ws_slots[seen & (WS_SLOTS - 1)], seen);
+    ws_helper_try_enter(seen);
   }
 }
 
@@ -429,8 +450,9 @@ static void ws_shutdown_atexit(void)
 {
   if (!g_ws_ready) return;
   atomic_store_explicit(&g_ws_quit, 1, memory_order_release);
-  atomic_fetch_add_explicit(&g_ws_epoch, 1, memory_order_acq_rel);
-  syscall(SYS_futex, &g_ws_epoch, FUTEX_WAKE_PRIVATE, WS_HELPERS, NULL, NULL, 0);
+  uint64_t next = atomic_fetch_add_explicit(&g_ws_epoch64, 1, memory_order_acq_rel) + 1;
+  atomic_store_explicit(&g_ws_futex, (uint32_t)next, memory_order_release);
+  syscall(SYS_futex, &g_ws_futex, FUTEX_WAKE_PRIVATE, WS_HELPERS, NULL, NULL, 0);
   for (int i = 0; i < WS_HELPERS; ++i) {
     pthread_join(g_ws_threads[i], NULL);
   }
@@ -450,8 +472,9 @@ static void ws_init(void)
   }
   if (!ok) {
     atomic_store_explicit(&g_ws_quit, 1, memory_order_release);
-    atomic_fetch_add_explicit(&g_ws_epoch, 1, memory_order_acq_rel);
-    syscall(SYS_futex, &g_ws_epoch, FUTEX_WAKE_PRIVATE, created, NULL, NULL, 0);
+    uint64_t next = atomic_fetch_add_explicit(&g_ws_epoch64, 1, memory_order_acq_rel) + 1;
+    atomic_store_explicit(&g_ws_futex, (uint32_t)next, memory_order_release);
+    syscall(SYS_futex, &g_ws_futex, FUTEX_WAKE_PRIVATE, created, NULL, NULL, 0);
     for (int i = 0; i < created; ++i) {
       pthread_join(g_ws_threads[i], NULL);
     }
@@ -463,61 +486,66 @@ static void ws_init(void)
 
 static int32_t ws_run_parallel(int mode, int32_t fd, int64_t base_off, const uint8_t* src,
                                uint8_t* dst, int64_t rows, int64_t row_bytes, int64_t src_stride,
-                               int64_t dst_stride, int opaque)
+                               int64_t dst_stride, int64_t strip_rows, int opaque)
 {
   pthread_once(&g_ws_once, ws_init);
-  if (!g_ws_ready) {
+  if (!g_ws_ready || strip_rows <= 0 || rows <= strip_rows) {
     return mode == 0
         ? copy_mapped_rows(src, dst, 0, rows, row_bytes, src_stride, dst_stride, opaque)
         : pread_rows_span(fd, base_off, dst, 0, rows, row_bytes, src_stride, dst_stride, opaque);
   }
 
-  const uint32_t next_epoch = atomic_load_explicit(&g_ws_epoch, memory_order_relaxed) + 1;
-  struct ws_slot* slot = &g_ws_slots[next_epoch & (WS_SLOTS - 1)];
-  const int64_t nstrips = (rows + WS_STRIP_ROWS - 1) / WS_STRIP_ROWS;
+  const uint64_t next_epoch
+      = (atomic_load_explicit(&g_ws_epoch64, memory_order_relaxed) + 1) & 0xFFFFFFFFFFFFull;
+  const uint64_t epoch = next_epoch == 0 ? 1 : next_epoch;
+  const int64_t nstrips = (rows + strip_rows - 1) / strip_rows;
 
-  slot->mode = mode;
-  slot->fd = fd;
-  slot->base_off = base_off;
-  slot->src = src;
-  slot->dst = dst;
-  slot->rows = rows;
-  slot->row_bytes = row_bytes;
-  slot->src_stride = src_stride;
-  slot->dst_stride = dst_stride;
-  slot->opaque = opaque;
-  slot->num_strips = nstrips;
-  atomic_store_explicit(&slot->status, 0, memory_order_relaxed);
-  atomic_store_explicit(&slot->strips_done, 0, memory_order_relaxed);
-  atomic_store_explicit(&slot->next_strip, 0, memory_order_relaxed);
-  atomic_store_explicit(&slot->epoch, next_epoch, memory_order_release);
+  g_ws_job.mode = mode;
+  g_ws_job.fd = fd;
+  g_ws_job.base_off = base_off;
+  g_ws_job.src = src;
+  g_ws_job.dst = dst;
+  g_ws_job.rows = rows;
+  g_ws_job.row_bytes = row_bytes;
+  g_ws_job.src_stride = src_stride;
+  g_ws_job.dst_stride = dst_stride;
+  g_ws_job.strip_rows = strip_rows;
+  g_ws_job.num_strips = nstrips;
+  g_ws_job.opaque = opaque;
+  atomic_store_explicit(&g_ws_job.status, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_ws_job.next_strip, 0, memory_order_relaxed);
 
-  atomic_store_explicit(&g_ws_epoch, next_epoch, memory_order_release);
-  syscall(SYS_futex, &g_ws_epoch, FUTEX_WAKE_PRIVATE, WS_HELPERS, NULL, NULL, 0);
+  // Publish job descriptor before opening gate and waking helpers.
+  atomic_store_explicit(&g_ws_job.gate, (epoch << 16) | WS_GATE_OPEN, memory_order_release);
+  atomic_store_explicit(&g_ws_epoch64, epoch, memory_order_release);
+  atomic_store_explicit(&g_ws_futex, (uint32_t)epoch, memory_order_release);
+  syscall(SYS_futex, &g_ws_futex, FUTEX_WAKE_PRIVATE, WS_HELPERS, NULL, NULL, 0);
 
-  // Main thread immediately participates — zero wait for helper wakeups.
-  ws_execute_slot(slot, next_epoch);
+  // Main thread immediately participates — zero wait for sleeping helpers.
+  ws_execute_strips(&g_ws_job);
 
-  // Wait until every claimed strip has completed. Late helpers see next_strip >= nstrips and skip.
-  while (atomic_load_explicit(&slot->strips_done, memory_order_acquire) < nstrips) {
+  // Close gate so late-waking helpers skip immediately, then wait only for entered helpers to exit.
+  atomic_fetch_and_explicit(&g_ws_job.gate, ~WS_GATE_OPEN, memory_order_acq_rel);
+  while ((atomic_load_explicit(&g_ws_job.gate, memory_order_acquire) & WS_GATE_ACTIVE_MASK) != 0) {
 #if defined(__x86_64__)
     _mm_pause();
 #endif
   }
 
-  return atomic_load_explicit(&slot->status, memory_order_acquire);
+  return atomic_load_explicit(&g_ws_job.status, memory_order_acquire);
 }
 
 // Copies a full frame or sub-rectangle from a read-only client SHM mapping into private/WC memory.
-// layout = [row_bytes, src_stride, rows, dst_stride, opaque].
+// layout = [row_bytes, src_stride, rows, dst_stride, opaque, strip_rows].
 // Returns 0 on success, 1 on SIGBUS truncation, -1 on invalid arguments.
 int32_t shim_copy_shm_rect(uint64_t base, int64_t size, int64_t src_off, uint64_t dest,
                            const void* layout)
 {
-  int64_t g[5];
+  int64_t g[6];
   memcpy(g, layout, sizeof(g));
   const int64_t row_bytes = g[0], src_stride = g[1], rows = g[2], dst_stride = g[3];
   const int opaque = g[4] != 0;
+  const int64_t strip_rows = g[5];
   if (!base || !dest || src_off < 0 || size <= src_off || row_bytes <= 0 || src_stride < row_bytes
       || rows <= 0 || dst_stride < row_bytes || (opaque && (row_bytes % 4) != 0)
       || (rows - 1) > (size - src_off - row_bytes) / src_stride || !source_ready) {
@@ -526,30 +554,32 @@ int32_t shim_copy_shm_rect(uint64_t base, int64_t size, int64_t src_off, uint64_
 
   const uint8_t* src = (const uint8_t*)(uintptr_t)base + src_off;
   uint8_t* dst = (uint8_t*)(uintptr_t)dest;
-  if (rows * row_bytes >= WS_MIN_BYTES && rows >= WS_STRIP_ROWS * 2) {
-    return ws_run_parallel(0, -1, 0, src, dst, rows, row_bytes, src_stride, dst_stride, opaque);
+  if (strip_rows > 0 && rows > strip_rows) {
+    return ws_run_parallel(0, -1, 0, src, dst, rows, row_bytes, src_stride, dst_stride, strip_rows,
+                           opaque);
   }
   return copy_mapped_rows(src, dst, 0, rows, row_bytes, src_stride, dst_stride, opaque);
 }
 
 // Copies a full frame or sub-rectangle via positional pread into private/WC memory without mmap.
-// layout = [row_bytes, src_stride, rows, dst_stride, opaque].
+// layout = [row_bytes, src_stride, rows, dst_stride, opaque, strip_rows].
 // Returns 0 on success, 1 on premature EOF (truncated), -1 on I/O or layout error.
 int32_t shim_pread_shm_rect(int32_t fd, int64_t src_off, uint64_t dest, const void* layout)
 {
-  int64_t g[5];
+  int64_t g[6];
   memcpy(g, layout, sizeof(g));
   const int64_t row_bytes = g[0], src_stride = g[1], rows = g[2], dst_stride = g[3];
   const int opaque = g[4] != 0;
+  const int64_t strip_rows = g[5];
   if (fd < 0 || !dest || src_off < 0 || row_bytes <= 0 || src_stride < row_bytes || rows <= 0
       || dst_stride < row_bytes || (opaque && (row_bytes % 4) != 0)) {
     return -1;
   }
 
   uint8_t* dst = (uint8_t*)(uintptr_t)dest;
-  if (rows * row_bytes >= WS_MIN_BYTES && rows >= WS_STRIP_ROWS * 2) {
+  if (strip_rows > 0 && rows > strip_rows) {
     return ws_run_parallel(1, fd, src_off, NULL, dst, rows, row_bytes, src_stride, dst_stride,
-                           opaque);
+                           strip_rows, opaque);
   }
   return pread_rows_span(fd, src_off, dst, 0, rows, row_bytes, src_stride, dst_stride, opaque);
 }

@@ -4,12 +4,14 @@ namespace linux;
 const MFD_CLOEXEC: u32 = 1;
 
 // Packed geometry descriptor passed to C SHM rect copy shims.
+// `strip_rows <= 0` runs single-threaded; `strip_rows > 0` enables work-stealing strips of that height.
 struct ShmRectLayout {
   row_bytes: i64,
   src_stride: i64,
   rows: i64,
   dst_stride: i64,
   opaque: i64,
+  strip_rows: i64 = 0,
 }
 
 extern fn memfd_create(name: const u8&, flags: u32) -> i32;
