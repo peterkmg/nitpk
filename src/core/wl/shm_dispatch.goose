@@ -1,4 +1,4 @@
-// Request dispatchers and lifecycle handlers for wl_shm, wl_shm_pool, and wl_buffer v1.
+// Request dispatchers and lifecycle handlers for wl_shm, wl_shm_pool, and wl_buffer.
 namespace core;
 
 // Emits the supported `wl_shm.format` events (`ARGB8888` and `XRGB8888`) on a newly bound `wl_shm`.
@@ -256,14 +256,14 @@ fn create_shm_buffer(
 
   let format, format_ok = parse_shm_format(req.format);
   guard format_ok else {
-    post_error(srv, tx, call, wl::SHM_ERROR_INVALID_FORMAT, "unsupported shm pixel format");
+    post_error(srv, tx, call, wl::SHM_POOL_ERROR_INVALID_FORMAT, "unsupported shm pixel format");
     return;
   }
 
   let pool_size = backing.size;
   let _, layout_ok = validate_shm_layout(req.offset, req.width, req.height, req.stride, pool_size);
   guard layout_ok else {
-    post_error(srv, tx, call, wl::SHM_ERROR_INVALID_STRIDE, "invalid shm buffer layout");
+    post_error(srv, tx, call, wl::SHM_POOL_ERROR_INVALID_STRIDE, "invalid shm buffer layout");
     return;
   }
 
@@ -319,7 +319,7 @@ fn decode_resumed_shm_create_pool(reader: binary::Reader&, fd: i32) -> wl::ShmCr
   }, true;
 }
 
-// Decodes and executes `wl_shm` v1 requests (`create_pool`).
+// Decodes and executes `wl_shm` requests.
 //
 // **Parameters**
 //
@@ -339,6 +339,13 @@ fn dispatch_shm(
   call: Call,
   reader: binary::Reader&,
 ) -> DispatchResult {
+  if call.opcode == wl::SHM_REQ_RELEASE {
+    guard wl::decode_shm_release(reader) else { return DispatchResult.BadArgs; }
+
+    wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+    return DispatchResult.Ok;
+  }
+
   guard call.opcode == wl::SHM_REQ_CREATE_POOL else { return DispatchResult.BadOpcode; }
 
   let slot = call.client_slot;

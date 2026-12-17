@@ -82,6 +82,7 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
     c.shell_version = version;
   } else if name == wl::SHM_INTERFACE {
     c.shm_global = global;
+    c.shm_version = version;
   } else if name == wp::PRESENTATION_INTERFACE {
     c.presentation_global = global;
   } else if name == wl::OUTPUT_INTERFACE {

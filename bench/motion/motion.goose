@@ -181,7 +181,8 @@ fn run_motion(count: i64) -> bool {
 
   var run = Run {};
   run.shm = client::allocate_id(c);
-  wl_req::req_registry_bind(c.tx, c.registry, c.shm_global, wl::SHM_INTERFACE, 1, run.shm);
+  let version = min(c.shm_version, wl::SHM_VERSION);
+  wl_req::req_registry_bind(c.tx, c.registry, c.shm_global, wl::SHM_INTERFACE, version, run.shm);
   if c.presentation_global != 0 {
     run.presentation = client::allocate_id(c);
     wl_req::req_registry_bind(c.tx, c.registry, c.presentation_global, wp::PRESENTATION_INTERFACE, 1, run.presentation);
@@ -199,6 +200,7 @@ fn run_motion(count: i64) -> bool {
 
   var fixture = Fixture {};
   guard create_buffers(c, fixture, run.shm, fd) else { return false; }
+  if version >= wl::SHM_REQ_RELEASE_SINCE { wl_req::req_shm_release(c.tx, run.shm); }
   let slot = client::create_toplevel(c);
   client::commit(c, slot);
   let ok = animate(c, fixture, run, fd, count);

@@ -1,7 +1,7 @@
 // Read-only SHM pixels shared by the protocol and renderer.
 namespace core;
 
-// Supported wl_shm v1 pixel formats. ARGB8888 carries premultiplied alpha.
+// Supported wl_shm pixel formats. ARGB8888 carries premultiplied alpha.
 enum ShmFormat {
   Argb8888,
   Xrgb8888,

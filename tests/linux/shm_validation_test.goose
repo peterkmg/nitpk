@@ -1,4 +1,4 @@
-// Live validation tests for wl_shm v1: bad FDs, resize errors, duplicate pool IDs, and invalid layouts.
+// Live validation tests for wl_shm: bad FDs, resize errors, duplicate pool IDs, and invalid layouts.
 namespace shm_validation_test;
 
 import slice_pool;
@@ -217,9 +217,9 @@ fn make_layout_case(
   format: u32,
 ) -> LayoutErrorCase {
   let expected_code = if format == wl::SHM_FORMAT_XRGB8888 || format == wl::SHM_FORMAT_ARGB8888 {
-    wl::SHM_ERROR_INVALID_STRIDE
+    wl::SHM_POOL_ERROR_INVALID_STRIDE
   } else {
-    wl::SHM_ERROR_INVALID_FORMAT
+    wl::SHM_POOL_ERROR_INVALID_FORMAT
   };
   return LayoutErrorCase {
     file_fd,

@@ -1,4 +1,4 @@
-// Validated wl_shm v1 types, limits, refcounted backing FDs, and bounded memory accounting.
+// Validated wl_shm types, limits, refcounted backing FDs, and bounded memory accounting.
 namespace core;
 
 const SHM_BYTES_PER_PIXEL: i64 = 4;

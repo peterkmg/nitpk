@@ -10,7 +10,7 @@ struct ShmBufferSpec {
   format: u32 = wl::SHM_FORMAT_XRGB8888,
 }
 
-// Sends `wl_display.get_registry`, binds `wl_shm` v1, and appends a trailing `wl_display.sync`.
+// Sends `wl_display.get_registry`, binds `wl_shm`, and appends a trailing `wl_display.sync`.
 //
 // **Parameters**
 //
@@ -121,7 +121,7 @@ fn copy_buffer<C>(
   return core::copy_shm_buffer(state, buf_h, srv.clients[peer.slot].gen);
 }
 
-// Attaches a socket peer, binds `wl_shm` v1, pumps the server, and drains initial events.
+// Attaches a socket peer, binds `wl_shm`, pumps the server, and drains initial events.
 //
 // **Parameters**
 //
@@ -130,7 +130,7 @@ fn copy_buffer<C>(
 // - `rx` — Shared receive byte pool.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core protocol state.
-// - `peer` — Unattached socket peer initialized and bound to `wl_shm` v1.
+// - `peer` — Unattached socket peer initialized and bound to `wl_shm`.
 //
 // **Returns**
 //
@@ -144,7 +144,7 @@ fn attach_and_bind_shm<C>(
   peer: Peer&,
 ) -> u32 {
   t.assert_true(attach(srv, peer));
-  let shm_id, _ = send_bind_shm(t, peer, 1);
+  let shm_id, _ = send_bind_shm(t, peer, wl::SHM_VERSION);
   pump(t, srv, rx, tx, state);
   let _ = drain(peer);
   clear_events(peer);

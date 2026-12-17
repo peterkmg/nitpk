@@ -149,9 +149,9 @@ class GenWaylandTests(unittest.TestCase):
             )
             self.assertIn("io::close_fds([first, second]);", client)
 
-    def test_wl_shm_v1_generation_and_deterministic_check(self) -> None:
+    def test_wl_shm_v3_generation_and_deterministic_check(self) -> None:
         wl_xml = Path("/usr/share/wayland/wayland.xml")
-        shm_ifaces = {"wl_shm": 1, "wl_shm_pool": 1, "wl_buffer": 1}
+        shm_ifaces = {"wl_shm": 3, "wl_shm_pool": 3, "wl_buffer": 1}
         srv_a = gen_wayland.render_protocol(wl_xml, "wl", "wl_", shm_ifaces)
         srv_b = gen_wayland.render_protocol(wl_xml, "wl", "wl_", shm_ifaces)
         cli_a = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", shm_ifaces)
@@ -159,7 +159,8 @@ class GenWaylandTests(unittest.TestCase):
         self.assertEqual(srv_a, srv_b)
         self.assertEqual(cli_a, cli_b)
         self.assertIn("const SHM_REQ_CREATE_POOL: u16 = 0;", srv_a)
-        self.assertNotIn("SHM_REQ_RELEASE", srv_a)
+        self.assertIn("const SHM_REQ_RELEASE: u16 = 1;", srv_a)
+        self.assertIn("fn req_shm_release(", cli_a)
         self.assertIn("fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", srv_a)
         self.assertIn("fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePool, wire::DecodeStatus", srv_a)
         self.assertIn("fn req_shm_create_pool(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, id: u32, fd: i32, size: i32) -> bool", cli_a)

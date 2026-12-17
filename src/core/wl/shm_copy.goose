@@ -288,7 +288,7 @@ fn copy_shm_buffer(
   return img_handle, status;
 }
 
-// Posts the `wl_shm` v1 protocol error corresponding to a failed buffer copy onto the offending client.
+// Posts the `wl_shm` protocol error corresponding to a failed buffer copy onto the offending client.
 //
 // **Parameters**
 //

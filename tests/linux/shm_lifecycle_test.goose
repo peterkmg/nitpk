@@ -1,4 +1,4 @@
-// Live real-file and socketpair tests for wl_shm v1 registry gating, pool/backing/buffer lifetimes, and private copy.
+// Live real-file and socketpair tests for wl_shm registry gating, pool/backing/buffer lifetimes, and private copy.
 namespace shm_lifecycle_test;
 
 import slice_pool;
@@ -58,7 +58,7 @@ fn assert_shm_hidden(t: goosetest::Test&, allow_fds: bool, storage: bool) {
   live::assert_error(t, peer, peer.registry_id, wl::DISPLAY_ERROR_INVALID_OBJECT);
 }
 
-// Verifies an enabled server advertises `wl_shm` v1, sends both formats, and rejects v2 bind and opcode 1.
+// Verifies an enabled server accepts a `wl_shm` v1 bind, sends both formats, and rejects v4 bind and opcode 1.
 fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
   var srv = wire::Server {};
   var rx = slice_pool<u8> {};
@@ -97,7 +97,7 @@ fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
   t.assert_true(live::attach(srv, peer2));
   defer live::close_fd(peer2);
 
-  let _, _ = live::send_bind_shm(t, peer2, 2);
+  let _, _ = live::send_bind_shm(t, peer2, 4);
   live::pump(t, srv, rx, tx, state);
   let _ = live::drain(peer2);
   live::assert_error(t, peer2, peer2.registry_id, wl::DISPLAY_ERROR_INVALID_OBJECT);

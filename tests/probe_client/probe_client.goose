@@ -36,6 +36,7 @@ root struct Client {
   shell: u32 = 0,
   shell_version: u32 = 0,
   shm_global: u32 = 0,
+  shm_version: u32 = 0,
   presentation_global: u32 = 0,
   output_globals: u32[>..] = [],
   sync_id: u32 = 0,

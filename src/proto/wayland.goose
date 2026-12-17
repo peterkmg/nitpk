@@ -228,9 +228,9 @@ fn decode_compositor_create_region(r: binary::Reader&) -> CompositorCreateRegion
   }, true;
 }
 
-// wl_shm_pool (implemented up to v1)
+// wl_shm_pool (implemented up to v3)
 const SHM_POOL_INTERFACE = "wl_shm_pool";
-const SHM_POOL_VERSION: u32 = 1;
+const SHM_POOL_VERSION: u32 = 3;
 const SHM_POOL_ERROR_INVALID_FORMAT: u32 = 0;
 const SHM_POOL_ERROR_INVALID_STRIDE: u32 = 1;
 const SHM_POOL_REQ_CREATE_BUFFER: u16 = 0;
@@ -331,9 +331,9 @@ fn decode_shm_pool_resize(r: binary::Reader&) -> ShmPoolResize, bool {
   }, true;
 }
 
-// wl_shm (implemented up to v1)
+// wl_shm (implemented up to v3)
 const SHM_INTERFACE = "wl_shm";
-const SHM_VERSION: u32 = 1;
+const SHM_VERSION: u32 = 3;
 const SHM_ERROR_INVALID_FORMAT: u32 = 0;
 const SHM_ERROR_INVALID_STRIDE: u32 = 1;
 const SHM_ERROR_INVALID_FD: u32 = 2;
@@ -486,6 +486,8 @@ const SHM_FORMAT_T430: u32 = 808662100;
 const SHM_FORMAT_Y8: u32 = 1497715271;
 const SHM_FORMAT_XYYY2101010: u32 = 876695641;
 const SHM_REQ_CREATE_POOL: u16 = 0;
+const SHM_REQ_RELEASE: u16 = 1;
+const SHM_REQ_RELEASE_SINCE: u32 = 2;
 const SHM_EVT_FORMAT: u16 = 0;
 const SHM_EVT_FORMAT_SINCE: u32 = 1;
 
@@ -496,6 +498,15 @@ fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
         valid: true,
         since: 1,
         fds: 1
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SHM_REQ_RELEASE => if version >= 2 {
+      wire::RequestSpec {
+        valid: true,
+        since: 2,
+        fds: 0
       }
     } else {
       wire::RequestSpec {}
@@ -529,6 +540,10 @@ fn decode_shm_create_pool(r: binary::Reader&, fds: io::FdQueue&) -> ShmCreatePoo
     fd,
     size
   }, wire::DecodeStatus.Ok;
+}
+
+fn decode_shm_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
 }
 
 fn send_shm_format(out: u8[>..]&, obj_id: u32, format: u32) -> bool {
