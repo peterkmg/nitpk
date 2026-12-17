@@ -110,6 +110,10 @@ fuzz-list:
 fuzz seconds="3" filter="": _parent-protocol _shaders
     goosetest fuzz --project . --target nitpk --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}
 
-# Run self-contained Wayland frame-latency benchmarks or safety checks (quick, 720p, 4k, contend, safety).
+# Run standardized Wayland benchmarks or safety checks (quick, 720p, 4k, nested, contend, safety).
 bench preset="quick" *args: build
     python3 -B scripts/bench.py --preset {{ quote(preset) }} {{ args }}
+
+# Run a rotated alternating A/B benchmark comparing two nitpk binaries.
+bench-compare base new preset="720p" *args:
+    python3 -B scripts/bench.py --preset {{ quote(preset) }} --compare {{ quote(base) }} {{ quote(new) }} {{ args }}
