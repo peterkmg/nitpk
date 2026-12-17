@@ -39,6 +39,7 @@ root struct Loop {
   link: Handoff = Handoff {},
   // optional neutral deadline for out-of-band output retirement checks
   recheck_ns: i64 = 0,
+  gpu_fence_ready: bool = false,
 }
 
 // Arms or disarms the next output repaint deadline based on whether any eligible visible surface

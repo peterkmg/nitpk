@@ -5,14 +5,17 @@ import native.linux;
 import src.log.log;
 import src.wire.socket_name;
 
-const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY] [--ready-fd FD]\n";
+const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY | --offscreen WxH] [--ready-fd FD]\n";
 const USAGE_OPTS = "             [--log-level LEVEL] [--log-stats] [--trace-frames]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
+const MAX_OFFSCREEN_DIM: u64 = 16384;
 
 // Parsed command-line configuration for compositor startup.
 struct Options {
   socket_name: u8[..wire::MAX_SOCKET_NAME] = [],
   display: u8[..linux::MAX_UNIX_PATH] = [],
+  offscreen_width: u32 = 0,
+  offscreen_height: u32 = 0,
   ready_fd: i32 = -1,
   log_level: log::Level = log::Level.Info,
   has_log_level: bool = false,
@@ -37,6 +40,40 @@ fn parse_fd(text: const u8[:]) -> i32, bool {
   guard ok && val <= MAX_FD_VALUE else { return -1, false; }
 
   return val as i32, true;
+}
+
+// Parses a single positive offscreen dimension within `1..=MAX_OFFSCREEN_DIM`.
+fn parse_dim(text: const u8[:]) -> u32, bool {
+  guard text.len > 0 && text[0] >= '0' && text[0] <= '9' else { return 0, false; }
+
+  let val, ok = parse_uint(text);
+  guard ok && val > 0 && val <= MAX_OFFSCREEN_DIM else { return 0, false; }
+
+  return val as u32, true;
+}
+
+// Parses an offscreen output geometry string of the form `<width>x<height>`.
+//
+// **Parameters**
+//
+// - `text` — Raw CLI argument slice following `--offscreen`.
+// - `width` — Populated with parsed positive width on success.
+// - `height` — Populated with parsed positive height on success.
+//
+// **Returns**
+//
+// `true` on success, or `false` if malformed or out of range.
+fn parse_offscreen_size(text: const u8[:], width: u32&, height: u32&) -> bool {
+  let sep = position(text, 'x');
+  guard sep > 0 && sep + 1 < text.len else { return false; }
+
+  let w, ok_w = parse_dim(text[..sep]);
+  let h, ok_h = parse_dim(text[sep + 1..]);
+  guard ok_w && ok_h else { return false; }
+
+  width = w;
+  height = h;
+  return true;
 }
 
 // Parses compositor command-line flags, defaulting the socket name to "wayland-nitpk".
@@ -75,6 +112,11 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
 
       out.display.clear();
       out.display.append(name);
+    } else if arg == "--offscreen" {
+      guard i + 1 < argv.len else { return false; }
+      i += 1;
+
+      guard parse_offscreen_size(argv[i], out.offscreen_width, out.offscreen_height) else { return false; }
     } else if arg == "--ready-fd" {
       guard i + 1 < argv.len else { return false; }
       i += 1;
@@ -102,6 +144,9 @@ fn parse<Arg>(argv: const Arg[:], out: Options&) -> bool {
 
     i += 1;
   }
+
+  // nested and standalone offscreen outputs are mutually exclusive
+  guard out.display.len == 0 || out.offscreen_width == 0 else { return false; }
 
   return true;
 }

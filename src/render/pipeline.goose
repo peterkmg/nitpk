@@ -151,6 +151,7 @@ fn draw_layers(
 // - `target` — Retired offscreen image or acquired presentation image.
 // - `color` — Premultiplied RGBA background.
 // - `quads` — Ordered scene shared by full and partial redraws.
+// - `opaque_cover` — Skip preserved dirty-rect clear when an opaque quad covers the full target.
 //
 // **Returns**
 //
@@ -158,7 +159,7 @@ fn draw_layers(
 // Zero coverage if the preserved image is already current.
 fn composite(
   cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&,
-  color: const f32[4]&, quads: const Quad[:],
+  color: const f32[4]&, quads: const Quad[:], opaque_cover: bool = false,
 ) -> Coverage {
   let preserve = target.history.revision != 0;
   let dirty .= target.history.dirty;
@@ -174,10 +175,12 @@ fn composite(
     var area = geom::rect(0, 0, target.width as i32, target.height as i32);
     if preserve {
       area = geom::region_rect(dirty, i);
-      vk::clear_color_rect(cmd, area.x, area.y, area.width as u32, area.height as u32, color);
+      if !opaque_cover {
+        vk::clear_color_rect(cmd, area.x, area.y, area.width as u32, area.height as u32, color);
+      }
     }
 
-    coverage.cleared += (area.width as i64) * area.height;
+    coverage.cleared += if preserve && opaque_cover { 0 } else { (area.width as i64) * area.height };
     draw_layers(cmd, pipeline, target, area, quads, coverage);
   }
 

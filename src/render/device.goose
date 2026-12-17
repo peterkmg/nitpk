@@ -1,6 +1,7 @@
-// Vulkan device selection and graphics queue ownership.
+// Vulkan device selection and graphics/transfer queue ownership.
 namespace render;
 
+import .device_probe;
 import .frame_trace;
 import .surface;
 import native.vulkan;
@@ -19,14 +20,25 @@ const OFFSCREEN = ImageSpec {
   usage: vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC,
 };
 
-// Owns the Vulkan instance and logical device. The queue belongs to the logical device.
+// Packed BGRA8 color target compatible with direct XRGB transfer and graphics blending.
+const PACKED_TARGET = ImageSpec {
+  format: vk::FORMAT_BGRA8_UNORM,
+  usage: vk::IMAGE_COLOR_ATTACHMENT | vk::IMAGE_TRANSFER_SRC | vk::IMAGE_TRANSFER_DST,
+};
+
+// Owns the Vulkan instance and logical device. The queues belong to the logical device.
 root struct Device {
   instance: vk::Instance = 0,
   surface: vk::Surface = 0,
   physical: vk::PhysicalDevice = 0,
   handle: vk::Device = 0,
   queue: vk::Queue = 0,
+  dma: vk::Queue = 0,
+  transfer: u32 = 0,
   family: u32 = 0,
+  sem_fd_fn: u64 = 0,
+  sync_fd_supported: bool = false,
+  host_query_reset: bool = false,
   max_width: u32 = 0,
   max_height: u32 = 0,
   memory_flags: u32[32] = [0; 32],
@@ -148,51 +160,12 @@ checkfree fn find_memory_type(device: const Device&, bits: u32, required: u32) -
   return -1;
 }
 
-// Checks whether the physical device exposes KHR or EXT calibrated timestamps supporting both
-// device and `CLOCK_MONOTONIC` domains.
-//
-// **Parameters**
-//
-// - `instance` — Open Vulkan instance.
-// - `physical` — Candidate physical device.
-// - `use_khr` — Set to `true` when KHR is chosen, `false` for EXT.
-//
-// **Returns**
-//
-// `true` when calibrated timestamps are supported and usable.
-fn probe_calibrated_timestamps(instance: vk::Instance, physical: vk::PhysicalDevice, use_khr: bool&) -> bool {
-  use_khr = false;
-  var count: u32 = 0;
-  guard vk::extension_count(physical, count) == vk::SUCCESS && count > 0 else { return false; }
-
-  var extensions: vk::Extension[>..] = [];
-  guard vk::device_extensions(physical, count, extensions) == vk::SUCCESS else { return false; }
-
-  var has_khr = false;
-  var has_ext = false;
-  for extension in extensions {
-    let name = vk::property_text(extension.name);
-    if name == vk::EXT_KHR_CALIBRATED_TIMESTAMPS { has_khr = true; }
-    if name == vk::EXT_EXT_CALIBRATED_TIMESTAMPS { has_ext = true; }
-  }
-
-  if has_khr {
-    var supported: u32 = 0;
-    if vk::calibrated_domains_supported(instance, physical, 1, supported) == vk::SUCCESS && supported != 0 {
-      use_khr = true;
-      return true;
-    }
-  }
-
-  if has_ext {
-    var supported: u32 = 0;
-    if vk::calibrated_domains_supported(instance, physical, 0, supported) == vk::SUCCESS && supported != 0 {
-      use_khr = false;
-      return true;
-    }
-  }
-
-  return false;
+// Optional Vulkan device feature and queue requests for `open_device_with`.
+struct DeviceRequests {
+  timeline: bool = false,
+  calibrate: bool = true,
+  enable_dma: bool = false,
+  enable_sync_fd: bool = false,
 }
 
 // Opens a graphics device with dynamic rendering and synchronization2 enabled.
@@ -211,12 +184,23 @@ fn probe_calibrated_timestamps(instance: vk::Instance, physical: vk::PhysicalDev
 // `true` when the graphics queue is ready.
 // `false` if already open, unsupported or initialization failed.
 fn open_device(
-  device: Device&, display: u64 = 0, window: u64 = 0, timeline: bool = false, calibrate: bool = true,
+  device: Device&,
+  display: u64 = 0,
+  window: u64 = 0,
+  timeline: bool = false,
+  calibrate: bool = true,
 ) -> bool {
-  // preserve an already-open device and all resources referencing it
-  guard device.instance == 0 else { return false; }
+  let req = DeviceRequests {
+    timeline: timeline,
+    calibrate: calibrate,
+    ..
+  };
+  return open_device_with(device, display, window, req);
+}
 
-  guard (display == 0) == (window == 0) else { return false; }
+// Opens a Vulkan 1.3 device with explicit optional queue and extension requests.
+fn open_device_with(device: Device&, display: u64, window: u64, req: const DeviceRequests&) -> bool {
+  guard device.instance == 0 && (display == 0) == (window == 0) else { return false; }
 
   let nested: u32 = if display != 0 { 1 } else { 0 };
   var version: u32 = 0;
@@ -251,50 +235,30 @@ fn open_device(
     guard check_result("vkCreateWaylandSurfaceKHR", created) else { return false; }
   }
 
-  return select_device(device, timeline, calibrate && log::gpu_calibration_enabled());
+  let effective = DeviceRequests {
+    timeline: req.timeline,
+    calibrate: req.calibrate && log::gpu_calibration_enabled(),
+    enable_dma: req.enable_dma,
+    enable_sync_fd: req.enable_sync_fd,
+  };
+  return select_device(device, effective);
 }
 
 // Populates timestamp and optional calibration handles on an opened logical device.
-//
-// **Parameters**
-//
-// - `device` — Logical device receiving timestamp metadata.
-// - `valid_bits` — Queue family `timestampValidBits`.
-// - `period_ns` — Physical device `timestampPeriod`.
-// - `use_calibrated` — Whether a calibrated timestamp extension was enabled.
-// - `cal_is_khr` — `true` for KHR extension, `false` for EXT.
 fn init_device_timestamps(
   device: Device&, valid_bits: u32, period_ns: f32, use_calibrated: bool, cal_is_khr: bool,
 ) {
+  let cal_fn = if use_calibrated { vk::load_calibrated_fn(device.handle, if cal_is_khr { 1 } else { 0 }) } else { 0 };
   device.timestamps = TimestampCaps {
     valid_bits: valid_bits,
     period_ns: period_ns,
-    calibrated: false,
+    calibrated: cal_fn != 0,
     cal_is_khr: cal_is_khr,
-    cal_fn: 0,
+    cal_fn: cal_fn,
   };
-
-  if use_calibrated {
-    let cal_fn = vk::load_calibrated_fn(device.handle, if cal_is_khr { 1 } else { 0 });
-    device.timestamps.cal_fn = cal_fn;
-    device.timestamps.calibrated = cal_fn != 0;
-  }
 }
 
 // Prepares device extension names and optional calibrated timestamp flags for a candidate GPU.
-//
-// **Parameters**
-//
-// - `device` — Instance and optional presentation surface.
-// - `physical` — Candidate physical device.
-// - `features` — Device features updated with `swapchain_maintenance1` in nested mode.
-// - `calibrate` — Whether calibrated timestamps should be probed and enabled.
-// - `dev_ext_bytes` — Destination buffer collecting NUL-terminated device extension names.
-// - `cal_is_khr` — Set to `true` when KHR calibrated timestamps are selected, `false` for EXT.
-//
-// **Returns**
-//
-// `(ext_count, use_calibrated, ok)` where `ok` is `false` if required nested surface features are missing.
 fn prepare_device_extensions(
   device: const Device&,
   physical: vk::PhysicalDevice,
@@ -332,76 +296,100 @@ fn prepare_device_extensions(
   return dev_ext_count, use_calibrated, true;
 }
 
+// Populates queues, optional SYNC_FD entry point, memory flags, and logs the opened GPU.
+fn finish_open_physical(
+  device: Device&,
+  physical: vk::PhysicalDevice,
+  props: const vk::Properties&,
+  family: u32,
+  transfer: u32,
+  use_sync_fd: bool,
+) {
+  device.physical = physical;
+  device.family = family;
+  vk::get_queue(device.handle, device.family, device.queue);
+  if transfer != 0 {
+    device.transfer = transfer;
+    vk::get_queue(device.handle, transfer, device.dma);
+  }
+  if use_sync_fd {
+    device.sem_fd_fn = vk::load_sem_fd_fn(device.handle);
+    device.sync_fd_supported = device.sem_fd_fn != 0;
+  }
+  device.memory_count = vk::memory_type_flags(physical, device.memory_flags);
+
+  log::info("render", "opened Vulkan device") {
+    it.str("gpu", vk::property_text(props.name))
+    .str("driver", vk::property_text(props.driver))
+    .str("version", vk::property_text(props.info))
+    .uint("family", device.family)
+    .uint("transfer", device.transfer)
+    .flag("sync_fd", device.sync_fd_supported);
+  };
+}
+
+// Opens one candidate physical device if it meets Vulkan 1.3 and optional DMA/SYNC_FD requirements.
+fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const DeviceRequests&) -> bool {
+  var props = vk::Properties {};
+  vk::physical_properties(physical, props);
+  guard vk::supports_1_3(props.version) else { return false; }
+
+  var features = vk::Features {};
+  vk::device_features(physical, features);
+  guard features.rendering != 0 && features.sync != 0 else { return false; }
+  guard !req.timeline || features.timeline != 0 else { return false; }
+  if !req.timeline { features.timeline = 0; }
+
+  var width: u32 = 0;
+  var height: u32 = 0;
+  let want_dma = req.enable_dma && device.surface == 0;
+  let spec = if want_dma { PACKED_TARGET } else { OFFSCREEN };
+  guard vk::image_limits(physical, spec.format, spec.usage, width, height) == vk::SUCCESS else { return false; }
+
+  let family = find_graphics_family(physical, device.surface);
+  guard family >= 0 else { return false; }
+
+  var valid_bits: u32 = 0;
+  let _ = vk::queue_timestamp_bits(physical, family as u32, valid_bits);
+
+  var dev_ext_bytes: u8[>..] = [];
+  var cal_is_khr = false;
+  let want_cal = req.calibrate && valid_bits > 0 && props.timestamp_period > 0.0;
+  var dev_ext_count, use_calibrated, ext_ok =
+    prepare_device_extensions(device, physical, features, want_cal, dev_ext_bytes, cal_is_khr);
+  guard ext_ok else { return false; }
+
+  let transfer = if want_dma && family == 0 && valid_bits == 64 { probe_transfer_family(physical) } else { 0 };
+  let use_sync_fd = if req.enable_sync_fd && device.surface == 0 {
+    probe_sync_fd_ext(physical, dev_ext_bytes, dev_ext_count)
+  } else {
+    false
+  };
+
+  let cfg = vk::DeviceConfig {
+    family: family as u32,
+    features: features,
+    ext_count: dev_ext_count,
+    transfer: transfer
+  };
+  let result = vk::create_device_with(physical, cfg, dev_ext_bytes, device.handle);
+  guard check_result("vkCreateDevice", result) else { return false; }
+
+  device.max_width = min(width, props.framebuffer_width);
+  device.max_height = min(height, props.framebuffer_height);
+  device.host_query_reset = features.host_query_reset != 0;
+  init_device_timestamps(device, valid_bits, props.timestamp_period, use_calibrated, cal_is_khr);
+  finish_open_physical(device, physical, props, family as u32, transfer, use_sync_fd);
+  return true;
+}
+
 // Selects a graphics queue and checks presentation on the actual parent surface.
-//
-// **Parameters**
-//
-// - `device` — Instance with an optional surface, populated on success.
-// - `timeline` — Whether to require and enable timeline semaphores.
-// - `calibrate` — Whether to probe and enable calibrated GPU timestamps.
-//
-// **Returns**
-//
-// `true` for a ready device, `false` on enumeration or initialization failure.
-fn select_device(device: Device&, timeline: bool, calibrate: bool) -> bool {
-  let nested: u32 = if device.surface != 0 { 1 } else { 0 };
+fn select_device(device: Device&, req: const DeviceRequests&) -> bool {
   var devices: vk::PhysicalDevice[>..] = [];
   guard enumerate_devices(device.instance, devices) else { return false; }
-
   for physical in devices {
-    var props = vk::Properties {};
-    vk::physical_properties(physical, props);
-
-    // only query core 1.3 feature structures on compatible devices
-    guard vk::supports_1_3(props.version) else { continue; }
-
-    var features = vk::Features {};
-    vk::device_features(physical, features);
-    guard features.rendering != 0 && features.sync != 0 else { continue; }
-    guard !timeline || features.timeline != 0 else { continue; }
-    if !timeline { features.timeline = 0; }
-
-    // skip devices that cannot back an optimal-tiled color target with transfer support
-    var width: u32 = 0;
-    var height: u32 = 0;
-
-    let limits = vk::image_limits(physical, OFFSCREEN.format, OFFSCREEN.usage, width, height);
-    guard limits == vk::SUCCESS else { continue; }
-
-    let family = find_graphics_family(physical, device.surface);
-    guard family >= 0 else { continue; }
-
-    var valid_bits: u32 = 0;
-    let _ = vk::queue_timestamp_bits(physical, family as u32, valid_bits);
-
-    var dev_ext_bytes: u8[>..] = [];
-    var cal_is_khr = false;
-    let want_cal = calibrate && valid_bits > 0 && props.timestamp_period > 0.0;
-    let dev_ext_count, use_calibrated, ext_ok =
-      prepare_device_extensions(device, physical, features, want_cal, dev_ext_bytes, cal_is_khr);
-    guard ext_ok else { continue; }
-
-    let result = vk::create_device(physical, family as u32, features, dev_ext_bytes, dev_ext_count, device.handle);
-    guard check_result("vkCreateDevice", result) else { continue; }
-
-    device.physical = physical;
-    device.max_width = min(width, props.framebuffer_width);
-    device.max_height = min(height, props.framebuffer_height);
-    device.family = family as u32;
-    vk::get_queue(device.handle, device.family, device.queue);
-    device.memory_count = vk::memory_type_flags(physical, device.memory_flags);
-    init_device_timestamps(device, valid_bits, props.timestamp_period, use_calibrated, cal_is_khr);
-
-    log::info("render", "opened Vulkan device") {
-      it.str("gpu", vk::property_text(props.name))
-      .str("driver", vk::property_text(props.driver))
-      .str("version", vk::property_text(props.info))
-      .uint("family", device.family);
-    };
-
-    return true;
+    if try_open_physical(device, physical, req) { return true; }
   }
-
   log::error("render", "no compatible Vulkan 1.3 graphics device");
   return false;
 }
@@ -416,7 +404,12 @@ fn close_device(device: Device&) {
     vk::destroy_device(device.handle);
     device.handle = 0;
     device.queue = 0;
+    device.dma = 0;
+    device.transfer = 0;
     device.family = 0;
+    device.sem_fd_fn = 0;
+    device.sync_fd_supported = false;
+    device.host_query_reset = false;
   }
 
   if device.surface != 0 {

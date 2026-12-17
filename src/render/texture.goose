@@ -19,6 +19,7 @@ struct Upload {
 
 // The pool owns the texture's single immutable descriptor set.
 struct Texture {
+  format: core::ShmFormat = core::ShmFormat.Xrgb8888,
   image: vk::Image = 0,
   memory: vk::Memory = 0,
   view: vk::ImageView = 0,
@@ -180,6 +181,7 @@ fn prepare_texture(
     upload.alloc_ns = (t1 - t0) - upload.stage_ns;
   }
 
+  texture.format = pixels.format;
   texture.width = width;
   texture.height = height;
 

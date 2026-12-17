@@ -8,6 +8,7 @@ import .core.dispatch;
 import .core.state;
 import .log.log;
 import .render.nested.output;
+import .render.standalone;
 import .runtime.event_loop;
 import .wire.server;
 import native.linux;
@@ -131,7 +132,47 @@ fn print_stats(srv: wire::Server&, state: core::State&) {
     state.shm.total_copy_bytes,
     " batches=",
     state.live_frame_batches,
+    " direct_copies=",
+    state.direct_slots.direct_copies,
+    " direct_repairs=",
+    state.direct_slots.direct_repairs,
+    " repair_bytes=",
+    state.direct_slots.repair_bytes,
+    " live_fds=",
+    state.shm.live_fds,
+    " backing=",
+    state.shm.total_backing_bytes,
   );
+}
+
+// Runs the standalone single-thread Vulkan offscreen output directly inside the main epoll loop.
+fn run_standalone(
+  srv: wire::Server&,
+  rx_pool: slice_pool<u8>&,
+  tx_pool: slice_pool<u8>&,
+  state: core::State&,
+  width: u32,
+  height: u32,
+) -> bool {
+  var device = render::Device {};
+  guard render::open_standalone_device(device) else { return false; }
+  defer render::close_device(device);
+
+  var out = render::StandaloneOutput {};
+  guard render::open_standalone_output(device, out, state, width, height) else { return false; }
+  defer render::close_standalone_output(device, out, srv.epfd, state);
+
+  let served = runtime::run_with_output(srv, rx_pool, tx_pool, state, -1, true) {
+    s,
+    st,
+    loop_rt => render::service_standalone(device, out, s, tx_pool, st, loop_rt)
+  };
+
+  log::info("compositor", "shutting down") {
+    it.int("clients", srv.live_clients);
+  };
+
+  return served;
 }
 
 // Runs the full compositor lifecycle: parses CLI flags, allocates root I/O pools and state,
@@ -164,7 +205,8 @@ fn run() -> i32 {
   var pixels = slice_pool<u8> {};
   var state = core::State {};
 
-  if opts.display.len != 0 {
+  let standalone_mode = opts.offscreen_width > 0 && opts.offscreen_height > 0;
+  if opts.display.len != 0 || standalone_mode {
     state.pixels .= pixels;
     srv.allow_client_fds = true;
   }
@@ -186,14 +228,18 @@ fn run() -> i32 {
       wire::close_server(srv);
     }
 
-    let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
+    if standalone_mode {
+      run_standalone(srv, rx_pool, tx_pool, state, opts.offscreen_width, opts.offscreen_height)
+    } else {
+      let served = runtime::run(srv, rx_pool, tx_pool, state, output.control);
 
-    log::info("compositor", "shutting down") {
-      it.int("clients", srv.live_clients);
-    };
+      log::info("compositor", "shutting down") {
+        it.int("clients", srv.live_clients);
+      };
 
-    let stopped = nested::stop(output);
-    served && stopped
+      let stopped = nested::stop(output);
+      served && stopped
+    }
   };
 
   if opts.log_stats {
