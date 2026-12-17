@@ -168,10 +168,10 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
       Failed => { return false; },
     }
 
-    // release upload storage even when the child disconnects or stops drawing
+    // park one retired transfer buffer until replacement or shutdown
     if presenter.submitted {
       guard render::retire_render(device, presenter) else { return false; }
-      render::close_upload(device, presenter.scene.upload);
+      render::park_upload(device, presenter.scene.upload);
     }
 
     guard wait_for_redraw(window, epfd, fd) else { return false; }

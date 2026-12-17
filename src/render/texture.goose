@@ -9,9 +9,17 @@ import src.log.log;
 
 namespace vk = vulkan;
 
-// Retained until the upload completes, independently of later sampling.
+// Keep at most one 1080p staging allocation per nested output, including alignment.
+const MAX_RETAINED_UPLOAD: u64 = 8_388_608;
+
+// Only buffer is visible to command recording. After the fence, parked owns the idle buffer.
 struct Upload {
   buffer: vk::Buffer = 0,
+  parked: vk::Buffer = 0,
+  mapped: u64 = 0,
+  capacity: i64 = 0,
+  allocation: u64 = 0,
+  coherent: bool = false,
   memory: vk::Memory = 0,
   alloc_ns: i64 = 0,
   stage_ns: i64 = 0,
@@ -48,25 +56,19 @@ fn has_valid_rows(pixels: const core::PixelView&) -> bool {
   return (pixels.height as i64 - 1) * pixels.stride + row <= pixels.bytes.len;
 }
 
-// Packs visible bytes into a dedicated host-visible transfer source.
+// Allocates and maps a transfer source.
 //
 // **Parameters**
 //
-// - `device` — Open device with cached memory flags.
-// - `pixels` — Borrowed rows.
-// - `upload` — Empty owner, including partial resources on failure.
+// - `device` - Open graphics device.
+// - `bytes` - Packed row storage required.
+// - `upload` - Empty or retired owner, including partial resources on failure.
 //
 // **Returns**
 //
-// `true` when the bytes are ready for submission.
-// `false` on invalid rows, occupied storage, buffer, allocation, mapping or flush failure.
-fn stage_pixels(device: const Device&, pixels: const core::PixelView&, upload: Upload&) -> bool {
-  guard upload.buffer == 0 && has_valid_rows(pixels) else { return false; }
-
+// `true` when mapped, `false` on buffer, memory or mapping failure.
+fn open_transfer(device: const Device&, bytes: i64, upload: Upload&) -> bool {
   let handle = device.handle;
-  let row = (pixels.width as i64) * 4;
-  let bytes = row * pixels.height;
-
   let created = vk::create_buffer(handle, bytes as u64, vk::BUFFER_TRANSFER_SRC, upload.buffer);
   guard check_result("vkCreateBuffer", created) else { return false; }
 
@@ -89,8 +91,42 @@ fn stage_pixels(device: const Device&, pixels: const core::PixelView&, upload: U
 
   var mapped: u64 = 0;
   guard check_result("vkMapMemory", vk::map_memory(handle, upload.memory, mapped)) else { return false; }
-  defer vk::unmap_memory(handle, upload.memory);
+  upload.mapped = mapped;
+  upload.capacity = bytes;
+  upload.allocation = size;
+  upload.coherent = (device.memory_flags[index] & vk::MEMORY_HOST_COHERENT) != 0;
+  return true;
+}
 
+// Packs visible bytes into a dedicated host-visible transfer source.
+//
+// **Parameters**
+//
+// - `device` — Open device with cached memory flags.
+// - `pixels` — Borrowed rows.
+// - `upload` — Empty or retired owner, including partial resources on failure.
+//
+// **Returns**
+//
+// `true` when the bytes are ready for submission.
+// `false` on invalid rows, occupied storage, buffer, allocation, mapping or flush failure.
+fn stage_pixels(device: const Device&, pixels: const core::PixelView&, upload: Upload&) -> bool {
+  guard upload.buffer == 0 && has_valid_rows(pixels) else { return false; }
+
+  let handle = device.handle;
+  let row = (pixels.width as i64) * 4;
+  let bytes = row * pixels.height;
+
+  if upload.parked != 0 && upload.capacity != bytes { close_upload(device, upload); }
+
+  if upload.parked != 0 {
+    upload.buffer = upload.parked;
+    upload.parked = 0;
+  } else {
+    guard open_transfer(device, bytes, upload) else { return false; }
+  }
+
+  let mapped = upload.mapped;
   if row == pixels.stride {
     vk::write_mapped_bytes(mapped, 0, pixels.bytes[0], bytes as u64);
   } else {
@@ -99,7 +135,7 @@ fn stage_pixels(device: const Device&, pixels: const core::PixelView&, upload: U
     }
   }
 
-  if (device.memory_flags[index] & vk::MEMORY_HOST_COHERENT) == 0 {
+  if !upload.coherent {
     return check_result("vkFlushMappedMemoryRanges", vk::flush_memory(handle, upload.memory));
   }
 
@@ -114,12 +150,12 @@ fn stage_pixels(device: const Device&, pixels: const core::PixelView&, upload: U
 // - `pipeline` — Pipeline that supplies the shared sampler and format limits.
 // - `pixels` — Private little-endian XRGB8888 or premultiplied ARGB8888.
 // - `texture` — Empty owner for the sampled image and descriptor.
-// - `upload` — Empty owner for the staging bytes.
+// - `upload` — Empty or retired staging owner.
 //
 // **Returns**
 //
 // `true` when both resources are ready for record_upload.
-// `false` on invalid input, occupied owners or allocation failure, preserving both owners.
+// `false` on invalid input, occupied owners or allocation failure, cleaning up partial construction.
 fn prepare_texture(
   device: const Device&,
   pipeline: const QuadPipeline&,
@@ -203,6 +239,23 @@ fn record_upload(cmd: vk::CommandBuffer, texture: const Texture&, upload: const 
   vk::image_barrier(cmd, texture.image, dst, vk::LAYOUT_SHADER_READ, vk::COPY_WRITE, vk::SAMPLE_READ);
 }
 
+// Retires a completed upload so unchanged redraws skip the transfer.
+//
+// **Parameters**
+//
+// - `device` - Allocating device.
+// - `upload` - Nested staging owner after the render fence has signaled.
+fn park_upload(device: const Device&, upload: Upload&) {
+  if upload.buffer == 0 { return; }
+  if upload.allocation > MAX_RETAINED_UPLOAD {
+    close_upload(device, upload);
+    return;
+  }
+
+  upload.parked = upload.buffer;
+  upload.buffer = 0;
+}
+
 // Drops unsubmitted or retired staging storage.
 //
 // **Parameters**
@@ -210,6 +263,8 @@ fn record_upload(cmd: vk::CommandBuffer, texture: const Texture&, upload: const 
 // - `device` — Allocating device.
 // - `upload` — Partial or complete owner, cleared for reuse.
 fn close_upload(device: const Device&, upload: Upload&) {
+  if upload.mapped != 0 { vk::unmap_memory(device.handle, upload.memory); }
+  vk::destroy_buffer(device.handle, upload.parked);
   vk::destroy_buffer(device.handle, upload.buffer);
   vk::free_memory(device.handle, upload.memory);
   upload = Upload {};

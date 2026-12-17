@@ -78,6 +78,7 @@ fn update_scene(
   if !core::same_handle(content.current.image, next.image) {
     let close0 = if tracing { clock_ns() } else { 0 };
     close_texture(device, content.texture);
+    if !core::is_set(next.image) { close_upload(device, content.upload); }
     if tracing { content.last_tex_close_ns = clock_ns() - close0; }
 
     if core::is_set(next.image) {

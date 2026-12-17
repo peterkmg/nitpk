@@ -250,3 +250,62 @@ fn test_nested_update_uses_raw_texture_dimensions(t: goosetest::Test&) {
   t.assert_eq(6, content.texture.width);
   t.assert_eq(4, content.texture.height);
 }
+
+// Exercises allocation ownership without submitting commands. No GPU readers exist here.
+fn test_retired_nested_upload_reuse(t: goosetest::Test&) {
+  var device = render::Device {};
+  t.assert_true(render::open_device(device));
+  defer render::close_device(device);
+  var content = render::Composition {};
+  t.assert_true(render::open_pipeline(device, content.pipeline));
+  defer {
+    render::close_upload(device, content.upload);
+    render::close_texture(device, content.texture);
+    render::close_pipeline(device, content.pipeline);
+  }
+
+  var targets: render::Target[1] = [render::Target {}];
+  var update = scene::Update {};
+  update.snapshot.image = core::make_handle(0, 1);
+  update.snapshot.pixels = geom::Size {
+    width: 4,
+    height: 4
+  };
+  update.bytes.resize(64, 255);
+  t.assert_true(render::update_scene(device, content, targets, update));
+
+  let upload .= content.upload;
+  let buffer = upload.buffer;
+  let mapped = upload.mapped;
+  t.assert_ne(0, buffer);
+  t.assert_ne(0, mapped);
+  render::park_upload(device, upload);
+  t.assert_eq(0, upload.buffer);
+  t.assert_true(render::update_scene(device, content, targets, update));
+  t.assert_eq(0, upload.buffer);
+  t.assert_eq(buffer, upload.parked);
+
+  update.snapshot.image = core::make_handle(0, 2);
+  update.bytes[0] = 12;
+  t.assert_true(render::update_scene(device, content, targets, update));
+  t.assert_eq(buffer, upload.buffer);
+  t.assert_eq(mapped, upload.mapped);
+  t.assert_eq(0, upload.parked);
+  render::park_upload(device, upload);
+
+  update.snapshot.image = core::make_handle(0, 3);
+  update.snapshot.pixels.width = 2;
+  t.assert_true(render::update_scene(device, content, targets, update));
+  t.assert_eq(32, upload.capacity);
+  render::park_upload(device, upload);
+
+  let blank = scene::Update {};
+  t.assert_true(render::update_scene(device, content, targets, blank));
+  let empty = render::Upload {};
+  t.assert_struct_eq(empty, upload);
+
+  t.assert_true(render::update_scene(device, content, targets, update));
+  upload.allocation = render::MAX_RETAINED_UPLOAD + 1;
+  render::park_upload(device, upload);
+  t.assert_struct_eq(empty, upload);
+}
