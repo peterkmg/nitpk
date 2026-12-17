@@ -280,7 +280,7 @@ fn latch_standalone_frame(
   state: core::State&,
   frame: StandaloneFrame&,
 ) -> bool {
-  let surface = runtime::select_surface(srv, state, out.last.surface);
+  let surface = core::select_surface(srv, state, out.last.surface);
   state.direct_slots.selected = surface;
   let tracing = log::frame_trace_enabled();
   out.trace = FrameTrace {};

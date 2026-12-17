@@ -164,6 +164,7 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
     let surface_handle = xdg_surface.surface;
     unmap_toplevel(state, call.handle);
     clear_surface_content(state, surface_handle);
+    if state.output.width > 0 { refresh_membership(srv, tx, state); }
 
     let cleared = live_slot(state.xdg_surfaces, xdg_handle);
     if cleared {

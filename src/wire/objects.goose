@@ -8,6 +8,9 @@ enum Object {
   Callback,
   Compositor,
   Shm,
+  Output {
+    gen: u32
+  },
   ShmPool {
     slot: i32,
     gen: u32

@@ -30,8 +30,8 @@ fn can_bind_shm(srv: wire::Server&, state: State&) -> bool {
 // - `tx` — Shared transmit byte pool.
 // - `client_slot` — Client slot owning the registry.
 // - `registry_id` — Newly bound `wl_registry` object ID.
-// - `enable_shm` — Whether the compositor accepts SHM buffers.
-fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, registry_id: u32, enable_shm: bool) {
+// - `state` - Protocol capabilities and current nested output.
+fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, registry_id: u32, state: State&) {
   wl::send_registry_global(
     srv.out_buf,
     registry_id,
@@ -48,7 +48,7 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     xdg::WM_BASE_VERSION,
   );
 
-  if enable_shm {
+  if can_bind_shm(srv, state) {
     wl::send_registry_global(
       srv.out_buf,
       registry_id,
@@ -56,6 +56,10 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
       wl::SHM_INTERFACE,
       wl::SHM_VERSION,
     );
+  }
+
+  if state.output.width > 0 {
+    wl::send_registry_global(srv.out_buf, registry_id, state.output.name, wl::OUTPUT_INTERFACE, wl::OUTPUT_VERSION);
   }
 
   wire::queue_events(srv, tx, client_slot);
@@ -104,7 +108,7 @@ fn dispatch_display(
         return DispatchResult.Ok;
       }
 
-      advertise_globals(srv, tx, call.client_slot, req.registry, can_bind_shm(srv, state));
+      advertise_globals(srv, tx, call.client_slot, req.registry, state);
     },
 
     _ => { return DispatchResult.BadOpcode; },
@@ -229,7 +233,7 @@ fn dispatch_registry(
       }
     },
 
-    _ => post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding"),
+    _ => bind_output(srv, tx, state, call, req),
   }
 
   return DispatchResult.Ok;

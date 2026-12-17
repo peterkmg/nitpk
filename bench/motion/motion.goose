@@ -60,8 +60,9 @@ fn event(c: client::Client&, fixture: Fixture&, run: Run&, header: wire::Header,
     return op == wl::OUTPUT_EVT_GEOMETRY || op == wl::OUTPUT_EVT_MODE;
   }
   if id == c.surfaces[0].wl_id {
-    let _, ok = binary::read_u32le(reader);
-    return ok && (op == wl::SURFACE_EVT_ENTER || op == wl::SURFACE_EVT_LEAVE) && wire::expect_empty(reader);
+    let output, ok = binary::read_u32le(reader);
+    guard ok && position(run.outputs, output) >= 0 else { return false; }
+    return (op == wl::SURFACE_EVT_ENTER || op == wl::SURFACE_EVT_LEAVE) && wire::expect_empty(reader);
   }
   let index: i64 = {
     let found = run.pending.get(id);
@@ -186,11 +187,11 @@ fn run_motion(count: i64) -> bool {
   if c.presentation_global != 0 {
     run.presentation = client::allocate_id(c);
     wl_req::req_registry_bind(c.tx, c.registry, c.presentation_global, wp::PRESENTATION_INTERFACE, 1, run.presentation);
-    for global in c.output_globals {
-      let output = client::allocate_id(c);
-      wl_req::req_registry_bind(c.tx, c.registry, global, wl::OUTPUT_INTERFACE, 1, output);
-      run.outputs.push(output);
-    }
+  }
+  for global in c.output_globals {
+    let output = client::allocate_id(c);
+    wl_req::req_registry_bind(c.tx, c.registry, global, wl::OUTPUT_INTERFACE, 1, output);
+    run.outputs.push(output);
   }
 
   let name = "nitpk-motion\0";

@@ -1,6 +1,7 @@
 // Dedicated parent worker isolates blocking WSI operations from child dispatch.
 namespace nested;
 
+import binary;
 import os;
 
 import .window;
@@ -16,6 +17,7 @@ const SHUTDOWN_GRACE_MS: i64 = 1000;
 
 // Main thread's endpoint. Closing the socket wakes a sleeping worker and vice versa.
 struct Output {
+  name: u32 = 0,
   control: i32 = -1,
   interrupt: i32 = -1,
   worker: i64 = 0,
@@ -66,18 +68,40 @@ fn receive_scene(control: i32, device: const render::Device&, out: render::Prese
   return true;
 }
 
+// Writes one bounded control packet. The single parent connection owns one output generation.
+//
+// **Parameters**
+//
+// - `fd` - Worker end of the sequenced packet socket.
+// - `name` - Output generation independent of the parent proxy.
+// - `width` - Configured pixel width or zero for loss.
+// - `height` - Configured pixel height or zero for loss.
+//
+// **Returns**
+//
+// `true` for a sent packet and `false` on channel failure.
+fn send_extent(fd: i32, name: u32, width: u32, height: u32) -> bool {
+  var packet: u8[>..] = [];
+  binary::write_u32le(packet, name);
+  binary::write_u32le(packet, width);
+  binary::write_u32le(packet, height);
+  return linux::socket_write(fd, packet);
+}
+
 // Runs parent dispatch and draws on configure, child update or deferred acquisition.
 //
 // **Parameters**
 //
 // - `fd` — Connected display descriptor transferred to libwayland.
 // - `stop` — Worker end of the shutdown socket.
+// - `name` - Global name for this connection lifetime.
 //
 // **Returns**
 //
 // `true` on window close or local shutdown, `false` on parent or driver failure.
-fn run_output(fd: i32, stop: i32) -> bool {
+fn run_output(fd: i32, stop: i32, name: u32) -> bool {
   var window = Window {
+    output_name: name,
     display: parent::connect_fd(fd)
   };
 
@@ -128,11 +152,32 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
   guard render::open_presenter(device, presenter) else { return false; }
   defer render::close_presenter(device, presenter);
 
+  guard send_extent(control, window.output_name, window.width, window.height) else { return false; }
+  defer {
+    let _ = send_extent(control, window.output_name, 0, 0);
+  }
+
+  return present_window(window, epfd, fd, control, device, presenter);
+}
+
+// Processes scene and parent changes until shutdown or a failed presentation.
+fn present_window(
+  window: Window&, epfd: i32, fd: i32, control: i32, device: render::Device&, presenter: render::Presenter&,
+) -> bool {
   var recreate = true;
   var initial = true;
   var notify = true;
 
+  var width = window.width;
+  var height = window.height;
+
   while !window.closed {
+    if width != window.width || height != window.height {
+      width = window.width;
+      height = window.height;
+      guard send_extent(control, window.output_name, width, height) else { return false; }
+    }
+
     guard render::retire_frame(device, presenter) else { return false; }
 
     if recreate || window.width != presenter.width || window.height != presenter.height {
@@ -186,10 +231,11 @@ fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
 //
 // - `fd` — Parent Wayland connection.
 // - `stop` — Shutdown socket owned by the worker.
-thread_fn worker(fd: i32, stop: i32) {
+// - `name` - Global name assigned by the owner.
+thread_fn worker(fd: i32, stop: i32, name: u32) {
   defer linux::close_fd(stop);
 
-  let ok = run_output(fd, stop);
+  let ok = run_output(fd, stop, name);
   if !ok { log::error("nested", "parent connection or presentation failed"); }
 
   qput(WorkerResult {
@@ -210,6 +256,9 @@ thread_fn worker(fd: i32, stop: i32) {
 //
 // `true` once the worker owns the display, `false` if setup failed.
 fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
+  // never reuse a retired global name while clients may still hold bindings
+  guard output.name < 0xFFFFFFFF else { return false; }
+
   // implicit Vulkan layers can open a second display and block outside our shutdown path
   // an empty display prevents libwayland from falling back to wayland-0
   guard linux::unsetenv(WAYLAND_SOCKET[0]) == 0 && linux::setenv(WAYLAND_DISPLAY[0], EMPTY_VALUE[0], 1) == 0 else {
@@ -218,7 +267,7 @@ fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
   }
 
   var pair: i32[2] = [-1; 2];
-  let flags = linux::SOCK_STREAM | linux::SOCK_CLOEXEC;
+  let flags = linux::SOCK_SEQPACKET | linux::SOCK_CLOEXEC;
 
   guard linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]) == 0 else {
     log::error("nested", "failed to create nested control socketpair");
@@ -239,7 +288,8 @@ fn start(output: Output&, fd: i32, epfd: i32, tag: u64) -> bool {
   output.interrupt = interrupt;
   output.control = pair[0];
   qlimit<scene::Update>(1);
-  output.worker = thread_spawn(worker, fd, pair[1]);
+  output.name = if output.name == 0 { core::FIRST_OUTPUT } else { output.name + 1 };
+  output.worker = thread_spawn(worker, fd, pair[1], output.name);
 
   return true;
 }

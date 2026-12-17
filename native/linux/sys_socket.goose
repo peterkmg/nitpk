@@ -2,6 +2,7 @@ namespace linux;
 
 const AF_UNIX: i32 = 1;
 const SOCK_STREAM: i32 = 1;
+const SOCK_SEQPACKET: i32 = 5;
 const SOCK_CLOEXEC: i32 = 0x80000;
 const SOCK_NONBLOCK: i32 = 0x800;
 const SHUT_RDWR: i32 = 2;

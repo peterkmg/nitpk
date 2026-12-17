@@ -6,6 +6,7 @@ import .wl.commit;
 import .wl.display;
 import .wl.frame;
 import .wl.geometry;
+import .wl.output;
 import .wl.region;
 import .wl.repaint;
 import .wl.shm;
@@ -47,6 +48,7 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
   match obj {
     Display => wl::display_request_spec(opcode, version),
     Registry => wl::registry_request_spec(opcode, version),
+    Output _ => wire::RequestSpec {},
     Callback => wire::RequestSpec {},
     Compositor => wl::compositor_request_spec(opcode, version),
     Shm => wl::shm_request_spec(opcode, version),
@@ -87,6 +89,7 @@ fn dispatch_object(
   match entry.obj {
     Display => dispatch_display(srv, tx, state, call, reader),
     Registry => dispatch_registry(srv, tx, state, call, reader),
+    Output _ => DispatchResult.BadOpcode,
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
     Shm => dispatch_shm(srv, tx, state, call, reader),
@@ -331,6 +334,7 @@ fn disconnect_client(
         state.live_popups,
         make_handle(popup.slot, popup.gen),
       ),
+      Output _ => {},
       Display,
       Registry,
       Callback,
@@ -342,4 +346,5 @@ fn disconnect_client(
   cancel_client_shm_work(state, client_slot);
   disconnect_shm_client(state, client_slot);
   wire::close_client(srv, rx, tx, client_slot);
+  if state.output.width > 0 { refresh_membership(srv, tx, state); }
 }

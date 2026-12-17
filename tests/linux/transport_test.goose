@@ -13,7 +13,6 @@ import src.wire.client;
 import src.wire.codec;
 import src.wire.server;
 import tests.common.os_fd;
-import tests.common.proto.output;
 import tests.common.proto.presentation;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;

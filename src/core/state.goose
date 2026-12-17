@@ -191,6 +191,7 @@ struct XdgPopup {
 
 // Root owner for all Wayland and xdg-shell protocol entity pools and free-lists.
 root struct State {
+  output: OutputState = OutputState {},
   next_serial: u32 = 1,
   surfaces: Surface[>..] = [],
   free_surfaces: i64[>..<] = [],

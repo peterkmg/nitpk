@@ -153,6 +153,7 @@ fn req_surface_damage_buffer(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: 
   wire::finish_msg(out, start)
 }
 
+// wl_output client requests (up to v2)
 // wl_region client requests (up to v4)
 fn req_region_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::REGION_REQ_DESTROY);

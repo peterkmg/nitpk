@@ -4,6 +4,7 @@ namespace parent_test;
 import goosetest;
 import native.linux;
 import native.wayland.wayland_client;
+import src.core.dispatch;
 import src.geom.geom;
 import src.render.nested.output;
 import src.scene.latch;
@@ -79,7 +80,7 @@ fn test_parent_stop_before_first_configure(t: goosetest::Test&) {
 
   // a silent parent must not delay shutdown or require a Vulkan device
   linux::close_fd(stop[1]);
-  t.assert_true(nested::run_output(display[0], stop[0]));
+  t.assert_true(nested::run_output(display[0], stop[0], core::FIRST_OUTPUT));
 }
 
 fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
@@ -120,4 +121,12 @@ fn test_parent_stop_drains_queued_updates(t: goosetest::Test&) {
 
   let _, has_limits = qpoll<scene::Limits>();
   t.assert_false(has_limits);
+  t.assert_eq(core::FIRST_OUTPUT, output.name);
+
+  var replacement: i32[2] = [-1; 2];
+  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, replacement[0]));
+  defer linux::close_fd(replacement[1]);
+  t.assert_true(nested::start(output, replacement[0], epfd, wire::TAG_PARENT));
+  t.assert_eq(core::FIRST_OUTPUT + 1, output.name);
+  t.assert_true(nested::stop(output));
 }

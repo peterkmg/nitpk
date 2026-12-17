@@ -74,7 +74,7 @@ fn dispatch_poll_event<DrainRequests>(
     },
 
     wire::TAG_PARENT => {
-      if !accept_credit(rt.link) {
+      if !receive_parent(srv, tx, state, rt.link) {
         log::warn("runtime", "nested output worker channel closed");
         srv.running = false;
       }

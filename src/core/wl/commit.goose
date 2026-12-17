@@ -137,6 +137,7 @@ fn commit_role(
   let toplevel_handle = shell.toplevel;
   let top = live_slot(state.toplevels, toplevel_handle);
   if top {
+    if state.output.width > 0 { refresh_membership(srv, tx, state); }
     if unmap {
       unmap_toplevel(state, toplevel_handle);
       return;

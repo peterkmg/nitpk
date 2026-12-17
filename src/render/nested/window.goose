@@ -23,6 +23,7 @@ enum Wake {
 
 // Parent proxies and size negotiated by the last configure.
 struct Window {
+  output_name: u32 = 0,
   display: u64 = 0,
   display_events: u32 = linux::EPOLLIN,
   registry: u64 = 0,

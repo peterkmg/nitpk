@@ -894,6 +894,67 @@ fn send_surface_leave(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_output (implemented up to v2)
+const OUTPUT_INTERFACE = "wl_output";
+const OUTPUT_VERSION: u32 = 2;
+const OUTPUT_SUBPIXEL_UNKNOWN: u32 = 0;
+const OUTPUT_SUBPIXEL_NONE: u32 = 1;
+const OUTPUT_SUBPIXEL_HORIZONTAL_RGB: u32 = 2;
+const OUTPUT_SUBPIXEL_HORIZONTAL_BGR: u32 = 3;
+const OUTPUT_SUBPIXEL_VERTICAL_RGB: u32 = 4;
+const OUTPUT_SUBPIXEL_VERTICAL_BGR: u32 = 5;
+const OUTPUT_TRANSFORM_NORMAL: u32 = 0;
+const OUTPUT_TRANSFORM_90: u32 = 1;
+const OUTPUT_TRANSFORM_180: u32 = 2;
+const OUTPUT_TRANSFORM_270: u32 = 3;
+const OUTPUT_TRANSFORM_FLIPPED: u32 = 4;
+const OUTPUT_TRANSFORM_FLIPPED_90: u32 = 5;
+const OUTPUT_TRANSFORM_FLIPPED_180: u32 = 6;
+const OUTPUT_TRANSFORM_FLIPPED_270: u32 = 7;
+const OUTPUT_MODE_CURRENT: u32 = 1;
+const OUTPUT_MODE_PREFERRED: u32 = 2;
+const OUTPUT_EVT_GEOMETRY: u16 = 0;
+const OUTPUT_EVT_GEOMETRY_SINCE: u32 = 1;
+const OUTPUT_EVT_MODE: u16 = 1;
+const OUTPUT_EVT_MODE_SINCE: u32 = 1;
+const OUTPUT_EVT_DONE: u16 = 2;
+const OUTPUT_EVT_DONE_SINCE: u32 = 2;
+const OUTPUT_EVT_SCALE: u16 = 3;
+const OUTPUT_EVT_SCALE_SINCE: u32 = 2;
+
+fn send_output_geometry(out: u8[>..]&, obj_id: u32, x: i32, y: i32, physical_width: i32, physical_height: i32, subpixel: i32, make: const u8[:], model: const u8[:], transform: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_GEOMETRY);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  binary::write_i32le(out, physical_width);
+  binary::write_i32le(out, physical_height);
+  binary::write_i32le(out, subpixel);
+  wire::write_string(out, make);
+  wire::write_string(out, model);
+  binary::write_i32le(out, transform);
+  wire::finish_msg(out, start)
+}
+
+fn send_output_mode(out: u8[>..]&, obj_id: u32, flags: u32, width: i32, height: i32, refresh: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_MODE);
+  binary::write_u32le(out, flags);
+  binary::write_i32le(out, width);
+  binary::write_i32le(out, height);
+  binary::write_i32le(out, refresh);
+  wire::finish_msg(out, start)
+}
+
+fn send_output_done(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_DONE);
+  wire::finish_msg(out, start)
+}
+
+fn send_output_scale(out: u8[>..]&, obj_id: u32, factor: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_SCALE);
+  binary::write_i32le(out, factor);
+  wire::finish_msg(out, start)
+}
+
 // wl_region (implemented up to v4)
 const REGION_INTERFACE = "wl_region";
 const REGION_VERSION: u32 = 4;

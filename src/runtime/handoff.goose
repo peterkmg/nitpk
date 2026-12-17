@@ -1,6 +1,7 @@
 // One outstanding handoff between child dispatch and the nested output worker.
 namespace runtime;
 
+import binary;
 import os;
 
 import src.geom.geom;
@@ -15,21 +16,28 @@ struct Handoff {
   repaint: core::Repaint = core::Repaint {},
 }
 
-// Accepts the initial capability report or a credit for the last update.
+// Receives a complete worker packet without coupling output changes to repaint credits.
 //
 // **Parameters**
 //
+// - `srv` - Protocol connections.
+// - `tx` - Client event storage.
+// - `state` - Current output and surface generations.
 // - `link` — Server endpoint with a readable control socket.
 //
 // **Returns**
 //
-// `true` for one credit.
+// `true` for one credit or output report.
 // `false` on worker exit or a broken channel.
-fn accept_credit(link: Handoff&) -> bool {
-  var signal: u8[1] = [0];
+fn receive_parent(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link: Handoff&) -> bool {
+  var packet: u8[13] = [0; 13];
+  let size = linux::socket_read(link.control, packet);
+  if size == 12 {
+    core::report_output(srv, tx, state, binary::u32le(packet, 0), binary::u32le(packet, 4), binary::u32le(packet, 8));
+    return true;
+  }
 
-  // reject worker EOF/error or a duplicate credit while one is already unspent
-  guard linux::socket_read(link.control, signal) == 1 && !link.ready else { return false; }
+  guard size == 1 && packet[0] == 1 && !link.ready else { return false; }
 
   if link.limits.width == 0 {
     let limits, found = qpoll<scene::Limits>();
@@ -46,39 +54,6 @@ fn accept_credit(link: Handoff&) -> bool {
   link.repaint.commit = link.last.commit;
 
   return true;
-}
-
-// Keeps the selected toplevel until unmap, then takes the first available mapping.
-//
-// **Parameters**
-//
-// - `srv` — Active connections.
-// - `state` — Current protocol objects.
-// - `last` — Previously selected surface generation.
-//
-// **Returns**
-//
-// A mapped toplevel handle, or an empty handle when the output should be cleared.
-fn select_surface(srv: wire::Server&, state: core::State&, last: core::Handle) -> core::Handle {
-  if core::is_surface_visible(state, last) {
-    let current = core::live_slot(state.surfaces, last);
-    if current && !srv.clients[current.client_slot].closing {
-      return last;
-    }
-  }
-
-  if state.live_shm_images > 0 {
-    for &surface, slot in state.surfaces {
-      if !surface.active || surface.role != core::SurfaceRole.XdgToplevel || srv.clients[surface.client_slot].closing {
-        continue;
-      }
-
-      let handle = core::make_handle(slot as i32, surface.gen);
-      if core::is_surface_visible(state, handle) { return handle; }
-    }
-  }
-
-  return core::Handle {};
 }
 
 // Captures commit and queue-copy stage timings onto an outgoing scene update and resets
@@ -165,9 +140,9 @@ fn fill_scene_update(
 // `false` on a broken worker channel.
 fn send_scene(srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link: Handoff&) -> bool {
   // headless mode and worker backpressure are normal no-op turns
-  if !link.ready { return true; }
+  if !link.ready || (state.output.name != 0 && state.output.width == 0) { return true; }
 
-  let surface = select_surface(srv, state, link.last.surface);
+  let surface = core::select_surface(srv, state, link.last.surface);
   var update = scene::Update {};
   var latched: i64 = 0;
   let tracing = log::frame_trace_enabled();
