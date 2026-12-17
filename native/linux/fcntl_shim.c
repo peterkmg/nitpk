@@ -1,4 +1,4 @@
-#define _GNU_SOURCE
+#define _GNU_SOURCE // Required for Linux F_GET_SEALS on glibc and musl.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>

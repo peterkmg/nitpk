@@ -1,4 +1,5 @@
-#define _GNU_SOURCE
+#define _GNU_SOURCE // Required for Linux pipe2(2) on glibc.
+#define _FILE_OFFSET_BITS 64
 #include <stdint.h>
 #include <unistd.h>
 
