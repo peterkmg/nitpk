@@ -21,6 +21,7 @@ enum DispatchResult {
 
 // Expected wire object variant for `resolve_object`.
 enum ObjectKind {
+  Registry,
   Surface,
   Region,
   ShmPool,
@@ -28,6 +29,39 @@ enum ObjectKind {
   XdgPositioner,
   XdgSurface,
   XdgToplevel,
+}
+
+// Dynamic global kind retained in tombstones until every live registry acknowledges removal.
+enum GlobalKind {
+  Output,
+}
+
+// Tombstoned dynamic global awaiting `wl_fixes.ack_global_remove` from live registries.
+struct RemovedGlobal {
+  active: bool = false,
+  gen: u32 = 0,
+  name: u32 = 0,
+  kind: GlobalKind = GlobalKind.Output,
+  max_version: u32 = 0,
+  pending_registries: i32 = 0,
+}
+
+// Per-registry link to a tombstoned global awaiting acknowledgement from that registry.
+struct RegistryTombstone {
+  active: bool = false,
+  gen: u32 = 0,
+  removed: Handle = Handle {},
+  prev: Handle = Handle {},
+  next: Handle = Handle {},
+}
+
+// Core `wl_registry` entity tracking unacknowledged dynamic global removals for one binding.
+struct Registry {
+  active: bool = false,
+  gen: u32 = 0,
+  client_slot: i32 = -1,
+  object_id: u32 = 0,
+  first_tombstone: Handle = Handle {},
 }
 
 // Permanent role kind assigned to a wl_surface (Wayland forbids switching roles).
@@ -193,6 +227,15 @@ struct XdgPopup {
 root struct State {
   output: OutputState = OutputState {},
   next_serial: u32 = 1,
+  registries: Registry[>..] = [],
+  free_registries: i64[>..<] = [],
+  live_registries: i64 = 0,
+  removed_globals: RemovedGlobal[>..] = [],
+  free_removed_globals: i64[>..<] = [],
+  live_removed_globals: i64 = 0,
+  registry_tombstones: RegistryTombstone[>..] = [],
+  free_registry_tombstones: i64[>..<] = [],
+  live_registry_tombstones: i64 = 0,
   surfaces: Surface[>..] = [],
   free_surfaces: i64[>..<] = [],
   live_surfaces: i64 = 0,
@@ -275,7 +318,10 @@ fn allocate_serial(state: State&) -> u32 {
 //
 // Total live core object count.
 fn object_count(state: State&) -> i64 {
-  state.live_surfaces
+  state.live_registries
+    + state.live_removed_globals
+    + state.live_registry_tombstones
+    + state.live_surfaces
     + state.live_regions
     + state.live_wm_bases
     + state.live_positioners
@@ -313,6 +359,13 @@ fn resolve_object(
   guard entry else { return Handle {}, false; }
 
   match expected {
+    Registry => match entry.obj {
+      Registry registry => {
+        let handle = make_handle(registry.slot, registry.gen);
+        return handle, is_live(state.registries, handle);
+      },
+      _ => { return Handle {}, false; },
+    },
     Surface => match entry.obj {
       Surface surface => {
         let handle = make_handle(surface.slot, surface.gen);

@@ -4,7 +4,11 @@ namespace wire;
 // Protocol object binding stored in the server's wire object dictionary.
 enum Object {
   Display,
-  Registry,
+  Registry {
+    slot: i32,
+    gen: u32
+  },
+  Fixes,
   Callback,
   Compositor,
   Shm,

@@ -1,7 +1,7 @@
 // One nested output. Its global name outlives every resource bound to that generation.
 namespace core;
 
-const FIRST_OUTPUT: u32 = 4;
+const FIRST_OUTPUT: u32 = 5;
 
 // Zero width marks a removed generation. Keep its identity to reject late reports.
 struct OutputState {
@@ -59,7 +59,7 @@ fn describe_output(srv: wire::Server&, output: const OutputState&, id: u32, vers
 fn bind_output(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: wl::RegistryBind) {
   let output .= state.output;
   guard output.width > 0 && req.name == output.name else {
-    post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");
+    bind_tombstoned_global(srv, tx, state, call, req);
     return;
   }
 
@@ -138,10 +138,9 @@ fn refresh_membership(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
 enum OutputChange {
   Added,
   Resized,
-  Removed,
 }
 
-// Publishes registry changes and resizes, skipping inert resources from prior generations.
+// Publishes registry additions and resizes, skipping inert resources from prior generations.
 fn broadcast_output(srv: wire::Server&, tx: slice_pool<u8>&, output: const OutputState&, change: OutputChange) {
   for &client, i in srv.clients {
     if !client.active || client.closing { continue; }
@@ -152,11 +151,9 @@ fn broadcast_output(srv: wire::Server&, tx: slice_pool<u8>&, output: const Outpu
       guard entry else { continue; }
 
       match entry.obj {
-        Registry => {
+        Registry _ => {
           if change == OutputChange.Added {
             wl::send_registry_global(srv.out_buf, id, output.name, wl::OUTPUT_INTERFACE, wl::OUTPUT_VERSION);
-          } else if change == OutputChange.Removed {
-            wl::send_registry_global_remove(srv.out_buf, id, output.name);
           }
         },
         Output bound => {
@@ -189,7 +186,7 @@ fn report_output(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, name: u
   if width == 0 && height == 0 {
     if output.name != name || output.width == 0 { return; }
     send_crossing(srv, tx, state, output.member, false);
-    broadcast_output(srv, tx, output, OutputChange.Removed);
+    broadcast_global_remove(srv, tx, state, output.name, GlobalKind.Output, wl::OUTPUT_VERSION);
     state.output = OutputState {
       name: name
     };

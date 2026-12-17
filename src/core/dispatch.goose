@@ -4,6 +4,7 @@ namespace core;
 import .pixels;
 import .wl.commit;
 import .wl.display;
+import .wl.fixes;
 import .wl.frame;
 import .wl.geometry;
 import .wl.output;
@@ -47,7 +48,8 @@ const MAX_REQUESTS_PER_DRAIN: i64 = 64;
 fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSpec {
   match obj {
     Display => wl::display_request_spec(opcode, version),
-    Registry => wl::registry_request_spec(opcode, version),
+    Registry _ => wl::registry_request_spec(opcode, version),
+    Fixes => wl::fixes_request_spec(opcode, version),
     Output _ => wire::RequestSpec {},
     Callback => wire::RequestSpec {},
     Compositor => wl::compositor_request_spec(opcode, version),
@@ -88,7 +90,11 @@ fn dispatch_object(
 ) -> DispatchResult {
   match entry.obj {
     Display => dispatch_display(srv, tx, state, call, reader),
-    Registry => dispatch_registry(srv, tx, state, call, reader),
+    Registry registry => {
+      call.handle = make_handle(registry.slot, registry.gen);
+      dispatch_registry(srv, tx, state, call, reader)
+    },
+    Fixes => dispatch_fixes(srv, tx, state, call, reader),
     Output _ => DispatchResult.BadOpcode,
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
@@ -334,9 +340,10 @@ fn disconnect_client(
         state.live_popups,
         make_handle(popup.slot, popup.gen),
       ),
+      Registry registry => { let _ = release_registry(state, make_handle(registry.slot, registry.gen)); },
       Output _ => {},
       Display,
-      Registry,
+      Fixes,
       Callback,
       Compositor,
       Shm => {},

@@ -148,6 +148,16 @@ fn test_output_generation_and_resource_retirement(t: goosetest::Test&) {
   core::report_output(srv, tx, state, name + 1, 13, 9);
   description(events, removed, 1, 13, 9);
   t.assert_true(exchange(srv, rx, tx, state, s, events));
+
+  // while tombstoned on s.registry, a late bind creates an inert output; after ack_global_remove it is rejected
+  let inert = harness::alloc_id(s);
+  let fixes = harness::alloc_id(s);
+  wl_req::req_registry_bind(s.req, s.registry, name, "wl_output", 1, inert);
+  wl_req::req_registry_bind(s.req, s.registry, core::GLOBAL_FIXES, wl::FIXES_INTERFACE, 2, fixes);
+  wl_req::req_fixes_ack_global_remove(s.req, fixes, s.registry, name);
+  t.assert_true(exchange(srv, rx, tx, state, s, events));
+  t.assert_eq(0, state.live_removed_globals);
+
   wl_req::req_registry_bind(s.req, s.registry, name, "wl_output", 1, harness::alloc_id(s));
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   harness::assert_error(t, srv, s, s.registry, wl::DISPLAY_ERROR_INVALID_OBJECT);

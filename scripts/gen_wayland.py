@@ -511,6 +511,7 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_buffer": 1,
         "wl_surface": 4,
         "wl_region": 4,
+        "wl_fixes": 2,
     }
     xdg_interfaces = {
         "xdg_wm_base": 1,

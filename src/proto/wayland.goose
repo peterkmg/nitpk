@@ -1060,3 +1060,86 @@ fn decode_region_subtract(r: binary::Reader&) -> RegionSubtract, bool {
     height
   }, true;
 }
+
+// wl_fixes (implemented up to v2)
+const FIXES_INTERFACE = "wl_fixes";
+const FIXES_VERSION: u32 = 2;
+const FIXES_ERROR_INVALID_ACK_REMOVE: u32 = 0;
+const FIXES_REQ_DESTROY: u16 = 0;
+const FIXES_REQ_DESTROY_REGISTRY: u16 = 1;
+const FIXES_REQ_ACK_GLOBAL_REMOVE: u16 = 2;
+const FIXES_REQ_ACK_GLOBAL_REMOVE_SINCE: u32 = 2;
+
+fn fixes_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    FIXES_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    FIXES_REQ_DESTROY_REGISTRY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    FIXES_REQ_ACK_GLOBAL_REMOVE => if version >= 2 {
+      wire::RequestSpec {
+        valid: true,
+        since: 2,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_fixes_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+struct FixesDestroyRegistry {
+  registry: u32
+}
+
+fn decode_fixes_destroy_registry(r: binary::Reader&) -> FixesDestroyRegistry, bool {
+  let empty = FixesDestroyRegistry {
+    registry: 0
+  };
+  let registry, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return FixesDestroyRegistry {
+    registry
+  }, true;
+}
+
+struct FixesAckGlobalRemove {
+  registry: u32,
+  name: u32
+}
+
+fn decode_fixes_ack_global_remove(r: binary::Reader&) -> FixesAckGlobalRemove, bool {
+  let empty = FixesAckGlobalRemove {
+    registry: 0,
+    name: 0
+  };
+  let registry, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let name, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return FixesAckGlobalRemove {
+    registry,
+    name
+  }, true;
+}

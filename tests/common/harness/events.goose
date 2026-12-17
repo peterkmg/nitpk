@@ -52,7 +52,15 @@ fn decode_display_event(session: Session&, op: u16, reader: binary::Reader&) -> 
 //
 // `true` if decoded cleanly, `false` if malformed or unexpected.
 fn decode_registry_event(session: Session&, op: u16, reader: binary::Reader&) -> bool {
-  // if registry event is not global, reject
+  if op == wl::REGISTRY_EVT_GLOBAL_REMOVE {
+    let name, ok = binary::read_u32le(reader);
+    guard ok && wire::expect_empty(reader) else { return false; }
+
+    session.removed_globals.push(name);
+    return true;
+  }
+
+  // if registry event is neither global nor global_remove, reject
   guard op == wl::REGISTRY_EVT_GLOBAL else { return false; }
 
   let name, ok0 = binary::read_u32le(reader);
@@ -67,6 +75,7 @@ fn decode_registry_event(session: Session&, op: u16, reader: binary::Reader&) ->
     version: version,
     is_compositor: iface == wl::COMPOSITOR_INTERFACE,
     is_wm_base: iface == xdg::WM_BASE_INTERFACE,
+    is_fixes: iface == wl::FIXES_INTERFACE,
   });
 
   return true;
@@ -206,6 +215,7 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
   guard tracked else { return false; }
 
   match kind {
+    Registry => decode_registry_event(session, hdr.opcode, reader),
     Shm => {
       let _, ok = binary::read_u32le(reader);
       return hdr.opcode == wl::SHM_EVT_FORMAT && ok && wire::expect_empty(reader);

@@ -177,3 +177,22 @@ fn req_region_subtract(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: i32, h
   binary::write_i32le(out, height);
   wire::finish_msg(out, start)
 }
+
+// wl_fixes client requests (up to v2)
+fn req_fixes_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::FIXES_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+fn req_fixes_destroy_registry(out: u8[>..]&, obj_id: u32, registry: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::FIXES_REQ_DESTROY_REGISTRY);
+  binary::write_u32le(out, registry);
+  wire::finish_msg(out, start)
+}
+
+fn req_fixes_ack_global_remove(out: u8[>..]&, obj_id: u32, registry: u32, name: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::FIXES_REQ_ACK_GLOBAL_REMOVE);
+  binary::write_u32le(out, registry);
+  binary::write_u32le(out, name);
+  wire::finish_msg(out, start)
+}

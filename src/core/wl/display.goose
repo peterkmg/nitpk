@@ -6,6 +6,7 @@ const ADVERTISED_COMPOSITOR_VERSION: u32 = 4;
 const GLOBAL_COMPOSITOR: u32 = 1;
 const GLOBAL_XDG_WM_BASE: u32 = 2;
 const GLOBAL_SHM: u32 = 3;
+const GLOBAL_FIXES: u32 = 4;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 //
@@ -58,6 +59,14 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     );
   }
 
+  wl::send_registry_global(
+    srv.out_buf,
+    registry_id,
+    GLOBAL_FIXES,
+    wl::FIXES_INTERFACE,
+    wl::FIXES_VERSION,
+  );
+
   if state.output.width > 0 {
     wl::send_registry_global(srv.out_buf, registry_id, state.output.name, wl::OUTPUT_INTERFACE, wl::OUTPUT_VERSION);
   }
@@ -103,8 +112,8 @@ fn dispatch_display(
       let req, ok = wl::decode_display_get_registry(reader);
       guard ok else { return DispatchResult.BadArgs; }
 
-      // bind_object already posted an error on failure, so return Ok without a duplicate error
-      guard wire::bind_object(srv, tx, call.client_slot, req.registry, wire::Object.Registry, 1) else {
+      // create_registry already posted an error on failure, so return Ok without a duplicate error
+      guard create_registry(srv, tx, state, call.client_slot, req.registry) else {
         return DispatchResult.Ok;
       }
 
@@ -229,6 +238,17 @@ fn dispatch_registry(
 
       if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Shm, req.version) {
         advertise_shm_formats(srv, tx, call.client_slot, req.id);
+        log_global_bound(call.client_slot, req);
+      }
+    },
+
+    GLOBAL_FIXES => {
+      // validate_global_bind already posted invalid_object on failure
+      guard validate_global_bind(srv, tx, call, req, wl::FIXES_INTERFACE, wl::FIXES_VERSION) else {
+        return DispatchResult.Ok;
+      }
+
+      if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Fixes, req.version) {
         log_global_bound(call.client_slot, req);
       }
     },

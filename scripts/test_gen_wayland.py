@@ -176,6 +176,26 @@ class GenWaylandTests(unittest.TestCase):
         self.assertIn("fn req_buffer_destroy(", cli_a)
         self.assertEqual([], gen_wayland.generate_all(check=True))
 
+    def test_wl_fixes_v2_generation(self) -> None:
+        wl_xml = Path("/usr/share/wayland/wayland.xml")
+        fixes_ifaces = {"wl_fixes": 2}
+        srv = gen_wayland.render_protocol(wl_xml, "wl", "wl_", fixes_ifaces)
+        cli = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", fixes_ifaces)
+        self.assertIn('const FIXES_INTERFACE = "wl_fixes";', srv)
+        self.assertIn("const FIXES_VERSION: u32 = 2;", srv)
+        self.assertIn("const FIXES_ERROR_INVALID_ACK_REMOVE: u32 = 0;", srv)
+        self.assertIn("const FIXES_REQ_DESTROY: u16 = 0;", srv)
+        self.assertIn("const FIXES_REQ_DESTROY_REGISTRY: u16 = 1;", srv)
+        self.assertIn("const FIXES_REQ_ACK_GLOBAL_REMOVE: u16 = 2;", srv)
+        self.assertIn("const FIXES_REQ_ACK_GLOBAL_REMOVE_SINCE: u32 = 2;", srv)
+        self.assertIn("fn fixes_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", srv)
+        self.assertIn("fn decode_fixes_destroy(", srv)
+        self.assertIn("fn decode_fixes_destroy_registry(", srv)
+        self.assertIn("fn decode_fixes_ack_global_remove(", srv)
+        self.assertIn("fn req_fixes_destroy(", cli)
+        self.assertIn("fn req_fixes_destroy_registry(", cli)
+        self.assertIn("fn req_fixes_ack_global_remove(", cli)
+
     def test_rejects_missing_interface(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             xml = self._write_xml(tmp, SAMPLE_XML)

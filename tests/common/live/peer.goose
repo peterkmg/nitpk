@@ -31,6 +31,7 @@ root struct Peer {
   done_times: u32[>..] = [],
   deleted_ids: u32[>..] = [],
   global_names: u32[>..] = [],
+  removed_globals: u32[>..] = [],
   shm_formats: u32[>..] = [],
   released_buffers: u32[>..] = [],
   registry_id: u32 = 0,
@@ -180,6 +181,8 @@ fn drain(peer: Peer&) -> i64 {
       }
     } else if peer.registry_id != 0 && id == peer.registry_id && op == wl::REGISTRY_EVT_GLOBAL && size >= 12 {
       peer.global_names.push(binary::u32le(peer.rx_buf, off + 8));
+    } else if peer.registry_id != 0 && id == peer.registry_id && op == wl::REGISTRY_EVT_GLOBAL_REMOVE && size == 12 {
+      peer.removed_globals.push(binary::u32le(peer.rx_buf, off + 8));
     } else if peer.shm_id != 0 && id == peer.shm_id && op == wl::SHM_EVT_FORMAT && size == 12 {
       peer.shm_formats.push(binary::u32le(peer.rx_buf, off + 8));
     } else if peer.xdg_id != 0 && id == peer.xdg_id && op == xdg::SURFACE_EVT_CONFIGURE && size == 12 {
@@ -216,6 +219,7 @@ fn clear_events(peer: Peer&) {
   peer.done_times.clear();
   peer.deleted_ids.clear();
   peer.global_names.clear();
+  peer.removed_globals.clear();
   peer.shm_formats.clear();
   peer.released_buffers.clear();
   peer.configure_serial = 0;
