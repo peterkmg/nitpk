@@ -9,6 +9,7 @@ import .wl.region;
 import .wl.repaint;
 import .wl.shm;
 import .wl.shm_copy;
+import .wl.shm_direct;
 import .wl.shm_dispatch;
 import .wl.shm_image;
 import .wl.shm_meta;

@@ -3,7 +3,10 @@ namespace core;
 
 import ffi;
 
-// Compositor-owned private pixel copy stored either in `state.pixels` or an owned anonymous mmap.
+import src.geom.geom;
+
+// Compositor-owned private pixel copy stored either in `state.pixels`, an owned anonymous mmap,
+// or a renderer-owned direct staging slot (`direct_slot >= 0`).
 struct ShmImage {
   active: bool = false,
   gen: u32 = 0,
@@ -16,6 +19,10 @@ struct ShmImage {
   mmap_addr: u64 = 0,
   byte_len: i64 = 0,
   ref_count: i32 = 0,
+  direct_slot: i32 = -1,
+  direct_opaque: bool = false,
+  repaired_bytes: i64 = 0,
+  damage_area: geom::Rect = geom::Rect {},
 }
 
 // Checks whether a private pixel copy of `copy_bytes` fits within per-client and server copy limits.
@@ -160,6 +167,64 @@ fn commit_mapped_shm_image(state: State&, job: const ShmInflightJob&, mmap_addr:
   return img_handle;
 }
 
+// Parameters describing a newly copied direct-staging `ShmImage`.
+struct DirectImageDesc {
+  owner: Handle = Handle {},
+  buf: ShmBuffer = ShmBuffer {},
+  row_bytes: i64 = 0,
+  copy_bytes: i64 = 0,
+  slot_idx: i32 = -1,
+  addr: u64 = 0,
+  opaque: bool = false,
+  repaired_bytes: i64 = 0,
+  damage_area: geom::Rect = geom::Rect {},
+}
+
+// Commits an in-thread `ShmImage` backed by a renderer-owned direct staging slot.
+//
+// **Parameters**
+//
+// - `state` — Core state owning SHM images and accounting.
+// - `desc` — Validated buffer metadata, direct slot index, and optional repair geometry.
+//
+// **Returns**
+//
+// Generation-checked `Handle` to the newly committed `ShmImage`.
+fn commit_direct_shm_image(state: State&, desc: const DirectImageDesc&) -> Handle {
+  let img_handle = next_handle(state.shm_images, state.free_shm_images);
+
+  commit_slot(
+    state.shm_images,
+    state.free_shm_images,
+    state.live_shm_images,
+    ShmImage {
+      active: true,
+      gen: img_handle.gen,
+      client: desc.owner,
+      format: desc.buf.format,
+      width: desc.buf.width,
+      height: desc.buf.height,
+      stride: desc.row_bytes as i32,
+      pixel_off: 0,
+      mmap_addr: desc.addr,
+      byte_len: desc.copy_bytes,
+      ref_count: 1,
+      direct_slot: desc.slot_idx,
+      direct_opaque: desc.opaque,
+      repaired_bytes: desc.repaired_bytes,
+      damage_area: desc.damage_area,
+    },
+  );
+
+  reserve_shm_copy_quota(state, desc.owner, desc.copy_bytes);
+  state.shm.total_copied_bytes += desc.copy_bytes as u64;
+  if desc.slot_idx >= 0 && desc.slot_idx < DIRECT_SLOT_COUNT {
+    state.direct_slots.slots[desc.slot_idx].live_refs += 1;
+  }
+
+  return img_handle;
+}
+
 // Appends all tightly packed bytes of a live `ShmImage` into `out` without extra intermediate copies.
 //
 // **Parameters**
@@ -208,8 +273,11 @@ fn view_shm_image(state: State&, handle: Handle) -> PixelView {
     let dst = pixels.alloc_slice(img.byte_len);
     let pixel_off = pixels.items.range_index(dst);
     linux::read_mapped(img.mmap_addr, 0, pixels.items[pixel_off], img.byte_len as u64);
-    let _ = linux::munmap_anon(img.mmap_addr, img.byte_len as u64);
+    if img.direct_slot < 0 {
+      let _ = linux::munmap_anon(img.mmap_addr, img.byte_len as u64);
+    }
     img.mmap_addr = 0;
+    img.direct_slot = -1;
     img.pixel_off = pixel_off;
   }
 
@@ -265,14 +333,24 @@ fn release_shm_image(state: State&, handle: Handle) -> bool {
 
   let pixel_off = img.pixel_off;
   let mmap_addr = img.mmap_addr;
+  let direct_slot = img.direct_slot;
   let byte_len = img.byte_len;
   let owner = img.client;
   img.pixel_off = 0;
   img.mmap_addr = 0;
+  img.direct_slot = -1;
+  img.direct_opaque = false;
+  img.repaired_bytes = 0;
+  img.damage_area = geom::Rect {};
   img.byte_len = 0;
   img.ref_count = 0;
 
-  if mmap_addr != 0 {
+  if direct_slot >= 0 {
+    // renderer owns the underlying staging allocation
+    if direct_slot < DIRECT_SLOT_COUNT && state.direct_slots.slots[direct_slot].live_refs > 0 {
+      state.direct_slots.slots[direct_slot].live_refs -= 1;
+    }
+  } else if mmap_addr != 0 {
     let _ = linux::munmap_anon(mmap_addr, byte_len as u64);
   } else if byte_len > 0 {
     pixels.free_slice(pixels.items[pixel_off..pixel_off + byte_len]);

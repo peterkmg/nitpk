@@ -217,6 +217,11 @@ fn resize_shm_pool(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   let updated = live_slot(state.shm_backings, backing_handle);
   guard updated;
 
+  if updated.map_addr != 0 && updated.map_len > 0 {
+    let _ = linux::munmap_anon(updated.map_addr, updated.map_len as u64);
+    updated.map_addr = 0;
+    updated.map_len = 0;
+  }
   updated.size = target_size;
   state.shm.client_backing_bytes[call.client_slot] += delta;
   state.shm.total_backing_bytes += delta;
