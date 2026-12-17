@@ -74,6 +74,7 @@ struct CommitTrace {
   pread_ns: i64 = 0,
   release_ns: i64 = 0,
   copied_bytes: i64 = 0,
+  read_bytes: i64 = 0,
 }
 
 // Core wl_surface entity storing role linkage, visibility, pending callbacks, and committed batches.
@@ -217,6 +218,7 @@ root struct State {
   // bound once for the lifetime of an SHM-capable server
   pixels: slice_pool<u8>&? = null,
   shm: ShmAccounting = ShmAccounting {},
+  direct_slots: DirectSlotPool = DirectSlotPool {},
   shm_workers: ShmWorkerPool = ShmWorkerPool {},
   shm_meta: ShmMetaPool = ShmMetaPool {},
   shm_backings: ShmBacking[>..] = [],

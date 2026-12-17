@@ -305,7 +305,11 @@ fn finish_commit_release(
   let copied_img = live_slot(state.shm_images, surface.image);
   guard copied_img;
 
-  if tracing { record_commit_trace(state, call.handle, arrival_ns, release_ns, copied_img.byte_len); }
+  if tracing {
+    record_commit_trace(state, call.handle, arrival_ns, release_ns, copied_img.byte_len);
+    let repaired = copied_img.repaired_bytes;
+    surface.trace.read_bytes = if repaired > 0 { repaired } else { copied_img.byte_len };
+  }
   log::debug("surface", "commit") {
     it.int("slot", call.handle.slot)
     .uint("gen", call.handle.gen)
@@ -361,6 +365,13 @@ fn acquire_commit_image(
   }
 
   let owner = make_handle(slot, gen);
+  let direct_outcome, direct_img, direct_status = try_direct_shm_copy(state, buffer, owner, call.handle);
+  match direct_outcome {
+    Direct => { return direct_img, ShmCopyStatus.Ok; },
+    Failed => { return Handle {}, direct_status; },
+    Fallback => {},
+  }
+
   let offload, status = try_offload_shm_copy(srv, state, buffer, owner, arrival_ns);
   match offload {
     Deferred => { return Handle {}, ShmCopyStatus.Ok; },

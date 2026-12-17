@@ -50,6 +50,36 @@ struct ShmBacking {
   ref_count: i32 = 0,
   is_shmem: bool = false,
   shrink_sealed: bool = false,
+  map_addr: u64 = 0,
+  map_len: i64 = 0,
+  commits: u32 = 0,
+}
+
+const DIRECT_SLOT_COUNT: i64 = 2;
+const DIRECT_MAX_BYTES: i64 = 64 * 1024 * 1024;
+
+// Single renderer-owned WC staging slot shared with core on the main thread (no Vulkan imports).
+struct DirectSlot {
+  addr: u64 = 0,
+  capacity: i64 = 0,
+  in_flight: bool = false,
+  live_refs: i32 = 0,
+  opaque: bool = false,
+  surface: Handle = Handle {},
+  revision: u64 = 0,
+  width: i32 = 0,
+  height: i32 = 0,
+  format: ShmFormat = ShmFormat.Xrgb8888,
+}
+
+// Main-thread pool of renderer-owned staging slots for zero-handoff resident shmem ingestion.
+struct DirectSlotPool {
+  enabled: bool = false,
+  selected: Handle = Handle {},
+  slots: DirectSlot[DIRECT_SLOT_COUNT] = [DirectSlot {}; DIRECT_SLOT_COUNT],
+  direct_copies: u64 = 0,
+  direct_repairs: u64 = 0,
+  repair_bytes: u64 = 0,
 }
 
 // Core wl_shm_pool protocol resource referencing a live ShmBacking.
@@ -217,11 +247,20 @@ fn release_shm_backing(state: State&, handle: Handle) {
 
   let fd = backing.fd;
   let size = backing.size;
+  let map_addr = backing.map_addr;
+  let map_len = backing.map_len;
   let slot = backing.client_slot;
   let gen = backing.client_gen;
   backing.fd = -1;
   backing.size = 0;
+  backing.map_addr = 0;
+  backing.map_len = 0;
+  backing.commits = 0;
   backing.ref_count = 0;
+
+  if map_addr != 0 && map_len > 0 {
+    let _ = linux::munmap_anon(map_addr, map_len as u64);
+  }
 
   if fd >= 0 {
     linux::close_fd(fd);

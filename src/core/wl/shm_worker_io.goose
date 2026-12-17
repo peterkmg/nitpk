@@ -158,6 +158,15 @@ fn copy_shm_pixels_mapped_with<ReadMapped, ReadSlice>(
     return read_shm_strips_mapped(fd, addr, job, ReadSlice);
   }
 
+  // collapse wide padded rows via preadv(2) scatter-skip when padding fits in the 64 KiB discard pad
+  let gap = (job.stride as i64) - row_bytes;
+  if gap > 0 && gap <= 65536 && job.height > 1 {
+    let rc = linux::preadv_padded(fd, addr, job.offset as i64, row_bytes, job.stride as i64, job.height as i64);
+    if rc == 0 { return ShmCopyStatus.Ok; }
+    if rc == 1 { return ShmCopyStatus.BackingTruncated; }
+    return ShmCopyStatus.ReadError;
+  }
+
   var dst_off: i64 = 0;
   var src_off = job.offset as i64;
 
