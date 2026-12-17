@@ -88,7 +88,10 @@ struct Surface {
   commit_seq: u64 = 0,
   attachment: Attachment = Attachment {},
   image: Handle = Handle {},
-  // version 1 displacement for this revision only
+  pending_mapping: geom::BufferMapping = geom::BufferMapping {},
+  mapping: geom::BufferMapping = geom::BufferMapping {},
+  buffer_damage: geom::Region = geom::Region {},
+  // accumulated surface origin in logical output coordinates
   offset_x: i32 = 0,
   offset_y: i32 = 0,
   pending: SurfaceRegions = SurfaceRegions {},

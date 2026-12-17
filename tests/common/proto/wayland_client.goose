@@ -25,7 +25,7 @@ fn req_registry_bind(out: u8[>..]&, obj_id: u32, name: u32, interface_name: cons
 }
 
 // wl_callback client requests (up to v1)
-// wl_compositor client requests (up to v1)
+// wl_compositor client requests (up to v4)
 fn req_compositor_create_surface(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::COMPOSITOR_REQ_CREATE_SURFACE);
   binary::write_u32le(out, id);
@@ -81,7 +81,7 @@ fn req_buffer_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_surface client requests (up to v1)
+// wl_surface client requests (up to v4)
 fn req_surface_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_DESTROY);
   wire::finish_msg(out, start)
@@ -127,7 +127,28 @@ fn req_surface_commit(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_region client requests (up to v1)
+fn req_surface_set_buffer_transform(out: u8[>..]&, obj_id: u32, transform: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_SET_BUFFER_TRANSFORM);
+  binary::write_i32le(out, transform);
+  wire::finish_msg(out, start)
+}
+
+fn req_surface_set_buffer_scale(out: u8[>..]&, obj_id: u32, scale: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_SET_BUFFER_SCALE);
+  binary::write_i32le(out, scale);
+  wire::finish_msg(out, start)
+}
+
+fn req_surface_damage_buffer(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: i32, height: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_DAMAGE_BUFFER);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  binary::write_i32le(out, width);
+  binary::write_i32le(out, height);
+  wire::finish_msg(out, start)
+}
+
+// wl_region client requests (up to v4)
 fn req_region_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::REGION_REQ_DESTROY);
   wire::finish_msg(out, start)

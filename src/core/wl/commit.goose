@@ -50,10 +50,27 @@ fn release_surface(
   let surface = live_slot(state.surfaces, handle);
   guard surface;
 
+  geom::clear_region(surface.buffer_damage);
   clear_surface_regions(surface.pending);
   clear_surface_regions(surface.current);
 
   release_slot(state.surfaces, state.free_surfaces, state.live_surfaces, handle);
+}
+
+// Apply the relative displacement once, keeping the origin on state-only commits.
+fn apply_mapping(surface: Surface&, kind: AttachmentKind) {
+  let attachment = surface.attachment;
+  surface.attachment = Attachment {};
+  if kind == AttachmentKind.Replace {
+    surface.offset_x = geom::clamp_i32((surface.offset_x as i64) + attachment.x);
+    surface.offset_y = geom::clamp_i32((surface.offset_y as i64) + attachment.y);
+  } else if kind == AttachmentKind.Detach {
+    surface.offset_x = 0;
+    surface.offset_y = 0;
+  }
+
+  surface.mapping = surface.pending_mapping;
+  geom::clear_region(surface.buffer_damage);
 }
 
 // Transfers changed regions and the current commit's damage without allocating.
@@ -95,120 +112,6 @@ fn clear_surface_content(state: State&, handle: Handle) {
   surface.offset_y = 0;
 
   release_shm_image(state, image);
-}
-
-// Computes the effective xdg geometry before publication, including the first content bounds.
-//
-// **Parameters**
-//
-// - `shell` — Role state with pending geometry.
-// - `image` — Candidate content dimensions.
-// - `first` — Whether this commit supplies the first image since role creation or unmap.
-//
-// **Returns**
-//
-// Effective geometry, with zero extent if the requested rectangle misses the surface.
-fn effective_geometry(shell: XdgSurface&, image: geom::Size, first: bool) -> geom::Rect {
-  let area = shell.pending_geometry;
-  if area.width == 0 {
-    return geom::rect(0, 0, image.width, image.height);
-  }
-
-  if !first && !shell.geometry_changed {
-    return shell.current_geometry;
-  }
-
-  let left = max(0, area.x);
-  let top = max(0, area.y);
-  let right = min(image.width as i64, (area.x as i64) + area.width);
-  let bottom = min(image.height as i64, (area.y as i64) + area.height);
-  if right <= left || bottom <= top { return geom::Rect {}; }
-
-  return geom::rect(left, top, (right - left) as i32, (bottom - top) as i32);
-}
-
-// Validates the final limits and geometry together before any callbacks or state are published.
-//
-// **Parameters**
-//
-// - `srv` — Server receiving protocol errors.
-// - `tx` — Shared transmit byte pool.
-// - `state` — Owner of the surface and role pools.
-// - `call` — Commit request.
-// - `kind` — Content change after resolving the pending buffer generation.
-//
-// **Returns**
-//
-// Effective geometry and `true` for a valid revision.
-// Empty geometry and `false` after a fatal size error.
-fn validate_commit(
-  srv: wire::Server&,
-  tx: slice_pool<u8>&,
-  state: State&,
-  call: Call,
-  kind: AttachmentKind,
-) -> geom::Rect, bool {
-  // stale or roleless surfaces have no xdg limits or geometry to violate
-  let surface = live_slot(state.surfaces, call.handle);
-  guard surface else { return geom::Rect {}, true; }
-
-  let shell = live_slot(state.xdg_surfaces, surface.xdg_surface);
-  if !shell { return geom::Rect {}, true; }
-
-  let top = live_slot(state.toplevels, shell.toplevel);
-  if top {
-    let limits = top.pending_limits;
-    let valid_limits = (limits.maximum.width == 0 || limits.minimum.width <= limits.maximum.width)
-      && (limits.maximum.height == 0 || limits.minimum.height <= limits.maximum.height);
-
-    guard valid_limits else {
-      wire::post_error(
-        srv,
-        tx,
-        call.client_slot,
-        top.object_id,
-        xdg::TOPLEVEL_ERROR_INVALID_SIZE,
-        "minimum size exceeds maximum size",
-      );
-
-      return geom::Rect {}, false;
-    }
-  }
-
-  // reject invalid geometry before allocating or reading a potentially slow backing
-  var size = geom::Size {};
-  if kind == AttachmentKind.Replace {
-    let buffer = live_slot(state.shm_buffers, surface.attachment.buffer);
-    guard buffer else { return shell.pending_geometry, true; }
-
-    size.width = buffer.width;
-    size.height = buffer.height;
-  } else if kind == AttachmentKind.Unchanged {
-    // initial empty commits have no committed image yet, so skip geometry clipping
-    let image = live_slot(state.shm_images, surface.image);
-    if !image { return shell.pending_geometry, true; }
-
-    size.width = image.width;
-    size.height = image.height;
-  } else {
-    return shell.pending_geometry, true;
-  }
-
-  let geometry = effective_geometry(shell, size, !is_set(surface.image));
-  guard geometry.width > 0 && geometry.height > 0 else {
-    wire::post_error(
-      srv,
-      tx,
-      call.client_slot,
-      shell.object_id,
-      xdg::SURFACE_ERROR_INVALID_SIZE,
-      "window geometry outside surface",
-    );
-
-    return geom::Rect {}, false;
-  }
-
-  return geometry, true;
 }
 
 // Applies the validated role state or restarts the configure handshake on unmap.
@@ -399,18 +302,26 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     kind = AttachmentKind.Unchanged;
   }
 
-  // validate_commit already posted a fatal size error when valid is false
-  let geometry, valid = validate_commit(srv, tx, state, call, kind);
+  let pixels = commit_pixels(state, initial, kind);
+  let size = geom::logical_size(initial.pending_mapping, pixels);
+  guard pixels.width == 0 || size.width > 0 else {
+    post_error(srv, tx, call, wl::SURFACE_ERROR_INVALID_SIZE, "buffer dimensions must be multiples of scale");
+    return;
+  }
+
+  let geometry, valid = validate_commit(srv, tx, state, call, size);
   guard valid;
 
+  var damage = geom::Region {};
+  defer geom::clear_region(damage);
+  guard collect_damage(initial, pixels, size, damage) else {
+    post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot merge surface damage");
+    return;
+  }
+
   let tracing = log::frame_trace_enabled();
-  var arrival_ns = if !tracing {
-    0
-  } else if srv.clients[call.client_slot].last_read_ns != 0 {
-    srv.clients[call.client_slot].last_read_ns
-  } else {
-    clock_ns()
-  };
+  var arrival_ns = if tracing { srv.clients[call.client_slot].last_read_ns } else { 0 };
+  if tracing && arrival_ns == 0 { arrival_ns = clock_ns(); }
 
   let replace = kind == AttachmentKind.Replace;
   var image = if kind == AttachmentKind.Detach { Handle {} } else { prev };
@@ -435,13 +346,11 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   let surface = live_slot(state.surfaces, call.handle);
   guard surface;
 
-  surface.attachment = Attachment {};
-  surface.offset_x = if replace { attachment.x } else { 0 };
-  surface.offset_y = if replace { attachment.y } else { 0 };
+  apply_mapping(surface, kind);
+  if pixels.width > 0 { geom::move_region(surface.pending.damage, damage); }
   surface.image = image;
   apply_surface_regions(surface);
   surface.commit_seq += 1;
-  let commit_seq = surface.commit_seq;
 
   if kind != AttachmentKind.Unchanged { release_shm_image(state, prev); }
   commit_role(srv, tx, state, call, geometry, kind == AttachmentKind.Detach && is_set(prev));

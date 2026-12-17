@@ -204,6 +204,7 @@ fn record_redraw(
   let quads = [Quad {
     descriptor: texture.descriptor,
     bounds: bounds,
+    transform: frame.snapshot.mapping.transform,
     clip: bounds
   }];
   composite(cmd, pipeline, slot.target, black, quads);

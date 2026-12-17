@@ -67,7 +67,6 @@ fn update_scene(
   device: const Device&, content: Composition&, targets: Target[:], update: const scene::Update&,
 ) -> bool {
   let next = update.snapshot;
-  let bounds = next.bounds;
   let tracing = log::frame_trace_enabled();
 
   if tracing {
@@ -84,10 +83,10 @@ fn update_scene(
     if core::is_set(next.image) {
       let pixels = core::PixelView {
         valid: true,
-        width: bounds.width,
-        height: bounds.height,
+        width: next.pixels.width,
+        height: next.pixels.height,
         format: update.format,
-        stride: bounds.width * 4,
+        stride: next.pixels.width * 4,
         bytes: update.bytes[..],
       };
 
@@ -158,6 +157,7 @@ fn record_scene(
     quads.push(Quad {
       descriptor: content.texture.descriptor,
       bounds: bounds,
+      transform: content.current.mapping.transform,
       clip: bounds
     });
   }

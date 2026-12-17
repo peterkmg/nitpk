@@ -70,10 +70,26 @@ fn run_configure() {
     guard client::roundtrip(c) else { fail("Round trip after destruction failed"); }
   }
 
+  // keep both v1 cycles above and exercise each newer child at its own bind
+  guard c.compositor_version >= 4 else { fail("Expected wl_compositor v4"); }
+  for level in 3 {
+    let version = (level + 2) as u32;
+    let compositor = client::allocate_id(c);
+    let surface = client::allocate_id(c);
+    wl_req::req_registry_bind(c.tx, c.registry, c.compositor_global, wl::COMPOSITOR_INTERFACE, version, compositor);
+    wl_req::req_compositor_create_surface(c.tx, compositor, surface);
+    wl_req::req_surface_set_buffer_transform(c.tx, surface, 1);
+    if version >= 3 { wl_req::req_surface_set_buffer_scale(c.tx, surface, 2); }
+    if version >= 4 { wl_req::req_surface_damage_buffer(c.tx, surface, 0, 0, 2147483647, 2147483647); }
+    wl_req::req_surface_commit(c.tx, surface);
+    wl_req::req_surface_destroy(c.tx, surface);
+    guard client::roundtrip(c) else { fail("Versioned surface round trip failed"); }
+  }
+
   print(
     "PASS: two xdg-toplevel configure/ack/commit/destroy cycles (wl_compositor advertised v",
     c.compositor_version,
-    " bound v1, xdg_wm_base advertised v",
+    " bound v1 through v4, xdg_wm_base advertised v",
     c.shell_version,
     " bound v1)",
   );

@@ -1,6 +1,8 @@
 // Global advertisement, wl_display, and wl_registry request handlers.
 namespace core;
 
+// Only advertise levels supported by both child interfaces.
+const ADVERTISED_COMPOSITOR_VERSION: u32 = 4;
 const GLOBAL_COMPOSITOR: u32 = 1;
 const GLOBAL_XDG_WM_BASE: u32 = 2;
 const GLOBAL_SHM: u32 = 3;
@@ -35,7 +37,7 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     registry_id,
     GLOBAL_COMPOSITOR,
     wl::COMPOSITOR_INTERFACE,
-    wl::COMPOSITOR_VERSION,
+    ADVERTISED_COMPOSITOR_VERSION,
   );
 
   wl::send_registry_global(
@@ -191,7 +193,7 @@ fn dispatch_registry(
   match req.name {
     GLOBAL_COMPOSITOR => {
       // validate_global_bind already posted invalid_object on failure
-      guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, wl::COMPOSITOR_VERSION) else {
+      guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, ADVERTISED_COMPOSITOR_VERSION) else {
         return DispatchResult.Ok;
       }
 

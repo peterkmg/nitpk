@@ -27,6 +27,7 @@ struct VramPatchArgs {
 
 // Parameters for recording a standalone graphics composition pass.
 struct GfxSceneArgs {
+  transform: i32,
   bounds: geom::Rect,
   src_buf: vk::Buffer,
   upload_area: geom::Rect,
@@ -329,6 +330,7 @@ fn record_gfx_scene(
       descriptor: texture.descriptor,
       bounds: args.bounds,
       clip: args.bounds,
+      transform: args.transform,
     });
   }
 
@@ -360,7 +362,7 @@ fn surface_upload_area(
       return geom::Rect {};
   }
 
-  let limits = geom::rect(0, 0, next.bounds.width, next.bounds.height);
+  let limits = geom::rect(0, 0, next.pixels.width, next.pixels.height);
   var left = limits.width;
   var top = limits.height;
   var right: i32 = 0;

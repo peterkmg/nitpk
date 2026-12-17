@@ -12,6 +12,8 @@ struct Snapshot {
   surface: core::Handle = core::Handle {},
   commit: u64 = 0,
   image: core::Handle = core::Handle {},
+  pixels: geom::Size = geom::Size {},
+  mapping: geom::BufferMapping = geom::BufferMapping {},
   bounds: geom::Rect = geom::Rect {},
 }
 
@@ -39,6 +41,7 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
 
   let image_handle = current.image;
   let commit = current.commit_seq;
+  let mapping = current.mapping;
   let offset_x = current.offset_x;
   let offset_y = current.offset_y;
 
@@ -47,11 +50,18 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
   let image = core::live_slot(state.shm_images, image_handle);
   guard image else { return Snapshot {}; }
 
+  let pixels = geom::Size {
+    width: image.width,
+    height: image.height
+  };
+  let logical = geom::logical_size(mapping, pixels);
   return Snapshot {
+    pixels: pixels,
+    mapping: mapping,
     surface: surface,
     commit: commit,
     image: image_handle,
-    bounds: geom::rect(offset_x, offset_y, image.width, image.height),
+    bounds: geom::rect(offset_x, offset_y, logical.width, logical.height),
   };
 }
 
@@ -81,7 +91,8 @@ fn damage_surface(
   }
 
   // skipped deltas are unavailable and an unmarked replacement may change every pixel
-  if !adjacent || (damage.rect_count == 0 && !core::same_handle(prev.image, next.image)) {
+  let remapped = prev.mapping.transform != next.mapping.transform || prev.mapping.scale != next.mapping.scale;
+  if remapped || !adjacent || (damage.rect_count == 0 && !core::same_handle(prev.image, next.image)) {
     log::trace("scene", "full surface damage fallback") {
       it.uint("prev_commit", prev.commit).uint("next_commit", next.commit);
     };

@@ -363,8 +363,9 @@ fn service_standalone(
   let bounds = frame.snapshot.bounds;
   frame.covers_target = !frame.is_clear && bounds.x == 0 && bounds.y == 0 &&
     bounds.width == target.width as i32 && bounds.height == target.height as i32;
-  let can_dma = device.dma != 0 && frame.covers_target && frame.direct_opaque &&
-    frame.img_format == core::ShmFormat.Xrgb8888 && frame.src_buf != 0;
+  let mapping = frame.snapshot.mapping;
+  let can_dma = mapping.scale == 1 && mapping.transform == 0 && device.dma != 0 &&
+    frame.covers_target && frame.direct_opaque && frame.img_format == core::ShmFormat.Xrgb8888 && frame.src_buf != 0;
 
   guard check_result("vkResetFences", vk::reset_fence(device.handle, out.rendered)) else { return false; }
   if out.query_pool != 0 { vk::reset_host(device.handle, out.query_pool, 0, TIMESTAMP_QUERIES); }

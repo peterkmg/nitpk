@@ -66,7 +66,8 @@ fn test_replace_pending_and_committed_content(t: goosetest::Test&) {
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   t.assert_true(core::same_handle(first, state.surfaces[0].image));
   t.assert_true(core::view_shm_image(state, first).bytes == source);
-  t.assert_eq(0, state.surfaces[0].offset_x);
+  t.assert_eq(-1, state.surfaces[0].offset_x);
+  t.assert_eq(2, state.surfaces[0].offset_y);
   t.assert_eq(1, s.released_buffers.len);
   t.assert_eq(16, state.shm.total_copied_bytes);
 

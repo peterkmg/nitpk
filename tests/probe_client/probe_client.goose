@@ -31,6 +31,7 @@ root struct Client {
   next_id: u32 = 2,
   registry: u32 = 0,
   compositor: u32 = 0,
+  compositor_global: u32 = 0,
   compositor_version: u32 = 0,
   shell: u32 = 0,
   shell_version: u32 = 0,

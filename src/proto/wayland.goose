@@ -11,7 +11,9 @@ const DISPLAY_ERROR_IMPLEMENTATION: u32 = 3;
 const DISPLAY_REQ_SYNC: u16 = 0;
 const DISPLAY_REQ_GET_REGISTRY: u16 = 1;
 const DISPLAY_EVT_ERROR: u16 = 0;
+const DISPLAY_EVT_ERROR_SINCE: u32 = 1;
 const DISPLAY_EVT_DELETE_ID: u16 = 1;
+const DISPLAY_EVT_DELETE_ID_SINCE: u32 = 1;
 
 fn display_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -88,7 +90,9 @@ const REGISTRY_INTERFACE = "wl_registry";
 const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_REQ_BIND: u16 = 0;
 const REGISTRY_EVT_GLOBAL: u16 = 0;
+const REGISTRY_EVT_GLOBAL_SINCE: u32 = 1;
 const REGISTRY_EVT_GLOBAL_REMOVE: u16 = 1;
+const REGISTRY_EVT_GLOBAL_REMOVE_SINCE: u32 = 1;
 
 fn registry_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -154,6 +158,7 @@ fn send_registry_global_remove(out: u8[>..]&, obj_id: u32, name: u32) -> bool {
 const CALLBACK_INTERFACE = "wl_callback";
 const CALLBACK_VERSION: u32 = 1;
 const CALLBACK_EVT_DONE: u16 = 0;
+const CALLBACK_EVT_DONE_SINCE: u32 = 1;
 
 fn send_callback_done(out: u8[>..]&, obj_id: u32, callback_data: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, CALLBACK_EVT_DONE);
@@ -161,9 +166,9 @@ fn send_callback_done(out: u8[>..]&, obj_id: u32, callback_data: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_compositor (implemented up to v1)
+// wl_compositor (implemented up to v4)
 const COMPOSITOR_INTERFACE = "wl_compositor";
-const COMPOSITOR_VERSION: u32 = 1;
+const COMPOSITOR_VERSION: u32 = 4;
 const COMPOSITOR_REQ_CREATE_SURFACE: u16 = 0;
 const COMPOSITOR_REQ_CREATE_REGION: u16 = 1;
 
@@ -482,6 +487,7 @@ const SHM_FORMAT_Y8: u32 = 1497715271;
 const SHM_FORMAT_XYYY2101010: u32 = 876695641;
 const SHM_REQ_CREATE_POOL: u16 = 0;
 const SHM_EVT_FORMAT: u16 = 0;
+const SHM_EVT_FORMAT_SINCE: u32 = 1;
 
 fn shm_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -536,6 +542,7 @@ const BUFFER_INTERFACE = "wl_buffer";
 const BUFFER_VERSION: u32 = 1;
 const BUFFER_REQ_DESTROY: u16 = 0;
 const BUFFER_EVT_RELEASE: u16 = 0;
+const BUFFER_EVT_RELEASE_SINCE: u32 = 1;
 
 fn buffer_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -561,9 +568,9 @@ fn send_buffer_release(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_surface (implemented up to v1)
+// wl_surface (implemented up to v4)
 const SURFACE_INTERFACE = "wl_surface";
-const SURFACE_VERSION: u32 = 1;
+const SURFACE_VERSION: u32 = 4;
 const SURFACE_ERROR_INVALID_SCALE: u32 = 0;
 const SURFACE_ERROR_INVALID_TRANSFORM: u32 = 1;
 const SURFACE_ERROR_INVALID_SIZE: u32 = 2;
@@ -577,8 +584,16 @@ const SURFACE_REQ_FRAME: u16 = 3;
 const SURFACE_REQ_SET_OPAQUE_REGION: u16 = 4;
 const SURFACE_REQ_SET_INPUT_REGION: u16 = 5;
 const SURFACE_REQ_COMMIT: u16 = 6;
+const SURFACE_REQ_SET_BUFFER_TRANSFORM: u16 = 7;
+const SURFACE_REQ_SET_BUFFER_TRANSFORM_SINCE: u32 = 2;
+const SURFACE_REQ_SET_BUFFER_SCALE: u16 = 8;
+const SURFACE_REQ_SET_BUFFER_SCALE_SINCE: u32 = 3;
+const SURFACE_REQ_DAMAGE_BUFFER: u16 = 9;
+const SURFACE_REQ_DAMAGE_BUFFER_SINCE: u32 = 4;
 const SURFACE_EVT_ENTER: u16 = 0;
+const SURFACE_EVT_ENTER_SINCE: u32 = 1;
 const SURFACE_EVT_LEAVE: u16 = 1;
+const SURFACE_EVT_LEAVE_SINCE: u32 = 1;
 
 fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -640,6 +655,33 @@ fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
       wire::RequestSpec {
         valid: true,
         since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_SET_BUFFER_TRANSFORM => if version >= 2 {
+      wire::RequestSpec {
+        valid: true,
+        since: 2,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_SET_BUFFER_SCALE => if version >= 3 {
+      wire::RequestSpec {
+        valid: true,
+        since: 3,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_DAMAGE_BUFFER => if version >= 4 {
+      wire::RequestSpec {
+        valid: true,
+        since: 4,
         fds: 0
       }
     } else {
@@ -762,6 +804,69 @@ fn decode_surface_commit(r: binary::Reader&) -> bool {
   wire::expect_empty(r)
 }
 
+struct SurfaceSetBufferTransform {
+  transform: i32
+}
+
+fn decode_surface_set_buffer_transform(r: binary::Reader&) -> SurfaceSetBufferTransform, bool {
+  let empty = SurfaceSetBufferTransform {
+    transform: 0
+  };
+  let transform, ok_0 = binary::read_i32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SurfaceSetBufferTransform {
+    transform
+  }, true;
+}
+
+struct SurfaceSetBufferScale {
+  scale: i32
+}
+
+fn decode_surface_set_buffer_scale(r: binary::Reader&) -> SurfaceSetBufferScale, bool {
+  let empty = SurfaceSetBufferScale {
+    scale: 0
+  };
+  let scale, ok_0 = binary::read_i32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SurfaceSetBufferScale {
+    scale
+  }, true;
+}
+
+struct SurfaceDamageBuffer {
+  x: i32,
+  y: i32,
+  width: i32,
+  height: i32
+}
+
+fn decode_surface_damage_buffer(r: binary::Reader&) -> SurfaceDamageBuffer, bool {
+  let empty = SurfaceDamageBuffer {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0
+  };
+  let x, ok_0 = binary::read_i32le(r);
+  guard ok_0 else { return empty, false; }
+  let y, ok_1 = binary::read_i32le(r);
+  guard ok_1 else { return empty, false; }
+  let width, ok_2 = binary::read_i32le(r);
+  guard ok_2 else { return empty, false; }
+  let height, ok_3 = binary::read_i32le(r);
+  guard ok_3 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SurfaceDamageBuffer {
+    x,
+    y,
+    width,
+    height
+  }, true;
+}
+
 fn send_surface_enter(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, SURFACE_EVT_ENTER);
   binary::write_u32le(out, output);
@@ -774,9 +879,9 @@ fn send_surface_leave(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_region (implemented up to v1)
+// wl_region (implemented up to v4)
 const REGION_INTERFACE = "wl_region";
-const REGION_VERSION: u32 = 1;
+const REGION_VERSION: u32 = 4;
 const REGION_REQ_DESTROY: u16 = 0;
 const REGION_REQ_ADD: u16 = 1;
 const REGION_REQ_SUBTRACT: u16 = 2;

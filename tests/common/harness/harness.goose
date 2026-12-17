@@ -76,6 +76,7 @@ root struct Session {
   next_id: u32 = 2,
   registry: u32 = 0,
   compositor: u32 = 0,
+  compositor_version: u32 = 1,
   wm_base: u32 = 0,
   req: u8[>..] = [],
   tracked: TrackedId[>..] = [],
@@ -257,7 +258,7 @@ fn flush(
   return drain_outbound(srv, tx, session);
 }
 
-// Attaches a synthetic client, binds `wl_registry`, `wl_compositor` v1, and `xdg_wm_base` v1,
+// Attaches a synthetic client, binds `wl_registry`, `wl_compositor`, and `xdg_wm_base` v1,
 // and clears setup events so `session` starts clean.
 // Generic `C` avoids eager non-local-return checking when a target does not call every helper.
 //
@@ -289,7 +290,7 @@ fn open_session<C>(
     session.registry,
     core::GLOBAL_COMPOSITOR,
     wl::COMPOSITOR_INTERFACE,
-    1,
+    session.compositor_version,
     session.compositor,
   );
   wl_req::req_registry_bind(

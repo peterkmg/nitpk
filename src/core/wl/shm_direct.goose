@@ -51,7 +51,9 @@ fn compute_direct_repair_bbox(
   guard surface && surface.commit_seq == slot.revision &&
     surface.offset_x == 0 && surface.offset_y == 0 &&
     surface.attachment.x == 0 && surface.attachment.y == 0 &&
-    surface.pending.damage.rect_count > 0 else {
+    surface.pending_mapping.transform == 0 && surface.pending_mapping.scale == 1 &&
+    surface.mapping.transform == 0 && surface.mapping.scale == 1 &&
+    surface.buffer_damage.rect_count == 0 && surface.pending.damage.rect_count > 0 else {
       return geom::Rect {};
   }
 

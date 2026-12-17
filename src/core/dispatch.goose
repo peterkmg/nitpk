@@ -5,6 +5,7 @@ import .pixels;
 import .wl.commit;
 import .wl.display;
 import .wl.frame;
+import .wl.geometry;
 import .wl.region;
 import .wl.repaint;
 import .wl.shm;

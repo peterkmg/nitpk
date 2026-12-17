@@ -208,6 +208,17 @@ fn fill_surface_damage(damage: geom::Region&, data: const u8[:], offset: i64&, r
   }
 }
 
+// A clipped buffer rectangle must stay inside the transformed logical extent.
+fn check_mapped_damage<C>(t: C&, mapping: geom::BufferMapping, pixels: geom::Size, area: geom::Rect) {
+  let size = geom::logical_size(mapping, pixels);
+  let mapped = geom::buffer_damage_rect(mapping, pixels, area);
+  t.assert_true(mapped.x >= 0 && mapped.y >= 0);
+  t.assert_true(mapped.x + mapped.width <= size.width && mapped.y + mapped.height <= size.height);
+  let clipped = geom::intersect(area, geom::rect(0, 0, pixels.width, pixels.height));
+  t.assert_eq(clipped.width == 0, mapped.width == 0);
+  t.assert_eq(clipped.height == 0, mapped.height == 0);
+}
+
 // Exercises `scene::damage_surface` across moves, commit gaps, unmarked updates, and local deltas.
 //
 // **Parameters**
@@ -249,6 +260,16 @@ fn fuzz_damage_surface(t: goosetest::Test&, data: const u8[:]) {
       decode_coord(data[offset + 3]),
       decode_coord(data[offset + 4]),
     );
+    let mapping = geom::BufferMapping {
+      transform: (flags >> 1) & 7,
+      scale: ((flags >> 4) as i32) + 1,
+    };
+    let pixels = geom::Size {
+      width: extent.width * mapping.scale,
+      height: extent.height * mapping.scale
+    };
+    check_mapped_damage(t, mapping, pixels, bounds);
+
     let commit_delta = (data[offset + 5] & 3) as u64;
     let img_gen = ((data[offset + 6] & 3) as u32) + 1;
     let surf_gen = ((data[offset + 7] & 1) as u32) + 1;
@@ -265,6 +286,8 @@ fn fuzz_damage_surface(t: goosetest::Test&, data: const u8[:]) {
       commit: prev.commit + commit_delta,
       image: core::make_handle(1, img_gen),
       bounds: bounds,
+      mapping: mapping,
+      pixels: pixels,
     };
 
     scene::damage_surface(history, extent, prev, next, damage);

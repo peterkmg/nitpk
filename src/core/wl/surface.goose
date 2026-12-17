@@ -73,6 +73,9 @@ fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u
   surface.commit_seq = 0;
   surface.attachment = Attachment {};
   surface.image = Handle {};
+  surface.pending_mapping = geom::BufferMapping {};
+  surface.mapping = geom::BufferMapping {};
+  geom::clear_region(surface.buffer_damage);
   surface.offset_x = 0;
   surface.offset_y = 0;
 
@@ -318,7 +321,67 @@ fn dispatch_compositor(
   return DispatchResult.Ok;
 }
 
-// Decodes and executes `wl_surface` requests (`destroy`, `commit`, `attach`, `damage`, `frame`, regions).
+// Stage mapping and damage independently until the final buffer is known.
+fn dispatch_mapping(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  reader: binary::Reader&,
+) -> DispatchResult {
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface else { return DispatchResult.Ok; }
+
+  match call.opcode {
+    wl::SURFACE_REQ_SET_BUFFER_TRANSFORM => {
+      let req, ok = wl::decode_surface_set_buffer_transform(reader);
+      guard ok else { return DispatchResult.BadArgs; }
+
+      if req.transform < 0 || req.transform > 7 {
+        post_error(srv, tx, call, wl::SURFACE_ERROR_INVALID_TRANSFORM, "invalid buffer transform");
+      } else {
+        surface.pending_mapping.transform = req.transform;
+      }
+    },
+
+    wl::SURFACE_REQ_SET_BUFFER_SCALE => {
+      let req, ok = wl::decode_surface_set_buffer_scale(reader);
+      guard ok else { return DispatchResult.BadArgs; }
+
+      if req.scale <= 0 {
+        post_error(srv, tx, call, wl::SURFACE_ERROR_INVALID_SCALE, "invalid buffer scale");
+      } else {
+        surface.pending_mapping.scale = req.scale;
+      }
+    },
+
+    wl::SURFACE_REQ_DAMAGE_BUFFER => {
+      let req, ok = wl::decode_surface_damage_buffer(reader);
+      guard ok else { return DispatchResult.BadArgs; }
+
+      let area = geom::rect(req.x, req.y, req.width, req.height);
+      if !geom::apply_region_rect(surface.buffer_damage, geom::RegionOp.Add, area) {
+        post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store buffer damage");
+      }
+    },
+
+    wl::SURFACE_REQ_DAMAGE => {
+      let req, ok = wl::decode_surface_damage(reader);
+      guard ok else { return DispatchResult.BadArgs; }
+
+      let area = geom::rect(req.x, req.y, req.width, req.height);
+      if !geom::apply_region_rect(surface.pending.damage, geom::RegionOp.Add, area) {
+        post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store surface damage");
+      }
+    },
+
+    _ => { return DispatchResult.BadOpcode; },
+  }
+
+  return DispatchResult.Ok;
+}
+
+// Decodes and executes `wl_surface` requests through v4.
 //
 // **Parameters**
 //
@@ -356,19 +419,6 @@ fn dispatch_surface(
       stage_attach(srv, tx, state, call, req);
     },
 
-    wl::SURFACE_REQ_DAMAGE => {
-      let req, ok = wl::decode_surface_damage(reader);
-      guard ok else { return DispatchResult.BadArgs; }
-
-      let surface = live_slot(state.surfaces, call.handle);
-      guard surface else { return DispatchResult.Ok; }
-
-      let area = geom::rect(req.x, req.y, req.width, req.height);
-      if !geom::apply_region_rect(surface.pending.damage, geom::RegionOp.Add, area) {
-        post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot store surface damage");
-      }
-    },
-
     wl::SURFACE_REQ_FRAME => {
       let req, ok = wl::decode_surface_frame(reader);
       guard ok else { return DispatchResult.BadArgs; }
@@ -390,7 +440,7 @@ fn dispatch_surface(
       stage_surface_region(srv, tx, state, call, req.region);
     },
 
-    _ => { return DispatchResult.BadOpcode; },
+    _ => { return dispatch_mapping(srv, tx, state, call, reader); },
   }
 
   return DispatchResult.Ok;

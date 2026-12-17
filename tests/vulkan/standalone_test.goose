@@ -91,7 +91,7 @@ fn send_map_toplevel<C>(t: C&, peer: live::Peer&) -> u32 {
   peer.xdg_id = xdg_surf;
 
   var req: u8[>..] = [];
-  wl_req::req_registry_bind(req, peer.registry_id, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 1, compositor);
+  wl_req::req_registry_bind(req, peer.registry_id, core::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 4, compositor);
   wl_req::req_registry_bind(req, peer.registry_id, core::GLOBAL_XDG_WM_BASE, xdg::WM_BASE_INTERFACE, 1, wm);
   wl_req::req_compositor_create_surface(req, compositor, surface);
   xdg_req::req_wm_base_get_xdg_surface(req, wm, xdg_surf, surface);
@@ -122,10 +122,11 @@ fn commit_buffer<C>(
   t.assert_true(linux::socket_write(peer.peer_fd, req));
 }
 
-// Sends an unchanged-buffer frame-callback commit (no new buffer attach).
-fn commit_unchanged_frame<C>(t: C&, peer: live::Peer&, surface: u32) {
+// Rotate the previous image without attaching another buffer.
+fn rotate_retained_frame<C>(t: C&, peer: live::Peer&, surface: u32) {
   let cb = live::alloc_id(peer);
   var req: u8[>..] = [];
+  wl_req::req_surface_set_buffer_transform(req, surface, 1);
   wl_req::req_surface_frame(req, surface, cb);
   wl_req::req_surface_commit(req, surface);
   t.assert_true(linux::socket_write(peer.peer_fd, req));
@@ -224,14 +225,15 @@ fn verify_dma_frames<C>(
   assert_target_rgba(t, rb, (4 * w + 4) * 4, is_bgra, [10, 20, 30, 255]);
   assert_target_rgba(t, rb, (18 * w + 18) * 4, is_bgra, [99, 88, 77, 255]);
 
-  // Unchanged-buffer commit right after direct DMA must restore out.texture from out.saved.
-  commit_unchanged_frame(t, peer, surface);
+  // restore the saved DMA image before sampling it with a new transform
+  rotate_retained_frame(t, peer, surface);
   pump_standalone(t, loop_ctx, srv, rx, tx, state);
   let _ = live::drain(peer);
   t.assert_eq(3, out.serial);
   let _ = vk_harness::draw_and_read(t, device, out.targets[2], existing, rb);
   assert_target_rgba(t, rb, (4 * w + 4) * 4, is_bgra, [10, 20, 30, 255]);
-  assert_target_rgba(t, rb, (18 * w + 18) * 4, is_bgra, [99, 88, 77, 255]);
+  assert_target_rgba(t, rb, (18 * w + 18) * 4, is_bgra, [10, 20, 30, 255]);
+  assert_target_rgba(t, rb, (18 * w + 45) * 4, is_bgra, [99, 88, 77, 255]);
 
   fill_rect(src, w, geom::rect(0, 0, w, w), [200, 100, 50, 255]);
   t.assert_true(linux::pwrite_all(fd, src, 0));

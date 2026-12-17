@@ -86,6 +86,11 @@ class GenWaylandTests(unittest.TestCase):
                 server.index("io::pop_fd(fds)"),
             )
 
+            self.assertIn("const DEMO_EVT_OFFER_SINCE: u32 = 1;", server)
+            self.assertNotIn("DEMO_EVT_OFFER_PAIR", server)
+            newer = gen_wayland.render_protocol(xml, "wl", "wl_", {"wl_demo": 2})
+            self.assertIn("const DEMO_EVT_OFFER_PAIR_SINCE: u32 = 2;", newer)
+
             # Emits version-aware request signature metadata.
             self.assertIn("fn demo_request_spec(opcode: u16, version: u32) -> wire::RequestSpec", server)
             self.assertIn("wire::RequestSpec { valid: true, since: 1, fds: 1 }", server)

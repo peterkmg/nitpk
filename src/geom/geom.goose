@@ -1,6 +1,7 @@
 // Surface-local and output-space geometry primitives and bounded Pixman regions.
 namespace geom;
 
+import .mapping;
 import native.pixman.pixman;
 
 const I32_MIN: i64 = -2147483648;

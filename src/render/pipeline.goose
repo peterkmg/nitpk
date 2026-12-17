@@ -7,7 +7,7 @@ import src.scene.damage;
 
 namespace vk = vulkan;
 
-const QUAD_BYTES: u32 = 16;
+const QUAD_BYTES: u32 = 20;
 const SAMPLED = ImageSpec {
   format: vk::FORMAT_BGRA8_UNORM,
   usage: vk::IMAGE_SAMPLED | vk::IMAGE_TRANSFER_DST,
@@ -103,6 +103,7 @@ struct Quad {
   descriptor: vk::DescriptorSet,
   bounds: geom::Rect,
   clip: geom::Rect,
+  transform: i32 = 0,
 }
 
 // Logical pixel coverage of the recorded commands, counting overlapping draws separately.
@@ -133,10 +134,12 @@ fn draw_layers(
     let clip = geom::intersect(repair, geom::intersect(bounds, quad.clip));
     if clip.width == 0 { continue; }
 
-    let rect: f32[4] = [bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy];
+    let params: f32[5] = [
+      bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy, quad.transform,
+    ];
     vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
     vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
-    vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, rect[0]);
+    vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, params[0]);
     vk::draw(cmd, 4);
     coverage.drawn += (clip.width as i64) * clip.height;
   }

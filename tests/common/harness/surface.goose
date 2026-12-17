@@ -126,18 +126,19 @@ fn latest_surface_batch<C>(
 // - `t` — Test context for assertions.
 // - `srv` — Server receiving the duplicated descriptor.
 // - `session` — Open client session.
-// - `fd` — Borrowed backing file with at least 64 bytes.
+// - `fd` — Borrowed backing file covering the pool.
+// - `size` specifies the pool length in bytes.
 //
 // **Returns**
 //
 // Newly allocated pool object ID.
-fn stage_shm_pool<C>(t: C&, srv: wire::Server&, session: Session&, fd: i32) -> u32 {
+fn stage_shm_pool<C>(t: C&, srv: wire::Server&, session: Session&, fd: i32, size: i32 = 64) -> u32 {
   let shm = alloc_id(session);
   let pool = alloc_id(session);
   track(session, shm, TrackKind.Shm);
   t.assert_true(wl_req::req_registry_bind(session.req, session.registry, core::GLOBAL_SHM, wl::SHM_INTERFACE, 1, shm));
   let owned = linux::dup_fd_cloexec(fd, 0);
-  t.assert_true(wl_req::req_shm_create_pool(session.req, srv.clients[session.slot].recv_fds, shm, pool, owned, 64));
+  t.assert_true(wl_req::req_shm_create_pool(session.req, srv.clients[session.slot].recv_fds, shm, pool, owned, size));
   return pool;
 }
 

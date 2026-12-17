@@ -74,6 +74,7 @@ fn registry_event(c: Client&, op: u16, r: binary::Reader&) -> bool {
   if name == wl::COMPOSITOR_INTERFACE && c.compositor == 0 {
     c.compositor = allocate_id(c);
     wl_req::req_registry_bind(c.tx, c.registry, global, name, 1, c.compositor);
+    c.compositor_global = global;
     c.compositor_version = version;
   } else if name == xdg::WM_BASE_INTERFACE && c.shell == 0 {
     c.shell = allocate_id(c);

@@ -259,7 +259,7 @@ def render_protocol(
                 register_symbol(seen, since_sym, raw_name)
                 lines.append(f"const {since_sym}: u32 = {since};")
 
-        # Events: opcodes
+        # Events: opcodes & minimum bound versions
         events = iface.findall("event")
         for opcode, evt in enumerate(events):
             evt_name = evt.attrib["name"]
@@ -270,6 +270,8 @@ def render_protocol(
             sym = f"{short_u}_EVT_{evt_u}"
             register_symbol(seen, sym, raw_name)
             lines.append(f"const {sym}: u16 = {opcode};")
+            register_symbol(seen, f"{sym}_SINCE", raw_name)
+            lines.append(f"const {sym}_SINCE: u32 = {since};")
 
         lines.append("")
 
@@ -502,12 +504,12 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_display": 1,
         "wl_registry": 1,
         "wl_callback": 1,
-        "wl_compositor": 1,
+        "wl_compositor": 4,
         "wl_shm": 1,
         "wl_shm_pool": 1,
         "wl_buffer": 1,
-        "wl_surface": 1,
-        "wl_region": 1,
+        "wl_surface": 4,
+        "wl_region": 4,
     }
     xdg_interfaces = {
         "xdg_wm_base": 1,

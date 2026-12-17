@@ -35,7 +35,7 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   for g in s.globals {
     if g.is_compositor {
       t.assert_eq(core::GLOBAL_COMPOSITOR, g.name);
-      t.assert_eq(wl::COMPOSITOR_VERSION, g.version);
+      t.assert_eq(core::ADVERTISED_COMPOSITOR_VERSION, g.version);
       saw_compositor = true;
     } else if g.is_wm_base {
       t.assert_eq(core::GLOBAL_XDG_WM_BASE, g.name);

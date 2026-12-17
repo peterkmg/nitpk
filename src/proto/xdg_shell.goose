@@ -16,6 +16,7 @@ const WM_BASE_REQ_CREATE_POSITIONER: u16 = 1;
 const WM_BASE_REQ_GET_XDG_SURFACE: u16 = 2;
 const WM_BASE_REQ_PONG: u16 = 3;
 const WM_BASE_EVT_PING: u16 = 0;
+const WM_BASE_EVT_PING_SINCE: u32 = 1;
 
 fn wm_base_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -368,6 +369,7 @@ const SURFACE_REQ_GET_POPUP: u16 = 2;
 const SURFACE_REQ_SET_WINDOW_GEOMETRY: u16 = 3;
 const SURFACE_REQ_ACK_CONFIGURE: u16 = 4;
 const SURFACE_EVT_CONFIGURE: u16 = 0;
+const SURFACE_EVT_CONFIGURE_SINCE: u32 = 1;
 
 fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -557,7 +559,9 @@ const TOPLEVEL_REQ_SET_FULLSCREEN: u16 = 11;
 const TOPLEVEL_REQ_UNSET_FULLSCREEN: u16 = 12;
 const TOPLEVEL_REQ_SET_MINIMIZED: u16 = 13;
 const TOPLEVEL_EVT_CONFIGURE: u16 = 0;
+const TOPLEVEL_EVT_CONFIGURE_SINCE: u32 = 1;
 const TOPLEVEL_EVT_CLOSE: u16 = 1;
+const TOPLEVEL_EVT_CLOSE_SINCE: u32 = 1;
 
 fn toplevel_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -915,7 +919,9 @@ const POPUP_ERROR_INVALID_GRAB: u32 = 0;
 const POPUP_REQ_DESTROY: u16 = 0;
 const POPUP_REQ_GRAB: u16 = 1;
 const POPUP_EVT_CONFIGURE: u16 = 0;
+const POPUP_EVT_CONFIGURE_SINCE: u32 = 1;
 const POPUP_EVT_POPUP_DONE: u16 = 1;
+const POPUP_EVT_POPUP_DONE_SINCE: u32 = 1;
 
 fn popup_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {

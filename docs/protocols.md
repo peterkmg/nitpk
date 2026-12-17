@@ -4,7 +4,7 @@ Protocol support status for `nitpk`, tracked against upstream definitions from [
 
 | Protocol                                        | Type         | Version   | Status                | Comment                                                                                                                             |
 | ----------------------------------------------- | ------------ | --------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `wl_compositor`                                 | core         | 1 / 7     | partially implemented | Advertised and tested v1 (all modes); v2-v6 queued in Stage 3; v7 (`get_release`) planned in Stage 4.                               |
+| `wl_compositor`                                 | core         | 4 / 7     | partially implemented | Advertised v4 in all modes. Tested v1-v4 with transform, scale and buffer damage. Stage 3 adds v5-v6. Stage 4 adds v7 (`get_release`). |
 | `wl_shm`                                        | core         | 1 / 3     | partially implemented | Advertised and tested v1 (nested and offscreen Vulkan only; disabled in headless); ARGB8888 and XRGB8888; v2-v3 queued in Stage 3.  |
 | `wl_data_device_manager`                        | core         | - / 4     | queued                | Stage 3: v1-v2 clipboard selection; v3-v4 drag-and-drop deferred.                                                                   |
 | `wl_output`                                     | core         | - / 4     | queued                | Stage 3: v1-v4 geometry, mode, scale, done, release, name, description, and surface enter/leave.                                    |

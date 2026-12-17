@@ -222,6 +222,7 @@ fn submit_standalone_overlap<SubmitFn>(
   let target .= out.targets[idx];
   let gfx_args = GfxSceneArgs {
     bounds: frame.snapshot.bounds,
+    transform: frame.snapshot.mapping.transform,
     src_buf: frame.src_buf,
     upload_area: geom::Rect {},
     query_pool: out.query_pool,
@@ -332,12 +333,15 @@ fn stage_standalone_source(
 
   let consecutive = !changed && core::same_handle(out.last.surface, frame.snapshot.surface) &&
     frame.snapshot.commit == out.last.commit + 1;
-  if consecutive {
-    frame.upload_area = if img.damage_area.width > 0 {
-      img.damage_area
-    } else {
-      surface_upload_area(out.last, frame.snapshot, current.current.damage)
-    };
+  // partial uploads use raw texels, while committed damage is surface-local
+  let mapping = frame.snapshot.mapping;
+  if consecutive && mapping.scale == 1 && mapping.transform == 0 &&
+    out.last.mapping.scale == 1 && out.last.mapping.transform == 0 {
+      frame.upload_area = if img.damage_area.width > 0 {
+        img.damage_area
+      } else {
+        surface_upload_area(out.last, frame.snapshot, current.current.damage)
+      };
   }
   return true;
 }
@@ -396,6 +400,7 @@ fn submit_standalone_gfx(
     let gfx_cmd = out.gfx_cmds[idx];
     let gfx_args = GfxSceneArgs {
       bounds: frame.snapshot.bounds,
+      transform: frame.snapshot.mapping.transform,
       src_buf: frame.src_buf,
       upload_area: upload_area,
       query_pool: out.query_pool,

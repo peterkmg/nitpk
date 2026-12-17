@@ -21,7 +21,9 @@ const OUTPUT_TRANSFORM_FLIPPED_270: u32 = 7;
 const OUTPUT_MODE_CURRENT: u32 = 1;
 const OUTPUT_MODE_PREFERRED: u32 = 2;
 const OUTPUT_EVT_GEOMETRY: u16 = 0;
+const OUTPUT_EVT_GEOMETRY_SINCE: u32 = 1;
 const OUTPUT_EVT_MODE: u16 = 1;
+const OUTPUT_EVT_MODE_SINCE: u32 = 1;
 
 fn send_output_geometry(out: u8[>..]&, obj_id: u32, x: i32, y: i32, physical_width: i32, physical_height: i32, subpixel: i32, make: const u8[:], model: const u8[:], transform: i32) -> bool {
   let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_GEOMETRY);
