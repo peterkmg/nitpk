@@ -10,6 +10,8 @@ import src.scene.latch;
 
 namespace vk = vulkan;
 
+const FALLBACK_RETAIN_MAX_BYTES: i64 = 8 * 1024 * 1024;
+
 // One persistently mapped host-visible staging buffer owned by the renderer.
 struct DirectStaging {
   buffer: vk::Buffer = 0,
@@ -77,7 +79,12 @@ fn close_direct_staging(device: const Device&, slot: DirectStaging&) {
 fn stage_fallback_image(
   device: const Device&, out: Renderer&, state: core::State&, img: const core::ShmImage&, bytes: i64,
 ) -> bool {
-  if out.fallback.buffer != 0 && out.fallback.capacity < bytes { close_direct_staging(device, out.fallback); }
+  if out.fallback.buffer != 0 &&
+    (out.fallback.capacity < bytes ||
+    (out.fallback.capacity > FALLBACK_RETAIN_MAX_BYTES && bytes <= FALLBACK_RETAIN_MAX_BYTES) ||
+    bytes * 2 <= out.fallback.capacity) {
+      close_direct_staging(device, out.fallback);
+  }
   if out.fallback.buffer == 0 {
     guard open_direct_staging(device, bytes, out.fallback) else { return false; }
   }

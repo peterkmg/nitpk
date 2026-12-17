@@ -31,6 +31,7 @@ root struct Renderer {
   redraw: bool = false,
   direct: DirectStaging[2] = [DirectStaging {}; 2],
   fallback: DirectStaging = DirectStaging {},
+  fallback_used: bool = false,
   gfx_pool: vk::CommandPool = 0,
   gfx_cmd: vk::CommandBuffer = 0,
   dma_pool: vk::CommandPool = 0,
@@ -146,6 +147,10 @@ fn retire_frame(
     let _ = core::release_shm_image(state, out.pin);
     out.pin = core::Handle {};
   }
+  if out.fallback.buffer != 0 && !out.fallback_used {
+    close_direct_staging(device, out.fallback);
+  }
+  out.fallback_used = false;
 
   if tracing {
     out.trace.render_fence_ns = wait1 - wait0;
@@ -380,6 +385,7 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   out.last = frame.snapshot;
   out.fence_dirty = true;
   out.query_dirty = true;
+  out.fallback_used = out.fallback.buffer != 0 && frame.src_buf == out.fallback.buffer;
   out.submitted = true;
   out.ready = false;
 

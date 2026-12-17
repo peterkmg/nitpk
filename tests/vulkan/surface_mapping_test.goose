@@ -11,6 +11,7 @@ import src.core.state;
 import src.geom.geom;
 import src.proto.wayland;
 import src.render.renderer;
+import src.runtime.event_loop;
 import src.scene.damage;
 import src.scene.latch;
 import src.wire.server;
@@ -305,4 +306,152 @@ fn test_retired_upload_reuse(t: goosetest::Test&) {
   vk_fixture::park_upload(device, upload);
   let empty = vk_fixture::Upload {};
   t.assert_struct_eq(empty, upload);
+}
+
+fn commit_seeded_direct_image(state: core::State&, mapped: u64, fill: u8) -> core::Handle {
+  let seed: u8[64] = [fill; 64];
+  vk::write_mapped_bytes(mapped, 0, seed[0], 64);
+  let direct_src = core::ShmBuffer {
+    width: 4,
+    height: 4,
+    stride: 16,
+    format: core::ShmFormat.Xrgb8888,
+    ..
+  };
+  let direct_desc = core::DirectImageDesc {
+    owner: core::Handle {},
+    buf: direct_src,
+    row_bytes: 16,
+    copy_bytes: 64,
+    slot_idx: 0,
+    addr: mapped,
+    opaque: true,
+    repaired_bytes: 0,
+    damage_area: geom::Rect {},
+  };
+  return core::commit_direct_shm_image(state, direct_desc);
+}
+
+// Verifies direct-slot downsize shrinking detaches live direct images and preserves texture state.
+fn test_direct_slot_downsize_shrinks(t: goosetest::Test&) {
+  var device = render::Device {};
+  t.assert_true(render::open_render_device(device, false));
+  defer render::close_device(device);
+
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  var out = render::Renderer {};
+  let format = render::OFFSCREEN.format;
+  let large = render::TargetSet {
+    generation: 1,
+    count: 2,
+    width: 64,
+    height: 64,
+    format: format
+  };
+  let small = render::TargetSet {
+    generation: 2,
+    count: 2,
+    width: 8,
+    height: 8,
+    format: format
+  };
+
+  t.assert_true(render::configure_targets(device, out, state, large));
+  defer render::close_renderer(device, out, -1, state);
+  t.assert_eq(64 * 64 * 4, out.direct[0].capacity);
+  t.assert_eq(64 * 64 * 4, state.direct_slots.slots[0].capacity);
+
+  let direct_img = commit_seeded_direct_image(state, out.direct[0].mapped, 0x5a);
+  defer {
+    let _ = core::release_shm_image(state, direct_img);
+  }
+  let changed, ok = render::ensure_texture(device, out, 8, 8, core::ShmFormat.Xrgb8888);
+  t.assert_true(changed && ok);
+  out.tex_commit = 9;
+
+  t.assert_true(render::configure_targets(device, out, state, small));
+  t.assert_eq(8 * 8 * 4, out.direct[0].capacity);
+  t.assert_eq(8 * 8 * 4, state.direct_slots.slots[0].capacity);
+  t.assert_eq(9, out.tex_commit);
+  let detached = core::live_slot(state.shm_images, direct_img);
+  if detached {
+    t.assert_eq(-1, detached.direct_slot);
+    t.assert_eq(0, detached.mmap_addr);
+  } else {
+    t.assert_true(false);
+  }
+  let view = core::view_shm_image(state, direct_img);
+  t.assert_true(view.valid);
+  t.assert_eq(0x5a, view.bytes[0]);
+}
+
+fn pool_shm_image(width: i32, height: i32, pixel_off: i64) -> core::ShmImage {
+  let stride = width * 4;
+  return core::ShmImage {
+    active: true,
+    width: width,
+    height: height,
+    stride: stride,
+    pixel_off: pixel_off,
+    byte_len: (stride as i64) * height,
+    direct_slot: -1,
+    ..
+  };
+}
+
+// Verifies fallback staging reuses matching allocations, shrinks on >= 2x drop, and frees when unused.
+fn test_fallback_staging_bounds(t: goosetest::Test&) {
+  var device = render::Device {};
+  t.assert_true(render::open_render_device(device, false));
+  defer render::close_device(device);
+
+  var pixels = slice_pool<u8> {};
+  var state = core::State {};
+  state.pixels .= pixels;
+  var out = render::Renderer {};
+  var rt = runtime::Loop {};
+  let cfg = render::TargetSet {
+    generation: 1,
+    count: 2,
+    width: 8,
+    height: 8,
+    format: render::OFFSCREEN.format
+  };
+  t.assert_true(render::configure_targets(device, out, state, cfg));
+  defer render::close_renderer(device, out, -1, state);
+
+  let big_off = pixels.items.len;
+  let fb_big = pool_shm_image(32, 32, big_off);
+  let fb_small = pool_shm_image(8, 8, big_off);
+  pixels.items.resize(big_off + fb_big.byte_len, 0x33);
+
+  t.assert_true(render::stage_fallback_image(device, out, state, fb_big, fb_big.byte_len));
+  let first_buf = out.fallback.buffer;
+  let first_map = out.fallback.mapped;
+  t.assert_ne(0, first_buf);
+  t.assert_eq(fb_big.byte_len, out.fallback.capacity);
+
+  t.assert_true(render::stage_fallback_image(device, out, state, fb_big, fb_big.byte_len));
+  t.assert_eq(first_buf, out.fallback.buffer);
+  t.assert_eq(first_map, out.fallback.mapped);
+
+  t.assert_true(render::stage_fallback_image(device, out, state, fb_small, fb_small.byte_len));
+  t.assert_eq(fb_small.byte_len, out.fallback.capacity);
+
+  t.assert_eq(vk::SUCCESS, vk::begin_commands(out.gfx_cmd));
+  t.assert_eq(vk::SUCCESS, vk::end_commands(out.gfx_cmd));
+  let empty_sub = vk::SubmitDesc {
+    cmd: out.gfx_cmd,
+    fence: out.rendered,
+    ..
+  };
+  t.assert_eq(vk::SUCCESS, vk::submit_ex(device.queue, empty_sub));
+  out.gfx_cmd_dirty = true;
+  out.submitted = true;
+  out.fallback_used = false;
+  t.assert_true(render::retire_frame(device, out, -1, state, rt));
+  t.assert_eq(0, out.fallback.buffer);
+  t.assert_eq(0, out.fallback.capacity);
 }

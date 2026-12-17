@@ -210,6 +210,7 @@ fn reset_renderer(out: Renderer&) {
   out.serial = 0;
   out.out_gen = 1;
   out.ready = true;
+  out.fallback_used = false;
   out.submitted = false;
   out.fence_dirty = false;
   out.query_dirty = true;

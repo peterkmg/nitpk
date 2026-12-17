@@ -7,10 +7,14 @@ import src.scene.damage;
 
 namespace vk = vulkan;
 
-// Grow only at a retirement boundary and materialize surviving images before replacing slots.
+// Resize direct staging slots at a retirement boundary, materializing surviving images before replacing slots.
 fn grow_slots(device: const Device&, out: Renderer&, state: core::State&, width: u32, height: u32) -> bool {
   let slot_bytes = (width as i64) * height * 4;
-  if slot_bytes <= core::DIRECT_MAX_BYTES && slot_bytes > out.direct[0].capacity {
+  let cap = out.direct[0].capacity;
+  let need_grow = slot_bytes <= core::DIRECT_MAX_BYTES && slot_bytes > cap;
+  let need_shrink = slot_bytes <= core::DIRECT_MAX_BYTES && cap > 0 &&
+    ((cap > FALLBACK_RETAIN_MAX_BYTES && slot_bytes < cap) || slot_bytes * 2 <= cap);
+  if need_grow || need_shrink {
     core::detach_direct_shm_images(state);
     state.direct_slots.enabled = false;
     for i in core::DIRECT_SLOT_COUNT {
