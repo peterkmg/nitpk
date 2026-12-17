@@ -41,9 +41,13 @@ test-nitpk:
 test-vulkan: _parent-protocol _shaders
     goosetest test --project . --target vulkan --no-coverage
 
-# Exercise the Wayland swapchain under an isolated Jay virtual output.
+# Exercise the Wayland swapchain under an isolated headless labwc output.
 test-nested:
     python3 scripts/run-probe.py nested
+
+# Secondary nested regression check under an isolated headless Jay virtual output.
+test-nested-jay:
+    python3 scripts/run-probe.py nested-jay
 
 # Run the unit, protocol and Linux suites plus fuzz seed replay without requiring a GPU.
 test-suites: _parent-protocol _shaders

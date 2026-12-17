@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -119,18 +121,170 @@ def run_references(client, root):
             probe(client, session)
 
 
-def probe_stopped_parent(client, child, parent_pid):
+def _pack_wl_str(text):
+    raw = text.encode("utf-8") + b"\x00"
+    pad = (4 - (len(raw) % 4)) % 4
+    return struct.pack("<I", len(raw)) + raw + (b"\x00" * pad)
+
+
+def _pack_wl_msg(obj_id, opcode, payload=b""):
+    size = 8 + len(payload)
+    return struct.pack("<II", obj_id, (size << 16) | opcode) + payload
+
+
+def set_labwc_mode(sock_path, width, height, refresh_mhz=60000):
+    """Apply an exact custom mode on headless labwc via zwlr_output_manager_v1."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(5.0)
+    sock.connect(str(sock_path))
+    next_id = [2]
+
+    def alloc():
+        oid = next_id[0]
+        next_id[0] += 1
+        return oid
+
+    reg = alloc()
+    sync_id = alloc()
+    sock.sendall(_pack_wl_msg(1, 1, struct.pack("<I", reg)) + _pack_wl_msg(1, 0, struct.pack("<I", sync_id)))
+
+    rx = bytearray()
+    globals_map = {}
+    sync_done = set()
+    mgr_id = None
+    heads = []
+    done_serial = [None]
+    cfg_id = None
+    cfg_result = [None]
+
+    def pump():
+        data = sock.recv(65536)
+        if not data:
+            raise EOFError("parent compositor closed socket while configuring mode")
+        rx.extend(data)
+        while len(rx) >= 8:
+            oid, hdr = struct.unpack_from("<II", rx, 0)
+            size, op = hdr >> 16, hdr & 0xFFFF
+            if size < 8 or len(rx) < size:
+                break
+            payload = bytes(rx[8:size])
+            del rx[:size]
+            if oid == 1 and op == 0:
+                eo, ec, sl = struct.unpack_from("<III", payload, 0)
+                raise RuntimeError(f"wl_display.error obj={eo} code={ec} msg={payload[12:12 + sl - 1]!r}")
+            if oid == reg and op == 0:
+                name, sl = struct.unpack_from("<II", payload, 0)
+                iface = payload[8:8 + sl - 1].decode("utf-8", errors="replace")
+                ver = struct.unpack_from("<I", payload, 8 + ((sl + 3) & ~3))[0]
+                globals_map[iface] = (name, ver)
+            elif oid == sync_id and op == 0:
+                sync_done.add(oid)
+            elif oid == mgr_id and op == 0:
+                heads.append(struct.unpack_from("<I", payload, 0)[0])
+            elif oid == mgr_id and op == 1:
+                done_serial[0] = struct.unpack_from("<I", payload, 0)[0]
+            elif oid == cfg_id and op in (0, 1, 2):
+                cfg_result[0] = ("succeeded", "failed", "cancelled")[op]
+
+    try:
+        while sync_id not in sync_done:
+            pump()
+        if "zwlr_output_manager_v1" not in globals_map:
+            raise RuntimeError("labwc did not advertise zwlr_output_manager_v1")
+        name, ver = globals_map["zwlr_output_manager_v1"]
+        mgr_id = alloc()
+        sock.sendall(
+            _pack_wl_msg(
+                reg, 0,
+                struct.pack("<I", name) + _pack_wl_str("zwlr_output_manager_v1")
+                + struct.pack("<II", min(ver, 4), mgr_id),
+            )
+        )
+        while done_serial[0] is None:
+            pump()
+        if not heads:
+            raise RuntimeError("no output heads reported by labwc")
+        cfg_id = alloc()
+        cfg_head = alloc()
+        sock.sendall(
+            _pack_wl_msg(mgr_id, 0, struct.pack("<II", cfg_id, done_serial[0]))
+            + _pack_wl_msg(cfg_id, 0, struct.pack("<II", cfg_head, heads[0]))
+            + _pack_wl_msg(cfg_head, 1, struct.pack("<iii", width, height, refresh_mhz))
+            + _pack_wl_msg(cfg_id, 2)
+        )
+        while cfg_result[0] is None:
+            pump()
+        if cfg_result[0] != "succeeded":
+            raise RuntimeError(f"labwc custom mode {width}x{height}@{refresh_mhz}mHz failed: {cfg_result[0]}")
+    finally:
+        sock.close()
+
+
+def find_process_pid(comm_name, runtime_dir):
+    needle = f"XDG_RUNTIME_DIR={runtime_dir}".encode()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            if Path(f"/proc/{entry}/comm").read_text().strip() != comm_name:
+                continue
+            if needle in Path(f"/proc/{entry}/environ").read_bytes():
+                return int(entry)
+        except OSError:
+            continue
+    raise RuntimeError(f"could not locate {comm_name} process for {runtime_dir}")
+
+
+@contextmanager
+def nested_parent(root, parent_name):
+    """Launch an isolated headless labwc (default) or Jay parent with a resize callback."""
+    if parent_name == "labwc":
+        cfg = root / "labwc-nested-config"
+        cfg.mkdir()
+        (cfg / "autostart").touch()
+        (cfg / "shutdown").touch()
+        (cfg / "rc.xml").write_text(
+            '<labwc_config><windowRules><windowRule identifier="*">'
+            '<action name="ToggleFullscreen"/></windowRule></windowRules></labwc_config>\n'
+        )
+        with compositor(
+            root, "labwc", ["labwc", "-C", str(cfg)],
+            WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="vulkan",
+        ) as env:
+            sock_full = env["WAYLAND_DISPLAY"]
+            set_labwc_mode(sock_full, 800, 600, 60000)
+            env["WAYLAND_DISPLAY"] = Path(sock_full).name
+            parent_pid = find_process_pid("labwc", env["XDG_RUNTIME_DIR"])
+            yield env, parent_pid, lambda w, h: set_labwc_mode(sock_full, w, h, 60000)
+    elif parent_name == "jay":
+        with compositor(root, "jay", ["jay", "run", "--backends", "headless"]) as env:
+            # Jay's control tools resolve a name inside the private runtime directory.
+            env["WAYLAND_DISPLAY"] = Path(env["WAYLAND_DISPLAY"]).name
+
+            def jay(*args):
+                return subprocess.check_output(["jay", *args], env=env, timeout=5)
+
+            jay("randr", "virtual-output", "create", "nitpk")
+            jay("randr", "output", "VO-nitpk", "enable")
+            parent_pid = int(jay("pid"))
+            # Jay places a 36 px titlebar above the tiled child window.
+            yield env, parent_pid, lambda w, h: jay("randr", "output", "VO-nitpk", "mode", str(w), str(h + 36), "60")
+    else:
+        raise ValueError(f"unsupported nested parent: {parent_name}")
+
+
+def probe_stopped_parent(client, child, parent_pid, parent_name):
     """Check that the child wire loop needs no parent round trip."""
     os.kill(parent_pid, signal.SIGSTOP)
     try:
         deadline = time.monotonic() + 2
         while "State:\tT" not in Path(f"/proc/{parent_pid}/status").read_text():
             if time.monotonic() > deadline:
-                raise RuntimeError("Jay did not stop")
+                raise RuntimeError(f"{parent_name} did not stop")
             time.sleep(0.005)
         start = time.monotonic()
         subprocess.run([client], env=child, timeout=3, check=True)
-        print(f"Child probe with Jay stopped took {time.monotonic() - start:.3f}s", flush=True)
+        print(f"Child probe with {parent_name} stopped took {time.monotonic() - start:.3f}s", flush=True)
     finally:
         os.kill(parent_pid, signal.SIGCONT)
 
@@ -158,21 +312,12 @@ def check_nested_frames(trace):
             raise RuntimeError(f"incomplete frame retirement: {event}")
 
 
-def run_nested(server, client, root):
+def run_nested(server, client, root, parent_name="labwc"):
     """Resize a real parent, suspend its dispatch, then lose it with a queued frame."""
     log = root / "nested.log"
     proc = None
     try:
-        with compositor(root, "jay", ["jay", "run", "--backends", "headless"]) as env:
-            # Jay's control tools resolve a name inside the private runtime directory.
-            env["WAYLAND_DISPLAY"] = Path(env["WAYLAND_DISPLAY"]).name
-
-            def jay(*args):
-                return subprocess.check_output(["jay", *args], env=env, timeout=5)
-
-            jay("randr", "virtual-output", "create", "nitpk")
-            jay("randr", "output", "VO-nitpk", "enable")
-            parent_pid = int(jay("pid"))
+        with nested_parent(root, parent_name) as (env, parent_pid, resize_parent):
             validated = {**env, "VK_LOADER_LAYERS_ENABLE": "VK_LAYER_KHRONOS_validation",
                          "VK_LAYER_VALIDATE_SYNC": "1", "VK_LOADER_DEBUG": "layer"}
             with log.open("w") as output:
@@ -191,7 +336,7 @@ def run_nested(server, client, root):
                 raise RuntimeError(f"no successful present at width {width}")
 
             wait_present(800)
-            jay("randr", "output", "VO-nitpk", "mode", "980", "736", "60")
+            resize_parent(980, 700)
             wait_present(980)
             child = {**env, "WAYLAND_DISPLAY": "wayland-nitpk"}
             with subprocess.Popen([client, "motion", "24"], env=child) as motion:
@@ -202,8 +347,8 @@ def run_nested(server, client, root):
                             raise RuntimeError("no paced child submissions")
                         time.sleep(0.005)
 
-                    probe_stopped_parent(client, child, parent_pid)
-                    jay("randr", "output", "VO-nitpk", "mode", "840", "636", "60")
+                    probe_stopped_parent(client, child, parent_pid, parent_name)
+                    resize_parent(840, 600)
                     wait_present(840)
                     if motion.wait(timeout=8) != 0:
                         raise RuntimeError("nested SHM motion failed")
@@ -211,10 +356,11 @@ def run_nested(server, client, root):
                     if motion.poll() is None:
                         motion.kill()
 
-            # Wait for the empty scene after the motion client drops its surface.
+            # Wait for the post-disconnect empty clear after the last motion commit.
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                _, _, cleared = log.read_text(errors="replace").rpartition("slot=-1")
+                _, _, after_motion = log.read_text(errors="replace").partition("commit=25 ")
+                _, _, cleared = after_motion.rpartition("slot=-1")
                 if "present ns=" in cleared:
                     break
                 time.sleep(0.01)
@@ -413,7 +559,7 @@ def run_nitpk(server, probe_client, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("display", "references", "nitpk", "nested"))
+    parser.add_argument("target", choices=("display", "references", "nitpk", "nested", "nested-jay"))
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     # Hyprland also places Unix sockets below this path. Keep it short.
@@ -430,5 +576,9 @@ if __name__ == "__main__":
         else:
             nitpk_build = root / "nitpk-build"
             subprocess.run(["just", "_build-nitpk", nitpk_build], check=True, cwd=repo, env=env)
-            run = run_nested if args.target == "nested" else run_nitpk
-            run(nitpk_build / "nitpk", client, root)
+            if args.target == "nested":
+                run_nested(nitpk_build / "nitpk", client, root, parent_name="labwc")
+            elif args.target == "nested-jay":
+                run_nested(nitpk_build / "nitpk", client, root, parent_name="jay")
+            else:
+                run_nitpk(nitpk_build / "nitpk", client, root)
