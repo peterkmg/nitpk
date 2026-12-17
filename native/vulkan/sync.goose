@@ -22,3 +22,21 @@ extern fn submit(queue: Queue, cmd: CommandBuffer, fence: Fence, signal: Semapho
 extern fn submit_wait(
   queue: Queue, sem: Semaphore, value: u64, stage: u64, fence: Fence,
 ) -> i32 = "shim_vk_submit_wait";
+
+// Extended queue submission descriptor supporting up to two signal semaphores and one wait semaphore.
+struct SubmitDesc {
+  cmd: CommandBuffer = 0,
+  fence: Fence = 0,
+  sig1: Semaphore = 0,
+  sig2: Semaphore = 0,
+  wait_sem: Semaphore = 0,
+  wait_stage: u64 = 0,
+}
+
+extern fn create_export_semaphore(device: Device, out: Semaphore&) -> i32 = "shim_vk_create_export_semaphore";
+
+extern fn get_semaphore_fd(
+  device: Device, fn_token: u64, sem: Semaphore, out_fd: i32&,
+) -> i32 = "shim_vk_get_semaphore_fd";
+
+extern fn submit_ex(queue: Queue, desc: const SubmitDesc&) -> i32 = "shim_vk_submit_ex";

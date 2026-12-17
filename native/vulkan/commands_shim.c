@@ -33,6 +33,24 @@ int32_t shim_vk_create_command_pool(uint64_t device, uint32_t family, void* out)
   return result;
 }
 
+int32_t shim_vk_create_resettable_pool(uint64_t device, uint32_t family, void* out)
+{
+  const VkCommandPoolCreateInfo info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    .queueFamilyIndex = family,
+  };
+
+  VkCommandPool pool;
+  const VkResult result = vkCreateCommandPool(VK_DISPATCH(VkDevice, device), &info, nullptr, &pool);
+
+  if (result == VK_SUCCESS) {
+    shim_vk_store_u64(out, VK_TOKEN(pool));
+  }
+
+  return result;
+}
+
 int32_t shim_vk_allocate_command_buffer(uint64_t device, uint64_t pool, void* out)
 {
   const VkCommandBufferAllocateInfo info = {
@@ -50,6 +68,16 @@ int32_t shim_vk_allocate_command_buffer(uint64_t device, uint64_t pool, void* ou
   }
 
   return result;
+}
+
+int32_t shim_vk_begin_reusable(uint64_t cmd)
+{
+  const VkCommandBufferBeginInfo info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = 0,
+  };
+
+  return vkBeginCommandBuffer(VK_DISPATCH(VkCommandBuffer, cmd), &info);
 }
 
 int32_t shim_vk_begin_commands(uint64_t cmd)
@@ -180,6 +208,41 @@ void shim_vk_copy_buffer_to_image(uint64_t cmd, uint64_t buffer, uint64_t image,
 
   vkCmdCopyBufferToImage(VK_DISPATCH(VkCommandBuffer, cmd), VK_HANDLE(VkBuffer, buffer),
                          VK_HANDLE(VkImage, image), (VkImageLayout)layout, 1, &copy);
+}
+
+void shim_vk_copy_buffer_rect(uint64_t cmd, uint64_t buffer, uint64_t image, int32_t layout,
+                              const void* packed)
+{
+  struct {
+    uint32_t pitch;
+    int32_t x, y;
+    uint32_t width, height;
+  } region;
+  static_assert(sizeof(region) == 20);
+  memcpy(&region, packed, sizeof(region));
+  const VkBufferImageCopy copy = {
+    .bufferOffset = ((uint64_t)region.y * region.pitch + (uint32_t)region.x) * 4,
+    .bufferRowLength = region.pitch,
+    .imageOffset = { region.x, region.y, 0 },
+    .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+    .imageExtent = { region.width, region.height, 1 },
+  };
+
+  vkCmdCopyBufferToImage(VK_DISPATCH(VkCommandBuffer, cmd), VK_HANDLE(VkBuffer, buffer),
+                         VK_HANDLE(VkImage, image), (VkImageLayout)layout, 1, &copy);
+}
+
+void shim_vk_copy_color_image(uint64_t cmd, uint64_t src, uint64_t dst, uint32_t width,
+                              uint32_t height)
+{
+  const VkImageCopy copy = {
+    .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+    .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+    .extent = { width, height, 1 },
+  };
+  vkCmdCopyImage(VK_DISPATCH(VkCommandBuffer, cmd), VK_HANDLE(VkImage, src),
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_HANDLE(VkImage, dst),
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 }
 
 void shim_vk_set_viewport(uint64_t cmd, uint32_t width, uint32_t height)

@@ -20,6 +20,7 @@ struct Features {
   sync: u32 = 0,
   timeline: u32 = 0,
   swapchain_maintenance1: u32 = 0,
+  host_query_reset: u32 = 0,
 }
 
 // Logical device creation parameters passed across the C ABI boundary.
@@ -27,6 +28,7 @@ struct DeviceConfig {
   family: u32 = 0,
   features: Features = Features {},
   ext_count: u32 = 0,
+  transfer: u32 = 0,
 }
 
 struct Extension {
@@ -92,6 +94,10 @@ extern fn image_limits(
   height: u32&,
 ) -> i32 = "shim_vk_image_limits";
 
+extern fn sync_fd_sem_supported(physical: PhysicalDevice) -> u32 = "shim_vk_sync_fd_sem_supported";
+
+extern fn load_sem_fd_fn(device: Device) -> u64 = "shim_vk_load_sem_fd_fn";
+
 // Creates a Vulkan instance with caller-selected NUL-terminated extension names.
 //
 // **Parameters**
@@ -141,6 +147,16 @@ fn create_device(
     features: features,
     ext_count: ext_count,
   };
+  return create_device_with(physical, config, extensions, device);
+}
+
+// Creates a logical device from a populated `DeviceConfig`, including an optional transfer queue family.
+fn create_device_with(
+  physical: PhysicalDevice,
+  config: const DeviceConfig&,
+  extensions: const u8[:],
+  device: Device&,
+) -> i32 {
   var empty: u8 = 0;
 
   if extensions.len == 0 {

@@ -9,9 +9,20 @@ struct ColorPass {
   load_op: i32,
 }
 
+// Packed sub-rectangle copy geometry for buffer-to-image updates.
+struct CopyRect {
+  pitch: u32,
+  x: i32,
+  y: i32,
+  width: u32,
+  height: u32,
+}
+
 extern fn destroy_command_pool(device: Device, pool: CommandPool, allocator: u64 = 0) = "vkDestroyCommandPool";
 
 extern fn reset_commands(device: Device, pool: CommandPool, flags: u32 = 0) -> i32 = "vkResetCommandPool";
+
+extern fn reset_cmd(cmd: CommandBuffer, flags: u32 = 0) -> i32 = "vkResetCommandBuffer";
 
 extern fn end_commands(cmd: CommandBuffer) -> i32 = "vkEndCommandBuffer";
 
@@ -29,9 +40,15 @@ extern fn draw(
 
 extern fn create_command_pool(device: Device, family: u32, pool: CommandPool&) -> i32 = "shim_vk_create_command_pool";
 
+extern fn create_resettable_pool(
+  device: Device, family: u32, pool: CommandPool&,
+) -> i32 = "shim_vk_create_resettable_pool";
+
 extern fn allocate_command_buffer(
   device: Device, pool: CommandPool, cmd: CommandBuffer&,
 ) -> i32 = "shim_vk_allocate_command_buffer";
+
+extern fn begin_reusable(cmd: CommandBuffer) -> i32 = "shim_vk_begin_reusable";
 
 extern fn begin_commands(cmd: CommandBuffer) -> i32 = "shim_vk_begin_commands";
 
@@ -63,6 +80,14 @@ extern fn copy_image_to_buffer(
 extern fn copy_buffer_to_image(
   cmd: CommandBuffer, buffer: Buffer, image: Image, layout: i32, width: u32, height: u32,
 ) = "shim_vk_copy_buffer_to_image";
+
+extern fn copy_buffer_rect(
+  cmd: CommandBuffer, buffer: Buffer, image: Image, layout: i32, region: const CopyRect&,
+) = "shim_vk_copy_buffer_rect";
+
+extern fn copy_color_image(
+  cmd: CommandBuffer, src: Image, dst: Image, width: u32, height: u32,
+) = "shim_vk_copy_color_image";
 
 extern fn set_viewport(cmd: CommandBuffer, width: u32, height: u32) = "shim_vk_set_viewport";
 

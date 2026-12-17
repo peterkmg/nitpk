@@ -24,17 +24,19 @@ struct shim_vk_features {
   uint32_t sync;
   uint32_t timeline;
   uint32_t swapchain_maintenance1;
+  uint32_t host_query_reset;
 };
 
-static_assert(sizeof(struct shim_vk_features) == 16);
+static_assert(sizeof(struct shim_vk_features) == 20);
 
 struct shim_vk_device_config {
   uint32_t family;
   struct shim_vk_features features;
   uint32_t ext_count;
+  uint32_t transfer;
 };
 
-static_assert(sizeof(struct shim_vk_device_config) == 24);
+static_assert(sizeof(struct shim_vk_device_config) == 32);
 
 int32_t shim_vk_instance_version(void* version_out)
 {
@@ -154,8 +156,12 @@ void shim_vk_physical_properties(uint64_t physical, void* out)
 
 void shim_vk_device_features(uint64_t physical, void* out)
 {
+  VkPhysicalDeviceHostQueryResetFeatures host_reset = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES,
+  };
   VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    .pNext = &host_reset,
   };
   VkPhysicalDeviceVulkan13Features core = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
@@ -173,6 +179,7 @@ void shim_vk_device_features(uint64_t physical, void* out)
     .rendering = core.dynamicRendering,
     .sync = core.synchronization2,
     .timeline = timeline.timelineSemaphore,
+    .host_query_reset = host_reset.hostQueryReset,
   };
 
   memcpy(out, &result, sizeof(result));
@@ -306,12 +313,21 @@ int32_t shim_vk_create_device(uint64_t physical, const void* config_in, const ui
   }
 
   const float priority = 1.0f;
-  const VkDeviceQueueCreateInfo queue = {
-    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-    .queueFamilyIndex = config.family,
-    .queueCount = 1,
-    .pQueuePriorities = &priority,
+  const VkDeviceQueueCreateInfo queues[2] = {
+    {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = config.family,
+        .queueCount = 1,
+        .pQueuePriorities = &priority,
+    },
+    {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = config.transfer,
+        .queueCount = 1,
+        .pQueuePriorities = &priority,
+    },
   };
+  const uint32_t queue_count = (config.transfer && config.transfer != config.family) ? 2 : 1;
 
   VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
@@ -328,12 +344,17 @@ int32_t shim_vk_create_device(uint64_t physical, const void* config_in, const ui
     .synchronization2 = config.features.sync,
     .dynamicRendering = config.features.rendering,
   };
+  const VkPhysicalDeviceHostQueryResetFeatures host_reset = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES,
+    .pNext = (void*)&core,
+    .hostQueryReset = config.features.host_query_reset,
+  };
 
   const VkDeviceCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    .pNext = &core,
-    .queueCreateInfoCount = 1,
-    .pQueueCreateInfos = &queue,
+    .pNext = config.features.host_query_reset ? (const void*)&host_reset : (const void*)&core,
+    .queueCreateInfoCount = queue_count,
+    .pQueueCreateInfos = queues,
     .enabledExtensionCount = config.ext_count,
     .ppEnabledExtensionNames = config.ext_count ? extensions : nullptr,
   };
@@ -370,4 +391,25 @@ int32_t shim_vk_image_limits(uint64_t physical, int32_t format, uint32_t usage, 
   }
 
   return result;
+}
+
+uint32_t shim_vk_sync_fd_sem_supported(uint64_t physical)
+{
+  const VkPhysicalDeviceExternalSemaphoreInfo info = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+    .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+  };
+  VkExternalSemaphoreProperties props = {
+    .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+  };
+  vkGetPhysicalDeviceExternalSemaphoreProperties(VK_DISPATCH(VkPhysicalDevice, physical), &info,
+                                                 &props);
+  return (props.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) ? 1u : 0u;
+}
+
+uint64_t shim_vk_load_sem_fd_fn(uint64_t device)
+{
+  const PFN_vkVoidFunction fn
+      = vkGetDeviceProcAddr(VK_DISPATCH(VkDevice, device), "vkGetSemaphoreFdKHR");
+  return (uint64_t)(uintptr_t)fn;
 }

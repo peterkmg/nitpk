@@ -19,6 +19,15 @@ extern fn bind_buffer_memory(
   device: Device, buffer: Buffer, memory: Memory, offset: u64 = 0,
 ) -> i32 = "vkBindBufferMemory";
 
+// Color image creation parameters including optional concurrent transfer family sharing.
+struct ColorImageDesc {
+  format: i32,
+  usage: u32,
+  width: u32,
+  height: u32,
+  transfer: u32 = 0,
+}
+
 extern fn create_color_image(
   device: Device,
   format: i32,
@@ -27,6 +36,10 @@ extern fn create_color_image(
   height: u32,
   image: Image&,
 ) -> i32 = "shim_vk_create_color_image";
+
+extern fn create_color_image_desc(
+  device: Device, desc: const ColorImageDesc&, image: Image&,
+) -> i32 = "shim_vk_create_color_image_desc";
 
 extern fn image_requirements(device: Device, image: Image, size: u64&, types: u32&) = "shim_vk_image_requirements";
 
@@ -38,7 +51,9 @@ extern fn create_color_view(
   view: ImageView&,
 ) -> i32 = "shim_vk_create_color_view";
 
-extern fn create_buffer(device: Device, size: u64, usage: u32, buffer: Buffer&) -> i32 = "shim_vk_create_buffer";
+extern fn create_buffer(
+  device: Device, size: u64, usage: u32, buffer: Buffer&, transfer: u32 = 0,
+) -> i32 = "shim_vk_create_buffer";
 
 extern fn buffer_requirements(device: Device, buffer: Buffer, size: u64&, types: u32&) = "shim_vk_buffer_requirements";
 
