@@ -88,11 +88,12 @@ fn finish_submit(
     out.trace_summary.frames_submitted += 1;
   }
 
-  if out.ep_sem != 0 && epfd >= 0 {
+  // even a synchronous caller must consume the binary signal before the next submission
+  if out.ep_sem != 0 {
     var fd: i32 = -1;
     let res = vk::get_semaphore_fd(device.handle, device.sem_fd_fn, out.ep_sem, fd);
     if res == vk::SUCCESS && fd >= 0 {
-      if linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, wire::TAG_GPU_FENCE) {
+      if epfd >= 0 && linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, linux::EPOLLIN, wire::TAG_GPU_FENCE) {
         out.sync_fd = fd;
         return;
       }
@@ -273,6 +274,32 @@ fn resolve_gfx_upload(
   }
 }
 
+// Record the single-source upload, saved-image restore or output clear.
+fn record_single(
+  out: Renderer&, target: const Target&, frame: const Frame&, upload_area: geom::Rect,
+  restore_from: vk::Image, result: SubmitOutcome&,
+) {
+  let gfx_args = GfxSceneArgs {
+    bounds: frame.snapshot.bounds,
+    transform: frame.snapshot.mapping.transform,
+    src_buf: frame.src_buf,
+    upload_area: upload_area,
+    query_pool: out.query_pool,
+    saved: restore_from,
+    dma_overlapped: false,
+    opaque_cover: frame.covers_target && frame.img_format == core::ShmFormat.Xrgb8888,
+  };
+  result.coverage = record_gfx_scene(out.gfx_cmd, out.pipeline, out.texture, target, gfx_args);
+
+  result.upload_bytes = if frame.src_buf == 0 {
+    0
+  } else if upload_area.width > 0 {
+    (upload_area.width as i64) * upload_area.height * 4
+  } else {
+    (out.texture.width as i64) * out.texture.height * 4
+  };
+}
+
 // Submits a graphics composition pass (single-queue or overlapped DMA + graphics).
 fn submit_gfx(
   device: const Device&,
@@ -288,7 +315,8 @@ fn submit_gfx(
   var restore_from: vk::Image = 0;
   resolve_gfx_upload(out, frame, upload_area, restore_from);
 
-  let use_overlap = device.dma != 0 && !frame.is_clear &&
+  let stacked = out.pending.len > 1;
+  let use_overlap = !stacked && device.dma != 0 && !frame.is_clear &&
     frame.src_buf != 0 && upload_area.width == 0 && restore_from == 0;
   let opaque_cover = frame.covers_target && frame.img_format == core::ShmFormat.Xrgb8888;
 
@@ -298,30 +326,15 @@ fn submit_gfx(
     }
   } else {
     let gfx_cmd = out.gfx_cmd;
-    let gfx_args = GfxSceneArgs {
-      bounds: frame.snapshot.bounds,
-      transform: frame.snapshot.mapping.transform,
-      src_buf: frame.src_buf,
-      upload_area: upload_area,
-      query_pool: out.query_pool,
-      saved: restore_from,
-      dma_overlapped: false,
-      opaque_cover: opaque_cover,
-    };
     if out.gfx_cmd_dirty { guard vk::reset_cmd(gfx_cmd) == vk::SUCCESS else { return false; } }
     out.gfx_cmd_dirty = true;
     guard vk::begin_commands(gfx_cmd) == vk::SUCCESS else { return false; }
-    result.coverage = record_gfx_scene(gfx_cmd, out.pipeline, out.texture, target, gfx_args);
-    guard vk::end_commands(gfx_cmd) == vk::SUCCESS else { return false; }
-
-    result.upload_bytes = if frame.src_buf == 0 {
-      0
-    } else if upload_area.width > 0 {
-      (upload_area.width as i64) * upload_area.height * 4
+    if stacked {
+      record_layers(out, target, result);
     } else {
-      (out.texture.width as i64) * out.texture.height * 4
-    };
-
+      record_single(out, target, frame, upload_area, restore_from, result);
+    }
+    guard vk::end_commands(gfx_cmd) == vk::SUCCESS else { return false; }
     let sub = vk::SubmitDesc {
       cmd: gfx_cmd,
       fence: out.rendered,
@@ -334,7 +347,7 @@ fn submit_gfx(
     result.sub1 = if tracing { clock_ns() } else { 0 };
   }
 
-  if !frame.is_clear {
+  if !frame.is_clear && !stacked {
     out.tex_surface = frame.snapshot.surface;
     out.tex_image = frame.snapshot.image;
     out.tex_commit = frame.snapshot.commit;

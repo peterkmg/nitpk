@@ -8,42 +8,6 @@ struct OutputState {
   name: u32 = 0,
   width: i32 = 0,
   height: i32 = 0,
-  selected: Handle = Handle {},
-  member: Handle = Handle {},
-}
-
-// Keeps the selected toplevel until unmap, then takes the first available mapping.
-//
-// **Parameters**
-//
-// - `srv` — Active connections.
-// - `state` — Current protocol objects.
-// - `last` — Previously selected surface generation.
-//
-// **Returns**
-//
-// A mapped toplevel handle, or an empty handle when the output should be cleared.
-fn select_surface(srv: wire::Server&, state: State&, last: Handle) -> Handle {
-  let preferred = if state.output.width > 0 { state.output.selected } else { last };
-  if is_surface_visible(state, preferred) {
-    let current = live_slot(state.surfaces, preferred);
-    if current && !srv.clients[current.client_slot].closing {
-      return preferred;
-    }
-  }
-
-  if state.live_shm_images > 0 {
-    for &surface, slot in state.surfaces {
-      if !surface.active || surface.role != SurfaceRole.XdgToplevel || srv.clients[surface.client_slot].closing {
-        continue;
-      }
-
-      let handle = make_handle(slot as i32, surface.gen);
-      if is_surface_visible(state, handle) { return handle; }
-    }
-  }
-
-  return Handle {};
 }
 
 // Sends a complete logical output description. Physical size and refresh are unknown.
@@ -72,11 +36,15 @@ fn bind_output(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Cal
   guard wire::bind_object(srv, tx, call.client_slot, id, obj, version);
 
   describe_output(srv, output, id, version);
-  let member = live_slot(state.surfaces, output.member);
-  if member && member.client_slot == call.client_slot {
-    wl::send_surface_enter(srv.out_buf, member.object_id, id);
+  var next = state.desktop.bottom;
+  while is_set(next) {
+    let member = live_slot(state.surfaces, next);
+    guard member else { break; }
+    next = member.window.above;
+    if member.window.member && member.client_slot == call.client_slot {
+      wl::send_surface_enter(srv.out_buf, member.object_id, id);
+    }
   }
-
   wire::queue_events(srv, tx, call.client_slot);
 }
 
@@ -106,33 +74,23 @@ fn send_crossing(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
   wire::queue_events(srv, tx, slot);
 }
 
-// Resolves logical bounds using the same committed transform and placement as the scene latch.
-fn intersects_output(state: State&, handle: Handle) -> bool {
-  let surface = live_slot(state.surfaces, handle);
-  guard surface else { return false; }
-  let image = live_slot(state.shm_images, surface.image);
-  guard image else { return false; }
-
-  let size = geom::logical_size(surface.mapping, geom::Size {
-    width: image.width,
-    height: image.height
-  });
-  let bounds = geom::rect(surface.offset_x, surface.offset_y, size.width, size.height);
+// Report each mapped surface independently, including obscured windows.
+fn update_membership(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle: Handle, win: Window&) {
   let extent = geom::rect(0, 0, state.output.width, state.output.height);
-  return geom::intersect(bounds, extent).width > 0;
+  let member = geom::intersect(win.visual, extent).width > 0;
+  if member == win.member { return; }
+  win.member = member;
+  send_crossing(srv, tx, state, handle, member);
 }
 
-// Updates the selected toplevel and emits only transitions in visible membership.
 fn refresh_membership(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
-  let output .= state.output;
-  let selected = select_surface(srv, state, output.selected);
-  output.selected = selected;
-  let next = if intersects_output(state, selected) { selected } else { Handle {} };
-  if (!is_set(output.member) && !is_set(next)) || same_handle(output.member, next) { return; }
-
-  send_crossing(srv, tx, state, output.member, false);
-  output.member = next;
-  send_crossing(srv, tx, state, next, true);
+  var next = state.desktop.bottom;
+  while is_set(next) {
+    let surface = live_slot(state.surfaces, next);
+    guard surface else { break; }
+    update_membership(srv, tx, state, next, surface.window);
+    next = surface.window.above;
+  }
 }
 
 enum OutputChange {
@@ -185,7 +143,8 @@ fn report_output(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, name: u
 
   if width == 0 && height == 0 {
     if output.name != name || output.width == 0 { return; }
-    send_crossing(srv, tx, state, output.member, false);
+    output.width = 0;
+    refresh_membership(srv, tx, state);
     broadcast_global_remove(srv, tx, state, output.name, GlobalKind.Output, wl::OUTPUT_VERSION);
     state.output = OutputState {
       name: name

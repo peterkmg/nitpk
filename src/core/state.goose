@@ -87,6 +87,7 @@ struct CommittedFrameBatch {
   surface: Handle = Handle {},
   prev: Handle = Handle {},
   next: Handle = Handle {},
+  commit: u64 = 0,
   detached: bool = false,
   ready: bool = false,
   callbacks: u32[..16] = [],
@@ -119,6 +120,8 @@ struct Surface {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   role: SurfaceRole = SurfaceRole.None,
+  painted: u64 = 0,
+  window: Window = Window {},
   commit_seq: u64 = 0,
   attachment: Attachment = Attachment {},
   image: Handle = Handle {},
@@ -206,6 +209,8 @@ struct XdgToplevel {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   parent: Handle = Handle {},
+  title: u8[..256] = [],
+  app_id: u8[..256] = [],
   pending_limits: SizeLimits = SizeLimits {},
   current_limits: SizeLimits = SizeLimits {},
   requested_maximized: bool = false,
@@ -225,6 +230,7 @@ struct XdgPopup {
 
 // Root owner for all Wayland and xdg-shell protocol entity pools and free-lists.
 root struct State {
+  desktop: Desktop = Desktop {},
   output: OutputState = OutputState {},
   next_serial: u32 = 1,
   registries: Registry[>..] = [],

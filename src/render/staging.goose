@@ -77,29 +77,51 @@ fn close_direct_staging(device: const Device&, slot: DirectStaging&) {
 
 // Copies a non-direct (worker or pool) SHM image into the renderer's reusable fallback staging buffer.
 fn stage_fallback_image(
-  device: const Device&, out: Renderer&, state: core::State&, img: const core::ShmImage&, bytes: i64,
+  device: const Device&, staging: DirectStaging&, state: core::State&, img: const core::ShmImage&, bytes: i64,
 ) -> bool {
-  if out.fallback.buffer != 0 &&
-    (out.fallback.capacity < bytes ||
-    (out.fallback.capacity > FALLBACK_RETAIN_MAX_BYTES && bytes <= FALLBACK_RETAIN_MAX_BYTES) ||
-    bytes * 2 <= out.fallback.capacity) {
-      close_direct_staging(device, out.fallback);
+  if staging.buffer != 0 &&
+    (staging.capacity < bytes ||
+    (staging.capacity > FALLBACK_RETAIN_MAX_BYTES && bytes <= FALLBACK_RETAIN_MAX_BYTES) ||
+    bytes * 2 <= staging.capacity) {
+      close_direct_staging(device, staging);
   }
-  if out.fallback.buffer == 0 {
-    guard open_direct_staging(device, bytes, out.fallback) else { return false; }
+  if staging.buffer == 0 {
+    guard open_direct_staging(device, bytes, staging) else { return false; }
   }
 
   if img.mmap_addr != 0 {
-    linux::copy_mapping(out.fallback.mapped, img.mmap_addr, bytes as u64);
+    linux::copy_mapping(staging.mapped, img.mmap_addr, bytes as u64);
   } else {
     let pool = state.pixels;
     guard pool && img.pixel_off >= 0 && img.pixel_off <= pool.items.len - bytes else { return false; }
-    vk::write_mapped_bytes(out.fallback.mapped, 0, pool.items[img.pixel_off], bytes as u64);
+    vk::write_mapped_bytes(staging.mapped, 0, pool.items[img.pixel_off], bytes as u64);
   }
 
-  if !out.fallback.coherent {
-    return check_result("vkFlushMappedMemoryRanges", vk::flush_memory(device.handle, out.fallback.memory));
+  if !staging.coherent {
+    return check_result("vkFlushMappedMemoryRanges", vk::flush_memory(device.handle, staging.memory));
   }
+  return true;
+}
+
+// Each source referenced by the command buffer needs independent staging until the fence.
+fn stage_pixels(
+  device: const Device&, out: Renderer&, state: core::State&, img: const core::ShmImage&,
+  staging: DirectStaging&, frame: Frame&,
+) -> bool {
+  if img.direct_slot >= 0 && img.direct_slot < core::DIRECT_SLOT_COUNT {
+    let slot = img.direct_slot as i64;
+    if !out.direct[slot].coherent {
+      let flushed = vk::flush_memory(device.handle, out.direct[slot].memory);
+      guard check_result("vkFlushMappedMemoryRanges", flushed) else { return false; }
+    }
+    frame.direct_slot = img.direct_slot;
+    frame.direct_opaque = img.direct_opaque;
+    frame.src_buf = out.direct[slot].buffer;
+  } else {
+    guard stage_fallback_image(device, staging, state, img, img.byte_len) else { return false; }
+    frame.src_buf = staging.buffer;
+  }
+
   return true;
 }
 
@@ -113,8 +135,6 @@ fn stage_source(
 ) -> bool {
   let img = core::live_slot(state.shm_images, frame.snapshot.image);
   guard img else { return false; }
-  let current = core::live_slot(state.surfaces, frame.snapshot.surface);
-  guard current else { return false; }
 
   let same_image = core::same_handle(frame.snapshot.image, out.last.image);
   let tex_matches = !changed && out.tex_epoch == out.epoch &&
@@ -124,7 +144,7 @@ fn stage_source(
     core::same_handle(out.saved_surface, frame.snapshot.surface) &&
     core::same_handle(out.saved_image, frame.snapshot.image);
 
-  if same_image && tex_matches {
+  if tex_matches {
     return true;
   }
   if same_image && saved_matches_cur {
@@ -132,31 +152,22 @@ fn stage_source(
     return true;
   }
 
-  if img.direct_slot >= 0 && img.direct_slot < core::DIRECT_SLOT_COUNT {
-    let slot = img.direct_slot as i64;
-    if !out.direct[slot].coherent {
-      let flushed = vk::flush_memory(device.handle, out.direct[slot].memory);
-      guard check_result("vkFlushMappedMemoryRanges", flushed) else { return false; }
-    }
-    frame.direct_slot = img.direct_slot;
-    frame.direct_opaque = img.direct_opaque;
-    frame.src_buf = out.direct[slot].buffer;
-  } else {
-    guard stage_fallback_image(device, out, state, img, img.byte_len) else { return false; }
-    frame.src_buf = out.fallback.buffer;
-  }
+  guard stage_pixels(device, out, state, img, out.fallback, frame) else { return false; }
 
-  let consecutive = !changed && core::same_handle(out.last.surface, frame.snapshot.surface) &&
-    frame.snapshot.commit == out.last.commit + 1;
-  // partial uploads use raw texels, while committed damage is surface-local
-  let mapping = frame.snapshot.mapping;
-  if consecutive && mapping.scale == 1 && mapping.transform == 0 &&
-    out.last.mapping.scale == 1 && out.last.mapping.transform == 0 {
-      frame.upload_area = if img.damage_area.width > 0 {
-        img.damage_area
-      } else {
-        surface_upload_area(out.last, frame.snapshot, current.current.damage)
-      };
-  }
+  if !changed { frame.upload_area = upload_damage(state, img, out.last, frame.snapshot); }
   return true;
+}
+
+// Partial uploads require adjacent, identity-mapped source pixels in compatible storage.
+fn upload_damage(
+  state: core::State&, img: const core::ShmImage&, prev: const scene::Snapshot&, next: const scene::Snapshot&,
+) -> geom::Rect {
+  guard core::same_handle(prev.surface, next.surface) && next.commit == prev.commit + 1 &&
+    next.mapping.scale == 1 && next.mapping.transform == 0 &&
+    prev.mapping.scale == 1 && prev.mapping.transform == 0 else { return geom::Rect {}; }
+  if img.damage_area.width > 0 { return img.damage_area; }
+
+  let current = core::live_slot(state.surfaces, next.surface);
+  guard current else { return geom::Rect {}; }
+  return surface_upload_area(prev, next, current.current.damage);
 }

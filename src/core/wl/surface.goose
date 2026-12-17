@@ -16,6 +16,7 @@ fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
   let target = live_slot(state.surfaces, surface);
   guard target else { return false; }
 
+  if target.visible != visible && target.role == SurfaceRole.XdgToplevel { state.desktop.revision += 1; }
   target.visible = visible;
   return true;
 }
@@ -71,6 +72,8 @@ fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u
   surface.xdg_surface = Handle {};
   surface.role = SurfaceRole.None;
   surface.commit_seq = 0;
+  surface.painted = 0;
+  surface.window = Window {};
   surface.attachment = Attachment {};
   surface.image = Handle {};
   surface.pending_mapping = geom::BufferMapping {};

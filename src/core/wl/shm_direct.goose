@@ -253,11 +253,6 @@ fn resolve_direct_target(
 ) -> DirectCopyOutcome, ShmCopyStatus {
   if !state.direct_slots.enabled { return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok; }
 
-  let selected = state.direct_slots.selected;
-  if is_set(selected) && !same_handle(selected, surface_handle) {
-    return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok;
-  }
-
   // avoid mutating a direct staging slot if frame-callback batch limits will reject this commit
   let surf = live_slot(state.surfaces, surface_handle);
   if surf && surf.pending_frame_cbs.len > 0 &&

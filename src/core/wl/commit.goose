@@ -44,6 +44,7 @@ fn release_surface(
     };
   }
 
+  if had_image { forget_window(srv, tx, state, handle, notify_client); }
   clear_surface_content(state, handle);
   retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
 
@@ -137,13 +138,17 @@ fn commit_role(
   let toplevel_handle = shell.toplevel;
   let top = live_slot(state.toplevels, toplevel_handle);
   if top {
-    if state.output.width > 0 { refresh_membership(srv, tx, state); }
     if unmap {
+      forget_window(srv, tx, state, call.handle, true);
       unmap_toplevel(state, toplevel_handle);
       return;
     }
 
     top.current_limits = top.pending_limits;
+    if is_set(surface.image) {
+      publish_window(state, call.handle, toplevel_handle, geometry);
+      if state.output.width > 0 { update_membership(srv, tx, state, call.handle, surface.window); }
+    }
   }
 
   shell.current_geometry = geometry;

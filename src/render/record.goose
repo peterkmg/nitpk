@@ -272,7 +272,6 @@ fn record_gfx_scene(
     vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, args.query_pool, 0);
   }
 
-  let dst = vk::LAYOUT_TRANSFER_DST;
   if args.saved != 0 { restore_texture_from_saved(cmd, args.saved, texture); }
 
   let will_draw = !(target.history.revision != 0 && target.history.dirty.rect_count == 0);
@@ -280,20 +279,7 @@ fn record_gfx_scene(
   if args.dma_overlapped {
     target_barrier_done = finish_texture_upload_barrier(cmd, texture, target, will_draw);
   } else if args.src_buf != 0 {
-    if args.upload_area.width > 0 && args.upload_area.height > 0 {
-      vk::image_barrier(cmd, texture.image, vk::LAYOUT_SHADER_READ, dst, vk::SAMPLE_READ, vk::COPY_WRITE);
-      let region = vk::CopyRect {
-        pitch: texture.width,
-        x: args.upload_area.x,
-        y: args.upload_area.y,
-        width: args.upload_area.width as u32,
-        height: args.upload_area.height as u32,
-      };
-      vk::copy_buffer_rect(cmd, args.src_buf, texture.image, dst, region);
-    } else {
-      vk::image_barrier(cmd, texture.image, vk::LAYOUT_UNDEFINED, dst, vk::UNUSED, vk::COPY_WRITE);
-      vk::copy_buffer_to_image(cmd, args.src_buf, texture.image, dst, texture.width, texture.height);
-    }
+    record_upload(cmd, texture, args.src_buf, args.upload_area);
     target_barrier_done = finish_texture_upload_barrier(cmd, texture, target, will_draw);
   }
 
@@ -307,7 +293,6 @@ fn record_gfx_scene(
     return Coverage {};
   }
 
-  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
   var quads: Quad[..1] = [];
   if texture.descriptor != 0 {
     quads.push(Quad {
@@ -322,12 +307,39 @@ fn record_gfx_scene(
     opaque_cover: args.opaque_cover,
     skip_target_barrier: target_barrier_done,
   };
+  return finish_composite(cmd, pipeline, target, quads, opts, args.query_pool);
+}
+
+fn record_upload(cmd: vk::CommandBuffer, texture: const Texture&, source: vk::Buffer, area: geom::Rect) {
+  let dst = vk::LAYOUT_TRANSFER_DST;
+  if area.width > 0 && area.height > 0 {
+    vk::image_barrier(cmd, texture.image, vk::LAYOUT_SHADER_READ, dst, vk::SAMPLE_READ, vk::COPY_WRITE);
+    let region = vk::CopyRect {
+      pitch: texture.width,
+      x: area.x,
+      y: area.y,
+      width: area.width as u32,
+      height: area.height as u32,
+    };
+    vk::copy_buffer_rect(cmd, source, texture.image, dst, region);
+  } else {
+    vk::image_barrier(cmd, texture.image, vk::LAYOUT_UNDEFINED, dst, vk::UNUSED, vk::COPY_WRITE);
+    vk::copy_buffer_to_image(cmd, source, texture.image, dst, texture.width, texture.height);
+  }
+}
+
+fn finish_composite(
+  cmd: vk::CommandBuffer, pipeline: const QuadPipeline&, target: const Target&,
+  quads: const Quad[:], opts: CompositeOptions, query_pool: vk::QueryPool,
+) -> Coverage {
+  let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
   let coverage = composite(cmd, pipeline, target, black, quads, opts);
-  if target.layout != vk::LAYOUT_COLOR_ATTACHMENT {
+  let drawn = target.history.revision == 0 || target.history.dirty.rect_count > 0;
+  if drawn && target.layout != vk::LAYOUT_COLOR_ATTACHMENT {
     vk::image_barrier(cmd, target.image, vk::LAYOUT_COLOR_ATTACHMENT, target.layout, vk::COLOR_WRITE, vk::UNUSED);
   }
 
-  if args.query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, args.query_pool, 2); }
+  if query_pool != 0 { vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, query_pool, 2); }
 
   return coverage;
 }

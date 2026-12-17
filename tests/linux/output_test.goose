@@ -198,7 +198,7 @@ fn test_resize_during_busy_frame(t: goosetest::Test&) {
   t.assert_true(link.ready);
 }
 
-fn test_output_switch_between_clients(t: goosetest::Test&) {
+fn test_output_membership_for_both_clients(t: goosetest::Test&) {
   var srv = wire::Server {};
   srv.allow_client_fds = true;
   var rx = slice_pool<u8> {};
@@ -227,17 +227,33 @@ fn test_output_switch_between_clients(t: goosetest::Test&) {
 
   wl_req::req_registry_bind(second.req, second.registry, core::FIRST_OUTPUT, "wl_output", 2, two);
   description(events, two, 2, 800, 600);
+  wl::send_surface_enter(events, b.wl_id, two);
+  t.assert_true(exchange(srv, rx, tx, state, second, events));
+
+  var move = core::Command {
+    target: state.desktop.focus,
+    revision: state.desktop.revision,
+    action: core::Action.Move,
+    x: 800,
+    ..
+  };
+  t.assert_true(core::apply_command(srv, tx, state, move));
+  wl::send_surface_leave(events, b.wl_id, two);
+  t.assert_true(exchange(srv, rx, tx, state, second, events));
+  move.x = 0;
+  move.revision = state.desktop.revision;
+  t.assert_true(core::apply_command(srv, tx, state, move));
+  wl::send_surface_enter(events, b.wl_id, two);
   t.assert_true(exchange(srv, rx, tx, state, second, events));
 
   xdg_req::req_toplevel_destroy(first.req, a.role_id);
   wl::send_surface_leave(events, a.wl_id, one);
   wl::send_display_delete_id(events, wire::DISPLAY_ID, a.role_id);
   t.assert_true(exchange(srv, rx, tx, state, first, events));
-  wl::send_surface_enter(events, b.wl_id, two);
   t.assert_true(exchange(srv, rx, tx, state, second, events));
 
   core::disconnect_client(srv, rx, tx, state, second.slot);
-  t.assert_false(core::is_set(state.output.member));
+  t.assert_false(core::is_set(state.desktop.bottom));
   core::report_output(srv, tx, state, core::FIRST_OUTPUT, 0, 0);
   wl::send_registry_global_remove(events, first.registry, core::FIRST_OUTPUT);
   t.assert_true(exchange(srv, rx, tx, state, first, events));

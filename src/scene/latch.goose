@@ -1,4 +1,4 @@
-// One visible surface and its last visual bounds for damage-aware redraws.
+// Immutable layers of a committed desktop revision and their output damage.
 namespace scene;
 
 import .damage;
@@ -9,6 +9,8 @@ import src.log.log;
 
 // Immutable identity and placement. Each successful latch owns one private image reference.
 struct Snapshot {
+  revision: u64 = 0,
+  toplevel: core::Handle = core::Handle {},
   surface: core::Handle = core::Handle {},
   commit: u64 = 0,
   image: core::Handle = core::Handle {},
@@ -17,33 +19,51 @@ struct Snapshot {
   bounds: geom::Rect = geom::Rect {},
 }
 
+// Keep placement and input in logical coordinates. Round both output edges outward.
+fn physical_bounds(r: geom::Rect, scale120: i32) -> geom::Rect {
+  if scale120 == 120 { return r; }
+
+  let x = (r.x as i64) * scale120;
+  let y = (r.y as i64) * scale120;
+  let right = x + (r.width as i64) * scale120;
+  let bottom = y + (r.height as i64) * scale120;
+  let left = (x - (if x < 0 { 119 } else { 0 })) / 120;
+  let top = (y - (if y < 0 { 119 } else { 0 })) / 120;
+  return geom::rect(
+    geom::clamp_i32(left), geom::clamp_i32(top),
+    geom::clamp_i32((right + (if right > 0 { 119 } else { 0 })) / 120 - left),
+    geom::clamp_i32((bottom + (if bottom > 0 { 119 } else { 0 })) / 120 - top),
+  );
+}
+
 // Captures the latest visible revision and pins its pixels independently of the surface.
 //
 // **Parameters**
 //
 // - `state` — Committed surfaces and private images.
 // - `surface` — Selected generation, never a bare wire ID.
-// - `last` — Last successfully submitted revision for this output.
+// - `last` is the last submission for this output, or empty to pin unconditionally.
+// - `scale120` is the output scale in units of 1/120.
 //
 // **Returns**
 //
 // A snapshot whose image the caller must release after the final use.
 // An empty snapshot for absent, hidden, unchanged or unavailable content.
-fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> Snapshot {
+fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&, scale120: i32 = 120) -> Snapshot {
   if !core::is_surface_visible(state, surface) { return Snapshot {}; }
 
   let current = core::live_slot(state.surfaces, surface);
   guard current else { return Snapshot {}; }
 
-  if core::same_handle(last.surface, surface) && last.commit == current.commit_seq {
-    return Snapshot {};
+  if last.revision == state.desktop.revision && core::same_handle(last.surface, surface) &&
+    last.commit == current.commit_seq {
+      return Snapshot {};
   }
 
   let image_handle = current.image;
   let commit = current.commit_seq;
   let mapping = current.mapping;
-  let offset_x = current.offset_x;
-  let offset_y = current.offset_y;
+  let window = current.window;
 
   guard core::retain_shm_image(state, image_handle) else { return Snapshot {}; }
 
@@ -55,13 +75,18 @@ fn latch(state: core::State&, surface: core::Handle, last: const Snapshot&) -> S
     height: image.height
   };
   let logical = geom::logical_size(mapping, pixels);
+  let visual = if core::is_set(window.toplevel) { window.visual } else {
+    geom::rect(current.offset_x, current.offset_y, logical.width, logical.height)
+  };
   return Snapshot {
+    revision: state.desktop.revision,
+    toplevel: window.toplevel,
     pixels: pixels,
     mapping: mapping,
     surface: surface,
     commit: commit,
     image: image_handle,
-    bounds: geom::rect(offset_x, offset_y, logical.width, logical.height),
+    bounds: physical_bounds(visual, scale120),
   };
 }
 

@@ -75,7 +75,6 @@ struct DirectSlot {
 // Main-thread pool of renderer-owned staging slots for zero-handoff resident shmem ingestion.
 struct DirectSlotPool {
   enabled: bool = false,
-  selected: Handle = Handle {},
   slots: DirectSlot[DIRECT_SLOT_COUNT] = [DirectSlot {}; DIRECT_SLOT_COUNT],
   direct_copies: u64 = 0,
   direct_repairs: u64 = 0,

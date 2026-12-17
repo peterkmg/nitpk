@@ -82,6 +82,7 @@ fn configure_targets(device: const Device&, out: Renderer&, state: core::State&,
     // a resize discards output images but leaves the sampled source valid
     if config.format != out.format {
       invalidate_replays(out);
+      close_layers(device, out);
       close_texture(device, out.texture);
       close_pipeline(device, out.pipeline);
       guard open_pipeline(device, out.pipeline, config.format) else { return false; }

@@ -8,6 +8,7 @@ import native.linux;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
+import src.proto.wayland;
 import src.render.backends.nested.adapter;
 import src.runtime.event_loop;
 import src.scene.latch;
@@ -17,7 +18,7 @@ import tests.common.live.peer;
 import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 
-fn test_pending_target_reselects_reused_slot(t: goosetest::Test&) {
+fn test_pending_target_tracks_reused_slot(t: goosetest::Test&) {
   var srv = wire::Server {};
   srv.allow_client_fds = true;
   var rx = slice_pool<u8> {};
@@ -48,10 +49,9 @@ fn test_pending_target_reselects_reused_slot(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, first));
   t.assert_true(nested::service(link, out, srv, tx, state, rt));
   t.assert_true(link.pending);
-  let old = state.direct_slots.selected;
+  let old = state.desktop.bottom;
   t.assert_true(core::is_set(old));
-  rt.repaint.surface = old;
-  rt.repaint.commit = 3;
+  state.surfaces[old.slot].painted = 3;
   core::disconnect_client(srv, rx, tx, state, first.slot);
   t.assert_eq(0, state.live_shm_images);
 
@@ -64,12 +64,12 @@ fn test_pending_target_reselects_reused_slot(t: goosetest::Test&) {
 
   var signal: u8[2] = [0; 2];
   t.assert_eq(1, linux::socket_read(worker_fd, signal));
-  let current = state.direct_slots.selected;
+  let current = state.desktop.bottom;
   t.assert_eq(old.slot, current.slot);
   t.assert_ne(old.gen, current.gen);
   t.assert_false(core::has_repaint_batches(srv, state, rt.repaint));
   t.assert_eq(0, core::deliver_repaint_batches(srv, tx, state, 10, rt.repaint));
-  rt.repaint.surface = current;
+  state.surfaces[current.slot].painted = 3;
   t.assert_eq(1, core::deliver_repaint_batches(srv, tx, state, 20, rt.repaint));
 }
 
@@ -103,7 +103,7 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   defer live::teardown_server(srv, rx, tx, state);
 
   var renderer = render::Renderer {};
-  renderer.pipeline.max_width = 1;
+  renderer.pipeline.max_width = 2;
   renderer.pipeline.max_height = 2;
   var device = render::Device {};
 
@@ -111,7 +111,20 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   var peer = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, owner);
   harness::open_session(t, srv, rx, tx, state, peer);
-  let _ = harness::map_toplevel(t, srv, rx, tx, state, owner);
+  let _ = harness::map_toplevel(t, srv, rx, tx, state, peer);
+  let lower = state.desktop.bottom;
+  let lower_image = state.surfaces[lower.slot].image;
+
+  let ids = harness::map_toplevel(t, srv, rx, tx, state, owner);
+  let fd, _ = os_fd::make_backing_file(t, 64, false);
+  defer linux::close_fd(fd);
+  let pool = harness::stage_shm_pool(t, srv, owner, fd);
+  let buffer = harness::alloc_id(owner);
+  harness::track(owner, buffer, harness::TrackKind.Buffer);
+  wl_req::req_shm_pool_create_buffer(owner.req, pool, buffer, 0, 3, 2, 12, wl::SHM_FORMAT_XRGB8888);
+  wl_req::req_surface_attach(owner.req, ids.wl_id, buffer, 0, 0);
+  wl_req::req_surface_commit(owner.req, ids.wl_id);
+  t.assert_true(harness::flush(srv, rx, tx, state, owner));
 
   var rt = runtime::Loop {};
   renderer.active = true;
@@ -126,7 +139,11 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   t.assert_true(srv.clients[owner.slot].closing);
   t.assert_false(srv.clients[peer.slot].closing);
   t.assert_false(core::is_set(renderer.last.surface));
-  t.assert_false(core::is_set(core::select_surface(srv, state, renderer.last.surface)));
+  t.assert_true(core::same_handle(lower, core::hit_test(srv, state, 0, 0).surface));
+  t.assert_eq(1, state.shm_images[lower_image.slot].ref_count);
+  t.assert_eq(0, renderer.pending.len);
+  t.assert_eq(0, state.surfaces[lower.slot].painted);
+  core::disconnect_client(srv, rx, tx, state, peer.slot);
 
   core::disconnect_client(srv, rx, tx, state, owner.slot);
   t.assert_eq(0, state.live_shm_images);
@@ -178,9 +195,12 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
   t.assert_eq(1, linux::socket_read(worker_fd, packet));
   t.assert_eq(1, packet[0]);
   var frame = render::Frame {};
-  t.assert_true(render::latch_frame(out, state, frame));
+  out.pipeline.max_width = 800;
+  out.pipeline.max_height = 600;
+  t.assert_true(render::latch_frame(srv, tx, out, state, frame));
   t.assert_eq(4, frame.snapshot.commit);
   out.last = frame.snapshot;
+  out.pending.clear();
   t.assert_true(core::release_shm_image(state, frame.snapshot.image));
 
   wl_req::req_surface_attach(s.req, ids.wl_id, 0, 0, 0);
@@ -190,7 +210,7 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
 
   t.assert_true(nested::service(link, out, srv, tx, state, rt));
   var clear = render::Frame {};
-  t.assert_true(render::latch_frame(out, state, clear));
+  t.assert_true(render::latch_frame(srv, tx, out, state, clear));
   t.assert_true(clear.is_clear);
   t.assert_false(core::is_set(clear.snapshot.image));
 }

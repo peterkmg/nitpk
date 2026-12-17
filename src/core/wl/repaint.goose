@@ -4,8 +4,6 @@ namespace core;
 // Optional output restriction for mapped surfaces. Role-free probes remain independent.
 struct Repaint {
   restricted: bool = false,
-  surface: Handle = Handle {},
-  commit: u64 = 0,
 }
 
 // Checks visibility and output capacity for this surface revision.
@@ -14,20 +12,21 @@ struct Repaint {
 //
 // - `state` — Surface and image pools.
 // - `surface` — Batch owner.
-// - `repaint` — Latest revision accepted by the selected output.
+// - `commit` is the sequence that queued the callbacks.
+// - `repaint` determines whether output retirement is required.
 //
 // **Returns**
 //
 // `true` for an eligible surface.
 // `false` for stale, hidden or pending content.
-fn can_repaint(state: State&, surface: Handle, repaint: Repaint) -> bool {
+fn can_repaint(state: State&, surface: Handle, commit: u64, repaint: Repaint) -> bool {
   if !is_surface_visible(state, surface) { return false; }
 
   let current = live_slot(state.surfaces, surface);
   guard current else { return false; }
 
   return !repaint.restricted || current.role == SurfaceRole.None
-    || (same_handle(surface, repaint.surface) && current.commit_seq == repaint.commit);
+    || (commit > 0 && commit <= current.painted);
 }
 
 // Returns the most recently committed non-detached frame batch handle for a live surface.
@@ -209,7 +208,8 @@ fn has_repaint_batches(srv: wire::Server&, state: State&, repaint: Repaint = Rep
     if !client || client.closing || client.peer_hup { continue; }
 
     let surface = live_slot(state.surfaces, surface_handle);
-    if surface && surface.client_slot == client_handle.slot && can_repaint(state, surface_handle, repaint) {
+    if !surface || surface.client_slot != client_handle.slot { continue; }
+    if can_repaint(state, surface_handle, batch.commit, repaint) {
       return true;
     }
   }
@@ -246,7 +246,7 @@ fn deliver_repaint_batches(
     let surface = batch.surface;
     let eligible = !batch.detached && !is_set(batch.prev);
 
-    if eligible && can_repaint(state, surface, repaint) {
+    if eligible && can_repaint(state, surface, batch.commit, repaint) {
       match complete_frame_batch(srv, tx, state, handle, time_ms) {
         Delivered => {
           delivered += 1;

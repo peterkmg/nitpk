@@ -427,17 +427,17 @@ fn test_fallback_staging_bounds(t: goosetest::Test&) {
   let fb_small = pool_shm_image(8, 8, big_off);
   pixels.items.resize(big_off + fb_big.byte_len, 0x33);
 
-  t.assert_true(render::stage_fallback_image(device, out, state, fb_big, fb_big.byte_len));
+  t.assert_true(render::stage_fallback_image(device, out.fallback, state, fb_big, fb_big.byte_len));
   let first_buf = out.fallback.buffer;
   let first_map = out.fallback.mapped;
   t.assert_ne(0, first_buf);
   t.assert_eq(fb_big.byte_len, out.fallback.capacity);
 
-  t.assert_true(render::stage_fallback_image(device, out, state, fb_big, fb_big.byte_len));
+  t.assert_true(render::stage_fallback_image(device, out.fallback, state, fb_big, fb_big.byte_len));
   t.assert_eq(first_buf, out.fallback.buffer);
   t.assert_eq(first_map, out.fallback.mapped);
 
-  t.assert_true(render::stage_fallback_image(device, out, state, fb_small, fb_small.byte_len));
+  t.assert_true(render::stage_fallback_image(device, out.fallback, state, fb_small, fb_small.byte_len));
   t.assert_eq(fb_small.byte_len, out.fallback.capacity);
 
   t.assert_eq(vk::SUCCESS, vk::begin_commands(out.gfx_cmd));

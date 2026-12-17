@@ -266,6 +266,7 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
     surface.pending_frame_cbs,
   );
 
+  state.frame_batches[handle.slot].commit = surface.commit_seq + 1;
   surface.pending_frame_cbs.clear();
   surface.last_batch = handle;
   surface.batch_count += 1;

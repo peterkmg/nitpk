@@ -1,6 +1,14 @@
 // State-toggle, constraint, parenting, and request dispatch handlers for xdg_toplevel.
 namespace core;
 
+// Preserve a complete UTF-8 prefix of the validated wire string.
+fn store_metadata(dest: u8[..256]&, text: const u8[:]) {
+  var end = min(text.len, 256);
+  while end > 0 && end < text.len && (text[end] & 0xC0) == 0x80 { end -= 1; }
+  dest.clear();
+  dest.append(text[..end]);
+}
+
 // Updates a toplevel's maximized or fullscreen flag and emits a configure once initial commit is done.
 //
 // **Parameters**
@@ -185,12 +193,16 @@ fn dispatch_toplevel_state(
     },
 
     xdg::TOPLEVEL_REQ_SET_TITLE => {
-      let _, ok = xdg::decode_toplevel_set_title(reader);
+      let req, ok = xdg::decode_toplevel_set_title(reader);
       guard ok else { return DispatchResult.BadArgs; }
+      let top = live_slot(state.toplevels, call.handle);
+      if top { store_metadata(top.title, req.title); }
     },
     xdg::TOPLEVEL_REQ_SET_APP_ID => {
-      let _, ok = xdg::decode_toplevel_set_app_id(reader);
+      let req, ok = xdg::decode_toplevel_set_app_id(reader);
       guard ok else { return DispatchResult.BadArgs; }
+      let top = live_slot(state.toplevels, call.handle);
+      if top { store_metadata(top.app_id, req.app_id); }
     },
     xdg::TOPLEVEL_REQ_SHOW_WINDOW_MENU => {
       let _, ok = xdg::decode_toplevel_show_window_menu(reader);

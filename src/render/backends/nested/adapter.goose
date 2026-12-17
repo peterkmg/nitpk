@@ -66,7 +66,7 @@ fn accept_image(link: Output&, out: render::Renderer&, state: core::State&) -> b
   out.trace.acquisition = lease.trace;
   out.trace_summary.acquire_retries += lease.trace.acq_retries;
 
-  // the selected client may have disappeared while the request was pending
+  // the desktop may have changed while the request was pending
   out.redraw = true;
   return true;
 }

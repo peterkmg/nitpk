@@ -1,6 +1,7 @@
 // Wire request router and O(client objects) client teardown.
 namespace core;
 
+import .desktop;
 import .pixels;
 import .wl.commit;
 import .wl.display;
@@ -353,5 +354,4 @@ fn disconnect_client(
   cancel_client_shm_work(state, client_slot);
   disconnect_shm_client(state, client_slot);
   wire::close_client(srv, rx, tx, client_slot);
-  if state.output.width > 0 { refresh_membership(srv, tx, state); }
 }

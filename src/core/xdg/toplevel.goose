@@ -60,19 +60,25 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
     call.version,
   );
 
-  commit_slot(
-    state.toplevels,
-    state.free_toplevels,
-    state.live_toplevels,
-    XdgToplevel {
-      active: true,
-      gen: handle.gen,
-      client_slot: call.client_slot,
-      object_id: new_id,
-      xdg_surface: call.handle,
-      ..
-    },
-  );
+  if state.free_toplevels.len > 0 {
+    let _ = state.free_toplevels.pop();
+  } else {
+    state.toplevels.push(XdgToplevel {});
+  }
+  state.live_toplevels += 1;
+  let top .= state.toplevels[handle.slot];
+  top.active = true;
+  top.gen = handle.gen;
+  top.client_slot = call.client_slot;
+  top.object_id = new_id;
+  top.xdg_surface = call.handle;
+  top.title.clear();
+  top.app_id.clear();
+  top.parent = Handle {};
+  top.pending_limits = SizeLimits {};
+  top.current_limits = SizeLimits {};
+  top.requested_maximized = false;
+  top.requested_fullscreen = false;
 
   let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
   if xdg_surface {
@@ -133,6 +139,8 @@ fn unmap_toplevel(state: State&, handle: Handle) {
   let top = live_slot(state.toplevels, handle);
   guard top;
 
+  top.title.clear();
+  top.app_id.clear();
   top.parent = Handle {};
   top.pending_limits = SizeLimits {};
   top.current_limits = SizeLimits {};
@@ -162,9 +170,9 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
   let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
   if xdg_surface && same_handle(xdg_surface.toplevel, call.handle) {
     let surface_handle = xdg_surface.surface;
+    forget_window(srv, tx, state, surface_handle, true);
     unmap_toplevel(state, call.handle);
     clear_surface_content(state, surface_handle);
-    if state.output.width > 0 { refresh_membership(srv, tx, state); }
 
     let cleared = live_slot(state.xdg_surfaces, xdg_handle);
     if cleared {

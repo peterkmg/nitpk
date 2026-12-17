@@ -118,6 +118,7 @@ fn close_renderer(device: const Device&, out: Renderer&, epfd: i32, state: core:
   if out.submitted && device.handle != 0 && out.rendered != 0 {
     let _ = vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER);
     out.submitted = false;
+    release_pins(state, out.painted, false);
     if log::frame_trace_enabled() && out.trace.active {
       out.trace.observed_ns = clock_ns();
       resolve_gpu_timestamps(device, out.query_pool, out.trace, out.trace_summary);
@@ -128,16 +129,6 @@ fn close_renderer(device: const Device&, out: Renderer&, epfd: i32, state: core:
     }
   }
 
-  if out.active_slot >= 0 && out.active_slot < core::DIRECT_SLOT_COUNT {
-    state.direct_slots.slots[out.active_slot].in_flight = false;
-    out.active_slot = -1;
-  }
-  if core::is_set(out.pin) {
-    let _ = core::release_shm_image(state, out.pin);
-    out.pin = core::Handle {};
-  }
-
-  // detach or materialize surviving direct images before unmapping staging allocations
   core::detach_direct_shm_images(state);
   for i in core::DIRECT_SLOT_COUNT { state.direct_slots.slots[i] = core::DirectSlot {}; }
   state.direct_slots.enabled = false;
@@ -161,6 +152,7 @@ fn close_renderer(device: const Device&, out: Renderer&, epfd: i32, state: core:
     if out.query_pool != 0 { vk::destroy_query_pool(handle, out.query_pool); }
     for i in core::DIRECT_SLOT_COUNT { close_direct_staging(device, out.direct[i]); }
     close_direct_staging(device, out.fallback);
+    close_layers(device, out);
     close_texture(device, out.texture);
     release_targets(device, out);
     close_pipeline(device, out.pipeline);
@@ -192,8 +184,12 @@ fn reset_renderer(out: Renderer&) {
   out.ep_sem = 0;
   out.ep_sem_dirty = false;
   out.sync_fd = -1;
-  out.active_slot = -1;
-  out.pin = core::Handle {};
+  out.revision = 0;
+  out.scale120 = 120;
+  out.upload_bytes = 0;
+  out.painted.clear();
+  out.pending.clear();
+  out.quads.clear();
   out.last = scene::Snapshot {};
   out.tex_surface = core::Handle {};
   out.tex_image = core::Handle {};

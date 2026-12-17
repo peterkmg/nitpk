@@ -3,6 +3,7 @@ namespace render;
 
 import os;
 
+import .layers;
 import .record;
 import .resources;
 import .submit;
@@ -43,8 +44,13 @@ root struct Renderer {
   ep_sem: vk::Semaphore = 0,
   ep_sem_dirty: bool = false,
   sync_fd: i32 = -1,
-  active_slot: i32 = -1,
-  pin: core::Handle = core::Handle {},
+  revision: u64 = 0,
+  scale120: i32 = 120,
+  pending: scene::Snapshot[>..] = [],
+  painted: scene::Snapshot[>..] = [],
+  layers: Layer[>..] = [],
+  quads: Quad[>..] = [],
+  upload_bytes: i64 = 0,
   last: scene::Snapshot = scene::Snapshot {},
   tex_surface: core::Handle = core::Handle {},
   tex_image: core::Handle = core::Handle {},
@@ -139,13 +145,12 @@ fn retire_frame(
     }
   }
 
-  if out.active_slot >= 0 && out.active_slot < core::DIRECT_SLOT_COUNT {
-    state.direct_slots.slots[out.active_slot].in_flight = false;
-    out.active_slot = -1;
-  }
-  if core::is_set(out.pin) {
-    let _ = core::release_shm_image(state, out.pin);
-    out.pin = core::Handle {};
+  release_pins(state, out.painted, true);
+  for &layer in out.layers {
+    if layer.staging.buffer != 0 && (layer.source != layer.staging.buffer ||
+      layer.staging.capacity > FALLBACK_RETAIN_MAX_BYTES) {
+        close_direct_staging(device, layer.staging);
+    }
   }
   if out.fallback.buffer != 0 && !out.fallback_used {
     close_direct_staging(device, out.fallback);
@@ -168,92 +173,48 @@ fn retire_frame(
   log::debug("render", "render complete") {
     it.uint("frame", out.serial);
   };
-  rt.repaint.surface = out.last.surface;
-  rt.repaint.commit = out.last.commit;
+
   return true;
 }
 
-// Prepares texture, staging source, target damage, and handoff trace for one latched surface commit.
+// Stage a single source for the specialized transfer path or prepare the ordered quad list.
 fn prepare_frame(
-  device: const Device&,
-  out: Renderer&,
-  srv: wire::Server&,
-  tx: slice_pool<u8>&,
-  state: core::State&,
-  frame: Frame&,
-) -> bool, bool {
-  let tracing = log::frame_trace_enabled();
-  let img = core::live_slot(state.shm_images, frame.snapshot.image);
-  guard img else { return false, true; }
-  let current = core::live_slot(state.surfaces, frame.snapshot.surface);
-  guard current else { return false, true; }
-
-  let img_width = img.width as u32;
-  let img_height = img.height as u32;
-  frame.img_format = img.format;
-
-  guard img_width <= out.pipeline.max_width && img_height <= out.pipeline.max_height else {
-    wire::post_error(
-      srv, tx, current.client_slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_NO_MEMORY, "SHM exceeds texture limits",
-    );
-    return false, true;
-  }
-
-  let changed, tex_ok = ensure_texture(device, out, img_width, img_height, frame.img_format);
-  guard tex_ok else { return false, false; }
-
-  let stage0 = if tracing { clock_ns() } else { 0 };
-  guard stage_source(device, out, state, frame, changed) else { return false, false; }
-  if tracing { out.trace.stage_ns = clock_ns() - stage0; }
-
-  for i in out.targets.len {
-    let extent = geom::rect(0, 0, out.targets[i].width as i32, out.targets[i].height as i32);
-    scene::damage_surface(out.targets[i].history, extent, out.last, frame.snapshot, current.current.damage);
-  }
-
-  if tracing {
-    let replaced = if current.unlatched_commits > 1 { current.unlatched_commits - 1 } else { 0 };
-    current.unlatched_commits = 0;
-    out.trace.handoff = scene::HandoffTrace {
-      active: true,
-      is_clear: false,
-      commit: current.trace,
-      replaced: replaced,
-      latch_ns: out.trace.wake_ns,
-      qcopy_ns: 0,
-      enqueue_ns: out.trace.wake_ns,
-    };
-  }
-  return true, true;
-}
-
-// Selects the active toplevel surface and latches a snapshot or output clear.
-fn latch_frame(
-  out: Renderer&,
-  state: core::State&,
-  frame: Frame&,
+  device: const Device&, out: Renderer&, state: core::State&, frame: Frame&,
 ) -> bool {
-  let surface = state.direct_slots.selected;
   let tracing = log::frame_trace_enabled();
-  if core::is_set(surface) {
-    if tracing { out.trace.wake_ns = clock_ns(); }
-    let previous = if out.redraw { scene::Snapshot {} } else { out.last };
-    frame.snapshot = scene::latch(state, surface, previous);
-    return core::is_set(frame.snapshot.image);
+  let stage0 = if tracing { clock_ns() } else { 0 };
+  reconcile_layers(device, out);
+  if frame.is_clear {
+    invalidate_replays(out);
+    close_texture(device, out.texture);
+  } else if out.pending.len > 1 {
+    guard prepare_layers(device, out, state) else { return false; }
+  } else {
+    let img = core::live_slot(state.shm_images, frame.snapshot.image);
+    guard img else { return false; }
+    frame.img_format = img.format;
+    let changed, ok = ensure_texture(device, out, img.width as u32, img.height as u32, img.format);
+    guard ok && stage_source(device, out, state, frame, changed) else { return false; }
   }
-  if !out.redraw && !core::is_set(out.last.surface) { return false; }
+  damage_stack(out, state);
 
-  frame.is_clear = true;
   if tracing {
-    let now = clock_ns();
-    out.trace.wake_ns = now;
+    out.trace.stage_ns = clock_ns() - stage0;
     out.trace.handoff = scene::HandoffTrace {
       active: true,
-      is_clear: true,
-      latch_ns: now,
-      enqueue_ns: now,
+      is_clear: frame.is_clear,
+      latch_ns: out.trace.wake_ns,
+      enqueue_ns: out.trace.wake_ns,
       ..
     };
+    for snap in out.pending {
+      let current = core::live_slot(state.surfaces, snap.surface);
+      if current && current.unlatched_commits > 0 {
+        out.trace.handoff.replaced += current.unlatched_commits - 1;
+        out.trace.handoff.commit = current.trace;
+        current.unlatched_commits = 0;
+      }
+    }
   }
   return true;
 }
@@ -294,14 +255,7 @@ fn service_frame<Acquire>(
   if !out.ready { return true; }
   rt.recheck_ns = 0;
 
-  let surface = core::select_surface(srv, state, out.last.surface);
-  state.direct_slots.selected = surface;
-  if !out.redraw && !core::is_set(surface) && !core::is_set(out.last.surface) { return true; }
-  if !out.redraw && core::same_handle(surface, out.last.surface) {
-    let current = core::live_slot(state.surfaces, surface);
-    guard current else { return true; }
-    if current.commit_seq == out.last.commit { return true; }
-  }
+  if !out.redraw && out.revision == state.desktop.revision { return true; }
 
   let acquired = Acquire(out.serial);
   guard !acquired.failed else { return false; }
@@ -309,41 +263,28 @@ fn service_frame<Acquire>(
   if idx < 0 { return true; }
   guard idx < out.targets.len && out.active else { return false; }
 
-  var frame = Frame {};
-  if !latch_frame(out, state, frame) { return true; }
-
-  var keep_pin = false;
-  defer if !keep_pin && core::is_set(frame.snapshot.image) {
-    let _ = core::release_shm_image(state, frame.snapshot.image);
+  var frame = Frame {
+    idx: idx,
+    ..
+  };
+  defer {
+    release_pins(state, out.pending, false);
+    out.pending.clear();
   }
-
-  if !frame.is_clear {
-    let proceed, ok = prepare_frame(device, out, srv, tx, state, frame);
-    guard ok else { return false; }
-    if !proceed {
-      // a rejected client must not strand an acquired image while dispatch sleeps
-      rt.recheck_ns = max(1, wire::now_ns(srv));
-      return true;
-    }
-  } else {
-    invalidate_replays(out);
-    close_texture(device, out.texture);
-    for i in out.targets.len { scene::reset_history(out.targets[i].history, 0); }
+  if !latch_frame(srv, tx, out, state, frame) {
+    // revisit the acquired image after rejecting the oversized client
+    rt.recheck_ns = max(1, wire::now_ns(srv));
+    return true;
   }
+  guard prepare_frame(device, out, state, frame) else { return false; }
+  guard submit_frame(device, out, state, frame, srv.epfd) else { return false; }
 
-  frame.idx = idx;
-  guard submit_frame(device, out, frame, srv.epfd) else { return false; }
-  keep_pin = true;
-  if frame.direct_slot >= 0 {
-    out.active_slot = frame.direct_slot;
-    state.direct_slots.slots[frame.direct_slot].in_flight = true;
-  }
   if out.sync_fd >= 0 { return true; }
   return retire_frame(device, out, srv.epfd, state, rt);
 }
 
 // Publish history, ownership and trace data only after the queue accepts the frame.
-fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32) -> bool {
+fn submit_frame(device: const Device&, out: Renderer&, state: core::State&, frame: Frame&, epfd: i32) -> bool {
   let tracing = log::frame_trace_enabled();
   var outcome = SubmitOutcome {};
   if tracing { outcome.dequeue_ns = clock_ns(); }
@@ -355,7 +296,8 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   frame.covers_target = !frame.is_clear && bounds.x == 0 && bounds.y == 0 &&
     bounds.width == target.width as i32 && bounds.height == target.height as i32;
   let mapping = frame.snapshot.mapping;
-  let can_dma = target.retained_transfer && mapping.scale == 1 && mapping.transform == 0 && device.dma != 0 &&
+  let can_dma = out.pending.len == 1 && out.scale120 == 120 && target.retained_transfer &&
+    mapping.scale == 1 && mapping.transform == 0 && device.dma != 0 &&
     frame.covers_target && frame.direct_opaque && frame.img_format == core::ShmFormat.Xrgb8888 && frame.src_buf != 0;
 
   if out.fence_dirty {
@@ -377,7 +319,8 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   out.redraw = false;
   out.serial += 1;
   log::debug("render", "submit") {
-    it.uint("frame", out.serial).uint("commit", frame.snapshot.commit).int("image", idx)
+    it.uint("frame", out.serial).uint("revision", state.desktop.revision).int("layers", out.pending.len)
+    .uint("commit", frame.snapshot.commit).int("image", idx)
     .uint("prev", outcome.prev_rev).int("cleared", outcome.coverage.cleared)
     .int("drawn", outcome.coverage.drawn).int("upload", outcome.upload_bytes).int("slot", frame.snapshot.surface.slot);
   };
@@ -389,7 +332,16 @@ fn submit_frame(device: const Device&, out: Renderer&, frame: Frame&, epfd: i32)
   out.submitted = true;
   out.ready = false;
 
-  out.pin = frame.snapshot.image;
+  out.revision = state.desktop.revision;
+  out.painted.clear();
+  out.painted.append(out.pending);
+  out.pending.clear();
+  for snap, i in out.painted {
+    if out.layers.len > 0 { out.layers[i].previous = snap; }
+    let img = core::live_slot(state.shm_images, snap.image);
+    if img && img.direct_slot >= 0 { state.direct_slots.slots[img.direct_slot].in_flight = true; }
+  }
+  out.upload_bytes = outcome.upload_bytes;
   finish_submit(device, out, frame, outcome, epfd);
   return true;
 }
