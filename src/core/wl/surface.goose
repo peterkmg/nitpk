@@ -16,7 +16,9 @@ fn set_surface_visible(state: State&, surface: Handle, visible: bool) -> bool {
   let target = live_slot(state.surfaces, surface);
   guard target else { return false; }
 
-  if target.visible != visible && target.role == SurfaceRole.XdgToplevel { state.desktop.revision += 1; }
+  if target.visible != visible && (target.role == SurfaceRole.XdgToplevel || target.role == SurfaceRole.Subsurface) {
+    state.desktop.revision += 1;
+  }
   target.visible = visible;
   return true;
 }
@@ -36,6 +38,10 @@ fn is_surface_visible(state: State&, surface: Handle) -> bool {
   guard target else { return false; }
 
   if target.role == SurfaceRole.None || target.role == SurfaceRole.Cursor { return target.visible; }
+
+  if target.role == SurfaceRole.Subsurface {
+    return is_tree_visible(state, surface) && is_subsurface_mapped(state, surface);
+  }
 
   return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
 }
@@ -70,6 +76,8 @@ fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u
   surface.object_id = object_id;
 
   surface.xdg_surface = Handle {};
+  surface.subsurface = Handle {};
+  surface.children = [SubsurfaceOrder {}; 2];
   surface.role = SurfaceRole.None;
   surface.commit_seq = 0;
   surface.painted = 0;
@@ -151,6 +159,18 @@ fn destroy_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
       call,
       wl::SURFACE_ERROR_DEFUNCT_ROLE_OBJECT,
       "wl_surface destroyed before its xdg_surface role",
+    );
+
+    return;
+  }
+
+  guard !is_set(surface.subsurface) else {
+    post_error(
+      srv,
+      tx,
+      call,
+      wl::SURFACE_ERROR_DEFUNCT_ROLE_OBJECT,
+      "wl_surface destroyed before its wl_subsurface role",
     );
 
     return;

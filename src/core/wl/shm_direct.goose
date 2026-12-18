@@ -253,6 +253,9 @@ fn resolve_direct_target(
 ) -> DirectCopyOutcome, ShmCopyStatus {
   if !state.direct_slots.enabled { return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok; }
 
+  // synchronized subsurface commits cache pixels until parent apply and must not hold direct WC slots
+  if is_effectively_sync(state, surface_handle) { return DirectCopyOutcome.Fallback, ShmCopyStatus.Ok; }
+
   // avoid mutating a direct staging slot if frame-callback batch limits will reject this commit
   let surf = live_slot(state.surfaces, surface_handle);
   if surf && surf.pending_frame_cbs.len > 0 &&

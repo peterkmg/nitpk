@@ -203,6 +203,7 @@ fn init_frame_batch(
   batch.next = Handle {};
   batch.detached = false;
   batch.ready = false;
+  batch.cached_commit = Handle {};
   batch.callbacks.clear();
   batch.callbacks.append(callbacks);
 }
@@ -222,7 +223,13 @@ fn init_frame_batch(
 //
 // `true` if all pending callbacks were queued or the surface had none.
 // `false` for a stale surface or after posting a batch limit error.
-fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call) -> bool {
+fn commit_frame_callbacks(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  cached_commit: Handle = Handle {},
+) -> bool {
   let initial = live_slot(state.surfaces, call.handle);
   guard initial else { return false; }
 
@@ -266,7 +273,9 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
     surface.pending_frame_cbs,
   );
 
-  state.frame_batches[handle.slot].commit = surface.commit_seq + 1;
+  let cached = is_set(cached_commit);
+  state.frame_batches[handle.slot].cached_commit = cached_commit;
+  state.frame_batches[handle.slot].commit = if cached { 0 } else { surface.commit_seq + 1 };
   surface.pending_frame_cbs.clear();
   surface.last_batch = handle;
   surface.batch_count += 1;
@@ -279,4 +288,74 @@ fn commit_frame_callbacks(srv: wire::Server&, tx: slice_pool<u8>&, state: State&
   }
 
   return true;
+}
+
+// Rebinds cached frame batches tagged with `from_commit` onto `to_commit` during commit merging.
+fn rebind_cached_callbacks(state: State&, surface_h: Handle, from_commit: Handle, to_commit: Handle) {
+  let surface = live_slot(state.surfaces, surface_h);
+  guard surface;
+
+  var handle = surface.first_batch;
+  while is_set(handle) {
+    let entry = live_slot(state.frame_batches, handle);
+    guard entry else { break; }
+    if same_handle(entry.cached_commit, from_commit) {
+      entry.cached_commit = to_commit;
+    }
+    handle = entry.next;
+  }
+}
+
+// Promotes cached frame batches belonging to `commit_h` on `surface_h` to `commit_seq` in FIFO order.
+fn promote_cached_callbacks(state: State&, surface_h: Handle, commit_seq: u64, commit_h: Handle) {
+  let surface = live_slot(state.surfaces, surface_h);
+  guard surface;
+
+  var handle = surface.first_batch;
+  while is_set(handle) {
+    let entry = live_slot(state.frame_batches, handle);
+    guard entry else { break; }
+    if same_handle(entry.cached_commit, commit_h) {
+      entry.cached_commit = Handle {};
+      entry.commit = commit_seq;
+    }
+    handle = entry.next;
+  }
+}
+
+// Retires cached frame batches belonging to `commit_h` on `surface_h`, preserving other batches.
+fn retire_cached_callbacks(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  surface_h: Handle,
+  commit_h: Handle,
+  notify_client: bool,
+) {
+  let surface = live_slot(state.surfaces, surface_h);
+  guard surface;
+
+  let client_slot = surface.client_slot;
+  var retired_any = false;
+  var handle = surface.first_batch;
+  while is_set(handle) {
+    let entry = live_slot(state.frame_batches, handle);
+    guard entry else { break; }
+    let next = entry.next;
+    if same_handle(entry.cached_commit, commit_h) {
+      if notify_client {
+        retire_callback_ids(srv, tx, client_slot, entry.callbacks);
+        retired_any = true;
+      }
+      release_frame_batch(state, handle);
+    }
+    handle = next;
+  }
+
+  if notify_client && retired_any {
+    wire::queue_events(srv, tx, client_slot);
+  }
+  if state.live_frame_batches == 0 {
+    state.frame_queue.clear();
+  }
 }

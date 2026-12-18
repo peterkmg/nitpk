@@ -30,13 +30,10 @@ fn latch_frame(
   srv: wire::Server&, tx: slice_pool<u8>&, out: Renderer&, state: core::State&, frame: Frame&,
 ) -> bool {
   if log::frame_trace_enabled() { out.trace.wake_ns = clock_ns(); }
-  var next = state.desktop.bottom;
-  while core::is_set(next) {
-    let handle = next;
+  core::collect_paint_order(srv, state, out.surfaces);
+  for handle in out.surfaces {
     let current = core::live_slot(state.surfaces, handle);
     guard current else { return false; }
-    next = current.window.above;
-    if !current.visible || srv.clients[current.client_slot].closing { continue; }
 
     let empty = scene::Snapshot {};
     let snap = scene::latch(state, handle, empty, out.scale120);

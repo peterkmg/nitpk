@@ -72,6 +72,7 @@ fn dismiss_through(
       let surface = live_slot(state.surfaces, shell.surface);
       if surface && is_set(surface.window.toplevel) {
         if surface.window.member { send_crossing(srv, tx, state, shell.surface, false); }
+        let _ = unmap_subtree_children(srv, tx, state, shell.surface, true, 0);
         unlink_window(state, surface.window);
         surface.window = Window {};
         state.desktop.revision += 1;
@@ -194,7 +195,6 @@ fn publish_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
   }
   publish_window(state, shell.surface, popup.root, geometry);
   follow_popups(srv, tx, state, parent.surface);
-  sync_focus(srv, tx, state);
 }
 
 // A dismissed popup cannot remap. A paused commit still owns its completed copy

@@ -76,6 +76,7 @@ fn decode_registry_event(session: Session&, op: u16, reader: binary::Reader&) ->
     is_compositor: iface == wl::COMPOSITOR_INTERFACE,
     is_wm_base: iface == xdg::WM_BASE_INTERFACE,
     is_fixes: iface == wl::FIXES_INTERFACE,
+    is_subcompositor: iface == wl::SUBCOMPOSITOR_INTERFACE,
   });
 
   return true;

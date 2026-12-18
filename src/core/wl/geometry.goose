@@ -12,7 +12,7 @@ fn commit_pixels(state: State&, surface: Surface&, kind: AttachmentKind) -> geom
       };
     }
   } else if kind == AttachmentKind.Unchanged {
-    let image = live_slot(state.shm_images, surface.image);
+    let image = live_slot(state.shm_images, effective_prev_image(state, surface));
     if image {
       return geom::Size {
         width: image.width,
@@ -41,34 +41,30 @@ fn collect_damage(surface: Surface&, pixels: geom::Size, size: geom::Size, out: 
   return true;
 }
 
-// Computes the effective xdg geometry before publication, including the first content bounds.
+// Computes the effective xdg geometry before publication against the combined surface-tree bounds.
 //
 // **Parameters**
 //
-// - `shell` — Role state with pending geometry.
-// - `image` — Candidate content dimensions.
-// - `first` — Whether this commit supplies the first image since role creation or unmap.
+// - `shell` - Role state with pending geometry.
+// - `bounds` - Prospective combined bounding box of the root surface and its subsurfaces.
+// - `first` - Whether this commit supplies the first image since role creation or unmap.
 //
 // **Returns**
 //
-// Effective geometry, with zero extent if the requested rectangle misses the surface.
-fn effective_geometry(shell: XdgSurface&, image: geom::Size, first: bool) -> geom::Rect {
+// Effective geometry, with zero extent if the requested rectangle misses the combined surface tree.
+fn effective_geometry(shell: XdgSurface&, bounds: geom::Rect, first: bool) -> geom::Rect {
   let area = shell.pending_geometry;
   if area.width == 0 {
-    return geom::rect(0, 0, image.width, image.height);
+    return bounds;
   }
 
   if !first && !shell.geometry_changed {
     return shell.current_geometry;
   }
 
-  let left = max(0, area.x);
-  let top = max(0, area.y);
-  let right = min(image.width as i64, (area.x as i64) + area.width);
-  let bottom = min(image.height as i64, (area.y as i64) + area.height);
-  if right <= left || bottom <= top { return geom::Rect {}; }
-
-  return geom::rect(left, top, (right - left) as i32, (bottom - top) as i32);
+  let clamped = geom::intersect(area, bounds);
+  if clamped.width <= 0 || clamped.height <= 0 { return geom::Rect {}; }
+  return clamped;
 }
 
 // Validates the final limits and geometry together before any callbacks or state are published.
@@ -133,7 +129,8 @@ fn validate_commit(
     }
   }
 
-  let geometry = effective_geometry(shell, size, !is_set(surface.image));
+  let bounds = prospective_tree_bounds(state, call.handle, size);
+  let geometry = effective_geometry(shell, bounds, !is_set(surface.image));
   guard geometry.width > 0 && geometry.height > 0 else {
     wire::post_error(
       srv,

@@ -40,7 +40,7 @@ struct Seat {
 
 fn focus_target(srv: wire::Server&, state: State&, handle: Handle) -> Focus {
   let surface = live_slot(state.surfaces, handle);
-  guard surface && surface.visible && is_set(surface.window.toplevel) else { return Focus {}; }
+  guard surface && is_set(surface.window.toplevel) && is_surface_visible(state, handle) else { return Focus {}; }
   let slot = surface.client_slot;
   let client .= srv.clients[slot];
   guard !client.closing && !client.peer_hup else { return Focus {}; }

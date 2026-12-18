@@ -28,11 +28,12 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   s.registry = harness::alloc_id(s);
   wl_req::req_display_get_registry(s.req, wire::DISPLAY_ID, s.registry);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
-  t.assert_eq(3, s.globals.len);
+  t.assert_eq(4, s.globals.len);
 
   var saw_compositor = false;
   var saw_wm_base = false;
   var saw_fixes = false;
+  var saw_subcompositor = false;
   for g in s.globals {
     if g.is_compositor {
       t.assert_eq(core::GLOBAL_COMPOSITOR, g.name);
@@ -46,11 +47,16 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
       t.assert_eq(core::GLOBAL_FIXES, g.name);
       t.assert_eq(wl::FIXES_VERSION, g.version);
       saw_fixes = true;
+    } else if g.is_subcompositor {
+      t.assert_eq(core::GLOBAL_SUBCOMPOSITOR, g.name);
+      t.assert_eq(wl::SUBCOMPOSITOR_VERSION, g.version);
+      saw_subcompositor = true;
     }
   }
   t.assert_true(saw_compositor);
   t.assert_true(saw_wm_base);
   t.assert_true(saw_fixes);
+  t.assert_true(saw_subcompositor);
   harness::close_session(t, srv, rx, tx, state, s);
 }
 

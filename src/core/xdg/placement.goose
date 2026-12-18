@@ -93,6 +93,7 @@ fn follow_popups(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
     win.visual.x = geom::clamp_i32(win.anchor_x - win.geometry.x + current.offset_x);
     win.visual.y = geom::clamp_i32(win.anchor_y - win.geometry.y + current.offset_y);
     update_membership(srv, tx, state, next, win);
+    sync_tree_geometry(srv, tx, state, next, 0);
     next = win.above;
   }
 }

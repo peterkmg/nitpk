@@ -39,12 +39,15 @@ fn release_surface(
 
   if same_handle(state.seat.cursor, handle) { state.seat.cursor = Handle {}; }
   let had_image = is_set(initial.image);
+  let sub_handle = initial.subsurface;
   if log::enabled(log::Level.Debug) && had_image {
     log::debug("surface", "release") {
       it.int("slot", handle.slot).uint("gen", handle.gen);
     };
   }
 
+  if is_set(sub_handle) { detach_subsurface_surface(srv, tx, state, sub_handle, notify_client); }
+  orphan_child_subsurfaces(srv, tx, state, handle, notify_client);
   if had_image { forget_window(srv, tx, state, handle, notify_client); }
   clear_surface_content(state, handle);
   retire_surface_callbacks(srv, tx, state, handle, client_slot, notify_client);
@@ -60,10 +63,14 @@ fn release_surface(
 }
 
 // Apply the relative displacement once, keeping the origin on state-only commits.
+// Subsurfaces ignore wl_surface.attach offsets and position solely via wl_subsurface.set_position.
 fn apply_mapping(surface: Surface&, kind: AttachmentKind) {
   let attachment = surface.attachment;
   surface.attachment = Attachment {};
-  if kind == AttachmentKind.Replace {
+  if surface.role == SurfaceRole.Subsurface {
+    surface.offset_x = 0;
+    surface.offset_y = 0;
+  } else if kind == AttachmentKind.Replace {
     surface.offset_x = geom::clamp_i32((surface.offset_x as i64) + attachment.x);
     surface.offset_y = geom::clamp_i32((surface.offset_y as i64) + attachment.y);
   } else if kind == AttachmentKind.Detach {
@@ -158,9 +165,13 @@ fn commit_role(
           surface.window.anchor_y += (surface.window.geometry.height as i64) - geometry.height;
         }
       }
+      // keep the root surface anchored when implicit default bounds expand into subsurfaces
+      if shell.pending_geometry.width == 0 && is_set(surface.window.toplevel) {
+        surface.window.anchor_x += (geometry.x as i64) - surface.window.geometry.x;
+        surface.window.anchor_y += (geometry.y as i64) - surface.window.geometry.y;
+      }
       publish_window(state, call.handle, toplevel_handle, geometry);
       follow_popups(srv, tx, state, call.handle);
-      sync_focus(srv, tx, state);
       if state.output.width > 0 { update_membership(srv, tx, state, call.handle, surface.window); }
     }
   }
@@ -313,6 +324,87 @@ fn acquire_commit_image(
   }
 }
 
+// Validated commit payload handed to `publish_desync_commit`.
+struct CommitApply {
+  kind: AttachmentKind = AttachmentKind.Unchanged,
+  prev: Handle = Handle {},
+  image: Handle = Handle {},
+  pixels: geom::Size = geom::Size {},
+  geometry: geom::Rect = geom::Rect {},
+}
+
+// Publishes a desynchronized surface commit and reconciles its subsurface tree, geometry, and focus.
+fn publish_desync_commit(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  apply: CommitApply,
+  damage: geom::Region&,
+) {
+  let surface = live_slot(state.surfaces, call.handle);
+  guard surface;
+
+  let was_mapped = is_set(surface.window.toplevel);
+  let role = surface.role;
+  apply_mapping(surface, apply.kind);
+  if apply.pixels.width > 0 { geom::move_region(surface.pending.damage, damage); }
+  surface.image = apply.image;
+  apply_surface_regions(surface);
+  surface.commit_seq += 1;
+
+  if apply.kind != AttachmentKind.Unchanged { release_shm_image(state, apply.prev); }
+  commit_role(srv, tx, state, call, apply.geometry, apply.kind == AttachmentKind.Detach && is_set(apply.prev));
+  apply_parent_subsurfaces(srv, tx, state, call.handle);
+
+  if role == SurfaceRole.Subsurface {
+    let root_h = subsurface_root(state, call.handle);
+    let root = live_slot(state.surfaces, root_h);
+    if root && is_set(root.window.toplevel) {
+      sync_tree_geometry(srv, tx, state, root_h, 0);
+      sync_root_default_geometry(state, root_h);
+      let after = live_slot(state.surfaces, call.handle);
+      let now_mapped = after != null && is_set(after.window.toplevel);
+      if was_mapped || now_mapped {
+        state.desktop.revision += 1;
+        sync_focus(srv, tx, state);
+      }
+    }
+    return;
+  }
+
+  let updated = live_slot(state.surfaces, call.handle);
+  if updated && is_set(updated.window.toplevel) {
+    sync_tree_geometry(srv, tx, state, call.handle, 0);
+    sync_root_default_geometry(state, call.handle);
+    sync_focus(srv, tx, state);
+  } else {
+    let _ = unmap_subtree_children(srv, tx, state, call.handle, true, 0);
+  }
+}
+
+// Stages a synchronized subsurface commit and its frame callbacks without mutating current state.
+fn stage_sync_commit(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  call: Call,
+  apply: CommitApply,
+  damage: geom::Region&,
+) -> bool {
+  let cur = live_slot(state.surfaces, call.handle);
+  guard cur else { return false; }
+  if cur.pending_frame_cbs.len > 0 &&
+    (cur.batch_count >= MAX_SURFACE_FRAME_BATCHES || state.live_frame_batches >= MAX_FRAME_BATCHES) {
+      if apply.kind == AttachmentKind.Replace { release_shm_image(state, apply.image); }
+      post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "too many committed frame callbacks");
+      return false;
+  }
+  let commit_h = stage_cached_commit(srv, tx, state, call.handle, apply, damage);
+  let _ = commit_frame_callbacks(srv, tx, state, call, commit_h);
+  return true;
+}
+
 // Publishes a complete revision and releases the client source after the last read.
 //
 // **Parameters**
@@ -357,7 +449,6 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   if replace {
     let next_image, status = acquire_commit_image(srv, state, call, attachment.buffer, arrival_ns);
     if srv.clients[call.client_slot].paused { return; }
-
     guard status == ShmCopyStatus.Ok else {
       post_shm_copy_error(srv, tx, state, attachment.buffer, status);
       return;
@@ -365,25 +456,26 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
     image = next_image;
   }
 
-  // release the newly copied private image if frame batch limits reject this commit
-  guard commit_frame_callbacks(srv, tx, state, call) else {
+  let apply = CommitApply {
+    kind,
+    prev,
+    image,
+    pixels,
+    geometry
+  };
+  if is_effectively_sync(state, call.handle) {
+    if stage_sync_commit(srv, tx, state, call, apply, damage) && replace {
+      send_shm_buffer_release(srv, tx, state, attachment.buffer);
+    }
+    return;
+  }
+
+  guard commit_frame_callbacks(srv, tx, state, call, Handle {}) else {
     if replace { release_shm_image(state, image); }
     return;
   }
 
-  // no fallible operation remains before publication
-  let surface = live_slot(state.surfaces, call.handle);
-  guard surface;
-
-  apply_mapping(surface, kind);
-  if pixels.width > 0 { geom::move_region(surface.pending.damage, damage); }
-  surface.image = image;
-  apply_surface_regions(surface);
-  surface.commit_seq += 1;
-
-  if kind != AttachmentKind.Unchanged { release_shm_image(state, prev); }
-  commit_role(srv, tx, state, call, geometry, kind == AttachmentKind.Detach && is_set(prev));
-
+  publish_desync_commit(srv, tx, state, call, apply, damage);
   if replace {
     finish_commit_release(srv, tx, state, call, attachment.buffer, arrival_ns);
   } else if tracing && is_set(image) {

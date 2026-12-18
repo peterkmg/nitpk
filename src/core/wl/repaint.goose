@@ -48,7 +48,7 @@ fn latest_frame_batch(state: State&, surface: Handle) -> Handle, bool {
     let batch = live_slot(state.frame_batches, handle);
     if !batch { break; }
 
-    if !batch.detached && !batch.ready { return handle, true; }
+    if !batch.detached && !batch.ready && !is_set(batch.cached_commit) { return handle, true; }
     handle = batch.prev;
   }
 
@@ -70,7 +70,7 @@ fn detach_frame_batch(state: State&, batch: Handle) -> bool {
   let entry = live_slot(state.frame_batches, batch);
   guard entry else { return false; }
 
-  guard !entry.detached && !entry.ready else { return false; }
+  guard !entry.detached && !entry.ready && !is_set(entry.cached_commit) else { return false; }
 
   // keep its place in commit order while the scheduler owns the submission
   entry.detached = true;
@@ -124,7 +124,7 @@ fn complete_frame_batch(
   }
 
   let has_prev = is_set(entry.prev);
-  if !is_surface_visible(state, surface_handle) || has_prev {
+  if is_set(entry.cached_commit) || !is_surface_visible(state, surface_handle) || has_prev {
     let held = live_slot(state.frame_batches, batch);
     if held {
       held.detached = false;
@@ -200,7 +200,7 @@ fn has_repaint_batches(srv: wire::Server&, state: State&, repaint: Repaint = Rep
   for i in state.frame_queue.len {
     let handle = state.frame_queue[i];
     let batch = live_slot(state.frame_batches, handle);
-    if !batch || batch.detached || is_set(batch.prev) { continue; }
+    if !batch || batch.detached || is_set(batch.cached_commit) || is_set(batch.prev) { continue; }
 
     let client_handle = batch.client;
     let surface_handle = batch.surface;
@@ -244,7 +244,7 @@ fn deliver_repaint_batches(
 
     // a detached or earlier unretired batch blocks this surface only
     let surface = batch.surface;
-    let eligible = !batch.detached && !is_set(batch.prev);
+    let eligible = !batch.detached && !is_set(batch.cached_commit) && !is_set(batch.prev);
 
     if eligible && can_repaint(state, surface, batch.commit, repaint) {
       match complete_frame_batch(srv, tx, state, handle, time_ms) {

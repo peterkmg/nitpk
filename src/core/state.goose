@@ -70,6 +70,7 @@ enum SurfaceRole {
   XdgToplevel,
   XdgPopup,
   Cursor,
+  Subsurface,
 }
 
 // Outcome of attempting to deliver or retire a committed frame callback batch.
@@ -91,6 +92,7 @@ struct CommittedFrameBatch {
   commit: u64 = 0,
   detached: bool = false,
   ready: bool = false,
+  cached_commit: Handle = Handle {},
   callbacks: u32[..16] = [],
 }
 
@@ -120,6 +122,8 @@ struct Surface {
   client_slot: i32 = -1,
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
+  subsurface: Handle = Handle {},
+  children: SubsurfaceOrder[2] = [SubsurfaceOrder {}; 2],
   role: SurfaceRole = SurfaceRole.None,
   painted: u64 = 0,
   window: Window = Window {},
@@ -257,6 +261,15 @@ root struct State {
   regions: RegionResource[>..] = [],
   free_regions: i64[>..<] = [],
   live_regions: i64 = 0,
+  subsurfaces: Subsurface[>..] = [],
+  free_subsurfaces: i64[>..<] = [],
+  live_subsurfaces: i64 = 0,
+  cached_commits: CachedCommit[>..] = [],
+  free_cached_commits: i64[>..<] = [],
+  live_cached_commits: i64 = 0,
+  cached_children: CachedChild[>..] = [],
+  free_cached_children: i64[>..<] = [],
+  live_cached_children: i64 = 0,
   wm_bases: XdgWmBase[>..] = [],
   free_wm_bases: i64[>..<] = [],
   live_wm_bases: i64 = 0,
@@ -338,6 +351,9 @@ fn object_count(state: State&) -> i64 {
     + state.live_registry_tombstones
     + state.live_surfaces
     + state.live_regions
+    + state.live_subsurfaces
+    + state.live_cached_commits
+    + state.live_cached_children
     + state.live_wm_bases
     + state.live_positioners
     + state.live_xdg_surfaces

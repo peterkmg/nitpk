@@ -62,26 +62,10 @@ fn hit_test(srv: wire::Server&, state: State&, x: i32, y: i32) -> Hit {
     let handle = next;
     let surface = live_slot(state.surfaces, handle);
     guard surface else { break; }
-    let win .= surface.window;
-    next = win.below;
-    if !surface.visible || srv.clients[surface.client_slot].closing { continue; }
+    next = surface.window.below;
 
-    let dx = (x as i64) - win.visual.x;
-    let dy = (y as i64) - win.visual.y;
-    if dx < 0 || dy < 0 || dx >= win.visual.width || dy >= win.visual.height { continue; }
-
-    let regions .= surface.current;
-    if !regions.default_input && !geom::region_contains(regions.input, dx as i32, dy as i32) { continue; }
-
-    let g = win.geometry;
-    return Hit {
-      revision: state.desktop.revision,
-      target: win.toplevel,
-      surface: handle,
-      x: dx as i32,
-      y: dy as i32,
-      grip: dx < g.x || dy < g.y || dx >= (g.x as i64) + g.width || dy >= (g.y as i64) + g.height,
-    };
+    let hit = hit_test_tree(srv, state, handle, x, y, 0);
+    if is_set(hit.surface) { return hit; }
   }
   return Hit {
     revision: state.desktop.revision,
@@ -146,6 +130,7 @@ fn forget_window(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
     state.seat.buttons.clear();
   }
   if notify && win.member { send_crossing(srv, tx, state, handle, false); }
+  let _ = unmap_subtree_children(srv, tx, state, handle, notify, 0);
   unlink_window(state, win);
   surface.window = Window {};
   if same_handle(state.desktop.focus, win.toplevel) {
@@ -191,6 +176,7 @@ fn apply_command(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cmd: Co
       win.visual.x = x as i32;
       win.visual.y = y as i32;
       update_membership(srv, tx, state, handle, win);
+      sync_tree_geometry(srv, tx, state, handle, 0);
       follow_popups(srv, tx, state, handle);
     },
     Raise => {

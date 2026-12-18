@@ -38,6 +38,11 @@ enum Object {
     slot: i32,
     gen: u32
   },
+  Subcompositor,
+  Subsurface {
+    slot: i32,
+    gen: u32
+  },
   XdgWmBase {
     slot: i32,
     gen: u32

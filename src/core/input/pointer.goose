@@ -96,7 +96,10 @@ fn sync_pointer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   let old = seat.pointer.surface;
   if seat.buttons.len > 0 && seat.inside {
     let held = live_slot(state.surfaces, old);
-    if held && held.visible && is_set(held.window.toplevel) && !srv.clients[held.client_slot].closing { return; }
+    if held && is_set(held.window.toplevel) && is_surface_visible(state, old) &&
+      !srv.clients[held.client_slot].closing {
+        return;
+    }
   }
   var target = Handle {};
   if seat.inside { target = hit_test(srv, state, seat.x >> 8, seat.y >> 8).surface; }

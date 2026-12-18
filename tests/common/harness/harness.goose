@@ -48,6 +48,7 @@ struct GlobalEvent {
   is_compositor: bool,
   is_wm_base: bool,
   is_fixes: bool,
+  is_subcompositor: bool,
 }
 
 // Decoded `xdg_surface.configure` event fields.

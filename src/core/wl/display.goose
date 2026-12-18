@@ -8,6 +8,7 @@ const GLOBAL_XDG_WM_BASE: u32 = 2;
 const GLOBAL_SHM: u32 = 3;
 const GLOBAL_FIXES: u32 = 4;
 const GLOBAL_SEAT: u32 = 5;
+const GLOBAL_SUBCOMPOSITOR: u32 = 6;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 //
@@ -66,6 +67,14 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     GLOBAL_FIXES,
     wl::FIXES_INTERFACE,
     wl::FIXES_VERSION,
+  );
+
+  wl::send_registry_global(
+    srv.out_buf,
+    registry_id,
+    GLOBAL_SUBCOMPOSITOR,
+    wl::SUBCOMPOSITOR_INTERFACE,
+    wl::SUBCOMPOSITOR_VERSION,
   );
 
   if state.seat.enabled {
@@ -183,6 +192,31 @@ fn log_global_bound(client_slot: i32, req: wl::RegistryBind) {
   };
 }
 
+// Validates and binds a stateless global interface (`wl_compositor`, `wl_fixes`, `wl_subcompositor`).
+fn bind_stateless_global(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  call: Call,
+  req: wl::RegistryBind,
+  obj: wire::Object,
+  max_version: u32,
+) {
+  let expected_iface = match obj {
+    Compositor => wl::COMPOSITOR_INTERFACE,
+    Fixes => wl::FIXES_INTERFACE,
+    Subcompositor => wl::SUBCOMPOSITOR_INTERFACE,
+    _ => "",
+  };
+  let id = req.id;
+  let version = req.version;
+  guard validate_global_bind(srv, tx, call, req, expected_iface, max_version);
+  if wire::bind_object(srv, tx, call.client_slot, id, obj, version) {
+    log::debug("core", "bound global") {
+      it.int("client", call.client_slot).str("iface", expected_iface).uint("version", version).uint("id", id);
+    };
+  }
+}
+
 // Decodes and executes `wl_registry.bind` requests, verifying global ID, interface name, and version.
 //
 // **Parameters**
@@ -209,57 +243,34 @@ fn dispatch_registry(
   guard ok else { return DispatchResult.BadArgs; }
 
   match req.name {
-    GLOBAL_COMPOSITOR => {
-      // validate_global_bind already posted invalid_object on failure
-      guard validate_global_bind(srv, tx, call, req, wl::COMPOSITOR_INTERFACE, ADVERTISED_COMPOSITOR_VERSION) else {
-        return DispatchResult.Ok;
-      }
-
-      if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Compositor, req.version) {
-        log_global_bound(call.client_slot, req);
-      }
-    },
-
+    GLOBAL_COMPOSITOR => bind_stateless_global(
+      srv, tx, call, req, wire::Object.Compositor, ADVERTISED_COMPOSITOR_VERSION,
+    ),
     GLOBAL_XDG_WM_BASE => {
-      // validate_global_bind already posted invalid_object on failure
       guard validate_global_bind(srv, tx, call, req, xdg::WM_BASE_INTERFACE, xdg::WM_BASE_VERSION) else {
         return DispatchResult.Ok;
       }
-
       create_wm_base(srv, tx, state, call.client_slot, req.id, req.version);
       log_global_bound(call.client_slot, req);
     },
-
     GLOBAL_SHM => {
       guard can_bind_shm(srv, state) else {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");
         return DispatchResult.Ok;
       }
-
-      // validate_global_bind already posted invalid_object on failure
       guard validate_global_bind(srv, tx, call, req, wl::SHM_INTERFACE, wl::SHM_VERSION) else {
         return DispatchResult.Ok;
       }
-
       if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Shm, req.version) {
         advertise_shm_formats(srv, tx, call.client_slot, req.id);
         log_global_bound(call.client_slot, req);
       }
     },
-
     GLOBAL_SEAT => bind_seat(srv, tx, state, call, req),
-
-    GLOBAL_FIXES => {
-      // validate_global_bind already posted invalid_object on failure
-      guard validate_global_bind(srv, tx, call, req, wl::FIXES_INTERFACE, wl::FIXES_VERSION) else {
-        return DispatchResult.Ok;
-      }
-
-      if wire::bind_object(srv, tx, call.client_slot, req.id, wire::Object.Fixes, req.version) {
-        log_global_bound(call.client_slot, req);
-      }
-    },
-
+    GLOBAL_FIXES => bind_stateless_global(srv, tx, call, req, wire::Object.Fixes, wl::FIXES_VERSION),
+    GLOBAL_SUBCOMPOSITOR => bind_stateless_global(
+      srv, tx, call, req, wire::Object.Subcompositor, wl::SUBCOMPOSITOR_VERSION,
+    ),
     _ => bind_output(srv, tx, state, call, req),
   }
 

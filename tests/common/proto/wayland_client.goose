@@ -223,6 +223,55 @@ fn req_region_subtract(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: i32, h
   wire::finish_msg(out, start)
 }
 
+// wl_subcompositor client requests (up to v1)
+fn req_subcompositor_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBCOMPOSITOR_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+fn req_subcompositor_get_subsurface(out: u8[>..]&, obj_id: u32, id: u32, surface: u32, parent: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBCOMPOSITOR_REQ_GET_SUBSURFACE);
+  binary::write_u32le(out, id);
+  binary::write_u32le(out, surface);
+  binary::write_u32le(out, parent);
+  wire::finish_msg(out, start)
+}
+
+// wl_subsurface client requests (up to v1)
+fn req_subsurface_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+fn req_subsurface_set_position(out: u8[>..]&, obj_id: u32, x: i32, y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_SET_POSITION);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  wire::finish_msg(out, start)
+}
+
+fn req_subsurface_place_above(out: u8[>..]&, obj_id: u32, sibling: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_PLACE_ABOVE);
+  binary::write_u32le(out, sibling);
+  wire::finish_msg(out, start)
+}
+
+fn req_subsurface_place_below(out: u8[>..]&, obj_id: u32, sibling: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_PLACE_BELOW);
+  binary::write_u32le(out, sibling);
+  wire::finish_msg(out, start)
+}
+
+fn req_subsurface_set_sync(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_SET_SYNC);
+  wire::finish_msg(out, start)
+}
+
+fn req_subsurface_set_desync(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SUBSURFACE_REQ_SET_DESYNC);
+  wire::finish_msg(out, start)
+}
+
 // wl_fixes client requests (up to v2)
 fn req_fixes_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::FIXES_REQ_DESTROY);

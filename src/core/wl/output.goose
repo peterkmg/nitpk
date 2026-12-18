@@ -1,7 +1,7 @@
 // One nested output. Its global name outlives every resource bound to that generation.
 namespace core;
 
-const FIRST_OUTPUT: u32 = 6;
+const FIRST_OUTPUT: u32 = 7;
 
 // Zero width marks a removed generation. Keep its identity to reject late reports.
 struct OutputState {
@@ -38,12 +38,11 @@ fn bind_output(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Cal
   describe_output(srv, output, id, version);
   var next = state.desktop.bottom;
   while is_set(next) {
-    let member = live_slot(state.surfaces, next);
+    let handle = next;
+    let member = live_slot(state.surfaces, handle);
     guard member else { break; }
     next = member.window.above;
-    if member.window.member && member.client_slot == call.client_slot {
-      wl::send_surface_enter(srv.out_buf, member.object_id, id);
-    }
+    replay_tree_enter(srv, state, call.client_slot, id, handle, 0);
   }
   wire::queue_events(srv, tx, call.client_slot);
 }
@@ -86,10 +85,11 @@ fn update_membership(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, han
 fn refresh_membership(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   var next = state.desktop.bottom;
   while is_set(next) {
-    let surface = live_slot(state.surfaces, next);
+    let handle = next;
+    let surface = live_slot(state.surfaces, handle);
     guard surface else { break; }
-    update_membership(srv, tx, state, next, surface.window);
     next = surface.window.above;
+    refresh_tree_membership(srv, tx, state, handle, 0);
   }
 }
 

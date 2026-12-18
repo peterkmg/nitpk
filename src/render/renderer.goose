@@ -48,6 +48,7 @@ root struct Renderer {
   scale120: i32 = 120,
   pending: scene::Snapshot[>..] = [],
   painted: scene::Snapshot[>..] = [],
+  surfaces: core::Handle[>..] = [],
   layers: Layer[>..] = [],
   quads: Quad[>..] = [],
   upload_bytes: i64 = 0,

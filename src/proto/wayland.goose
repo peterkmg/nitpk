@@ -1439,6 +1439,204 @@ fn decode_region_subtract(r: binary::Reader&) -> RegionSubtract, bool {
   }, true;
 }
 
+// wl_subcompositor (implemented up to v1)
+const SUBCOMPOSITOR_INTERFACE = "wl_subcompositor";
+const SUBCOMPOSITOR_VERSION: u32 = 1;
+const SUBCOMPOSITOR_ERROR_BAD_SURFACE: u32 = 0;
+const SUBCOMPOSITOR_ERROR_BAD_PARENT: u32 = 1;
+const SUBCOMPOSITOR_REQ_DESTROY: u16 = 0;
+const SUBCOMPOSITOR_REQ_GET_SUBSURFACE: u16 = 1;
+
+fn subcompositor_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SUBCOMPOSITOR_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBCOMPOSITOR_REQ_GET_SUBSURFACE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_subcompositor_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+struct SubcompositorGetSubsurface {
+  id: u32,
+  surface: u32,
+  parent: u32
+}
+
+fn decode_subcompositor_get_subsurface(r: binary::Reader&) -> SubcompositorGetSubsurface, bool {
+  let empty = SubcompositorGetSubsurface {
+    id: 0,
+    surface: 0,
+    parent: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let surface, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  let parent, ok_2 = binary::read_u32le(r);
+  guard ok_2 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SubcompositorGetSubsurface {
+    id,
+    surface,
+    parent
+  }, true;
+}
+
+// wl_subsurface (implemented up to v1)
+const SUBSURFACE_INTERFACE = "wl_subsurface";
+const SUBSURFACE_VERSION: u32 = 1;
+const SUBSURFACE_ERROR_BAD_SURFACE: u32 = 0;
+const SUBSURFACE_REQ_DESTROY: u16 = 0;
+const SUBSURFACE_REQ_SET_POSITION: u16 = 1;
+const SUBSURFACE_REQ_PLACE_ABOVE: u16 = 2;
+const SUBSURFACE_REQ_PLACE_BELOW: u16 = 3;
+const SUBSURFACE_REQ_SET_SYNC: u16 = 4;
+const SUBSURFACE_REQ_SET_DESYNC: u16 = 5;
+
+fn subsurface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SUBSURFACE_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBSURFACE_REQ_SET_POSITION => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBSURFACE_REQ_PLACE_ABOVE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBSURFACE_REQ_PLACE_BELOW => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBSURFACE_REQ_SET_SYNC => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SUBSURFACE_REQ_SET_DESYNC => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_subsurface_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+struct SubsurfaceSetPosition {
+  x: i32,
+  y: i32
+}
+
+fn decode_subsurface_set_position(r: binary::Reader&) -> SubsurfaceSetPosition, bool {
+  let empty = SubsurfaceSetPosition {
+    x: 0,
+    y: 0
+  };
+  let x, ok_0 = binary::read_i32le(r);
+  guard ok_0 else { return empty, false; }
+  let y, ok_1 = binary::read_i32le(r);
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SubsurfaceSetPosition {
+    x,
+    y
+  }, true;
+}
+
+struct SubsurfacePlaceAbove {
+  sibling: u32
+}
+
+fn decode_subsurface_place_above(r: binary::Reader&) -> SubsurfacePlaceAbove, bool {
+  let empty = SubsurfacePlaceAbove {
+    sibling: 0
+  };
+  let sibling, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SubsurfacePlaceAbove {
+    sibling
+  }, true;
+}
+
+struct SubsurfacePlaceBelow {
+  sibling: u32
+}
+
+fn decode_subsurface_place_below(r: binary::Reader&) -> SubsurfacePlaceBelow, bool {
+  let empty = SubsurfacePlaceBelow {
+    sibling: 0
+  };
+  let sibling, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SubsurfacePlaceBelow {
+    sibling
+  }, true;
+}
+
+fn decode_subsurface_set_sync(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn decode_subsurface_set_desync(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
 // wl_fixes (implemented up to v2)
 const FIXES_INTERFACE = "wl_fixes";
 const FIXES_VERSION: u32 = 2;

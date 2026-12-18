@@ -24,6 +24,11 @@ import .wl.shm_meta;
 import .wl.shm_worker;
 import .wl.shm_worker_io;
 import .wl.shm_worker_queue;
+import .wl.subsurface;
+import .wl.subsurface_cache;
+import .wl.subsurface_order;
+import .wl.subsurface_scene;
+import .wl.subsurface_tree;
 import .wl.surface;
 import .xdg.configure;
 import .xdg.interactive;
@@ -69,6 +74,8 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
     Buffer _ => wl::buffer_request_spec(opcode, version),
     Surface _ => wl::surface_request_spec(opcode, version),
     Region _ => wl::region_request_spec(opcode, version),
+    Subcompositor => wl::subcompositor_request_spec(opcode, version),
+    Subsurface _ => wl::subsurface_request_spec(opcode, version),
     XdgWmBase _ => xdg::wm_base_request_spec(opcode, version),
     XdgPositioner _ => xdg::positioner_request_spec(opcode, version),
     XdgSurface _ => xdg::surface_request_spec(opcode, version),
@@ -133,6 +140,11 @@ fn dispatch_object(
     Region region => {
       call.handle = make_handle(region.slot, region.gen);
       dispatch_region(srv, tx, state, call, reader)
+    },
+    Subcompositor => dispatch_subcompositor(srv, tx, state, call, reader),
+    Subsurface sub => {
+      call.handle = make_handle(sub.slot, sub.gen);
+      dispatch_subsurface(srv, tx, state, call, reader)
     },
 
     XdgWmBase wm_base => {
@@ -294,6 +306,64 @@ fn drain_requests(
   return drained == wire::DrainResult.MoreBuffered;
 }
 
+// Releases one core protocol entity owned by a disconnecting client.
+fn release_client_object(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  client_slot: i32,
+  obj: wire::Object,
+) {
+  match obj {
+    Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
+    Region region => release_region(state, make_handle(region.slot, region.gen)),
+    Subsurface sub => release_subsurface(srv, tx, state, make_handle(sub.slot, sub.gen), false),
+    ShmPool pool => release_shm_pool(state, make_handle(pool.slot, pool.gen)),
+    Buffer buffer => release_shm_buffer(state, make_handle(buffer.slot, buffer.gen)),
+    XdgWmBase wm_base => release_slot(
+      state.wm_bases,
+      state.free_wm_bases,
+      state.live_wm_bases,
+      make_handle(wm_base.slot, wm_base.gen),
+    ),
+    XdgPositioner positioner => release_slot(
+      state.positioners,
+      state.free_positioners,
+      state.live_positioners,
+      make_handle(positioner.slot, positioner.gen),
+    ),
+    XdgSurface xdg_surface => release_slot(
+      state.xdg_surfaces,
+      state.free_xdg_surfaces,
+      state.live_xdg_surfaces,
+      make_handle(xdg_surface.slot, xdg_surface.gen),
+    ),
+    XdgToplevel toplevel => release_slot(
+      state.toplevels,
+      state.free_toplevels,
+      state.live_toplevels,
+      make_handle(toplevel.slot, toplevel.gen),
+    ),
+    XdgPopup popup => release_slot(
+      state.popups,
+      state.free_popups,
+      state.live_popups,
+      make_handle(popup.slot, popup.gen),
+    ),
+    Registry registry => { let _ = release_registry(state, make_handle(registry.slot, registry.gen)); },
+    Pointer _ => {},
+    Keyboard _ => {},
+    Output _ => {},
+    Seat,
+    Display,
+    Fixes,
+    Callback,
+    Compositor,
+    Subcompositor,
+    Shm => {},
+  };
+}
+
 // Releases all core protocol entities owned by a disconnecting client in `O(client objects)`
 // and then tears down the client's wire resources and pooled I/O spans.
 //
@@ -323,54 +393,7 @@ fn disconnect_client(
     let obj_id = srv.clients[client_slot].owned_ids[i];
     let entry = wire::lookup_object(srv, client_slot, obj_id);
     guard entry else { continue; }
-
-    match entry.obj {
-      Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
-      Region region => release_region(state, make_handle(region.slot, region.gen)),
-      ShmPool pool => release_shm_pool(state, make_handle(pool.slot, pool.gen)),
-      Buffer buffer => release_shm_buffer(state, make_handle(buffer.slot, buffer.gen)),
-
-      XdgWmBase wm_base => release_slot(
-        state.wm_bases,
-        state.free_wm_bases,
-        state.live_wm_bases,
-        make_handle(wm_base.slot, wm_base.gen),
-      ),
-      XdgPositioner positioner => release_slot(
-        state.positioners,
-        state.free_positioners,
-        state.live_positioners,
-        make_handle(positioner.slot, positioner.gen),
-      ),
-      XdgSurface xdg_surface => release_slot(
-        state.xdg_surfaces,
-        state.free_xdg_surfaces,
-        state.live_xdg_surfaces,
-        make_handle(xdg_surface.slot, xdg_surface.gen),
-      ),
-      XdgToplevel toplevel => release_slot(
-        state.toplevels,
-        state.free_toplevels,
-        state.live_toplevels,
-        make_handle(toplevel.slot, toplevel.gen),
-      ),
-      XdgPopup popup => release_slot(
-        state.popups,
-        state.free_popups,
-        state.live_popups,
-        make_handle(popup.slot, popup.gen),
-      ),
-      Registry registry => { let _ = release_registry(state, make_handle(registry.slot, registry.gen)); },
-      Seat => {},
-      Pointer _ => {},
-      Keyboard _ => {},
-      Output _ => {},
-      Display,
-      Fixes,
-      Callback,
-      Compositor,
-      Shm => {},
-    }
+    release_client_object(srv, tx, state, client_slot, entry.obj);
   }
 
   cancel_client_shm_work(state, client_slot);

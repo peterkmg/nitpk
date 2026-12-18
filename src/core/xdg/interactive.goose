@@ -50,7 +50,8 @@ fn start_drag(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call
     let seat .= state.seat;
     guard !is_set(seat.popup) && owns_seat(srv, call.client_slot, req.seat) &&
       owns_press(srv, seat, call.client_slot, req.serial);
-    let surface = live_slot(state.surfaces, seat.pointer.surface);
+    let root_h = subsurface_root(state, seat.pointer.surface);
+    let surface = live_slot(state.surfaces, root_h);
     guard surface && surface.role == SurfaceRole.XdgToplevel && same_handle(surface.window.toplevel, call.handle);
     let top = live_slot(state.toplevels, call.handle);
     guard top && !top.requested_fullscreen && !top.requested_maximized;
@@ -60,7 +61,7 @@ fn start_drag(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call
       geom::clamp_i32(win.anchor_y + surface.offset_y), win.geometry.width, win.geometry.height);
     trace_drag(top, edges);
     seat.drag = Drag {
-      surface: seat.pointer.surface,
+      surface: root_h,
       x: seat.x,
       y: seat.y,
       bounds: bounds,
