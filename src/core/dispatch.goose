@@ -2,6 +2,9 @@
 namespace core;
 
 import .desktop;
+import .input.keyboard;
+import .input.pointer;
+import .input.seat;
 import .pixels;
 import .wl.commit;
 import .wl.display;
@@ -11,6 +14,7 @@ import .wl.geometry;
 import .wl.output;
 import .wl.region;
 import .wl.repaint;
+import .wl.seat;
 import .wl.shm;
 import .wl.shm_copy;
 import .wl.shm_direct;
@@ -50,6 +54,9 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
   match obj {
     Display => wl::display_request_spec(opcode, version),
     Registry _ => wl::registry_request_spec(opcode, version),
+    Seat => wl::seat_request_spec(opcode, version),
+    Pointer _ => wl::pointer_request_spec(opcode, version),
+    Keyboard _ => wl::keyboard_request_spec(opcode, version),
     Fixes => wl::fixes_request_spec(opcode, version),
     Output _ => wire::RequestSpec {},
     Callback => wire::RequestSpec {},
@@ -94,6 +101,13 @@ fn dispatch_object(
     Registry registry => {
       call.handle = make_handle(registry.slot, registry.gen);
       dispatch_registry(srv, tx, state, call, reader)
+    },
+    Seat => dispatch_seat(srv, tx, state, call, reader),
+    Pointer device => dispatch_pointer(srv, tx, state, call, reader, device.gen),
+    Keyboard _ => {
+      guard wl::decode_keyboard_release(reader) else { return DispatchResult.BadArgs; }
+      wire::destroy_object(srv, tx, call.client_slot, call.obj_id, true);
+      DispatchResult.Ok
     },
     Fixes => dispatch_fixes(srv, tx, state, call, reader),
     Output _ => DispatchResult.BadOpcode,
@@ -342,6 +356,9 @@ fn disconnect_client(
         make_handle(popup.slot, popup.gen),
       ),
       Registry registry => { let _ = release_registry(state, make_handle(registry.slot, registry.gen)); },
+      Seat => {},
+      Pointer _ => {},
+      Keyboard _ => {},
       Output _ => {},
       Display,
       Fixes,

@@ -15,6 +15,7 @@ c_sources_linux = [
   "native/linux/unistd_shim.c",
   "native/pixman/pixman_shim.c",
   "native/wayland/wayland_client_shim.c",
+  "native/xkbcommon/xkbcommon_shim.c",
   "build/xdg-shell.c",
   "native/vulkan/commands_shim.c",
   "native/vulkan/device_shim.c",
@@ -24,6 +25,6 @@ c_sources_linux = [
   "native/vulkan/sync_shim.c",
   "native/vulkan/wsi_shim.c",
 ];
-c_libs_linux = ["pixman-1", "vulkan", "wayland-client"];
+c_libs_linux = ["pixman-1", "vulkan", "wayland-client", "xkbcommon"];
 c_include_linux = ["/usr/include/pixman-1"];
 c_flags_cc = ["-std=c23", "-Wall", "-Wextra"];

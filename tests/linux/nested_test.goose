@@ -5,6 +5,7 @@ import slice_pool;
 
 import goosetest;
 import native.linux;
+import native.wayland.wayland_client;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
@@ -62,8 +63,8 @@ fn test_pending_target_tracks_reused_slot(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, next));
   t.assert_true(nested::service(link, out, srv, tx, state, rt));
 
-  var signal: u8[2] = [0; 2];
-  t.assert_eq(1, linux::socket_read(worker_fd, signal));
+  var signal: u8[9] = [0; 9];
+  t.assert_eq(9, linux::socket_read(worker_fd, signal));
   let current = state.desktop.bottom;
   t.assert_eq(old.slot, current.slot);
   t.assert_ne(old.gen, current.gen);
@@ -191,8 +192,8 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
 
   t.assert_true(nested::service(link, out, srv, tx, state, rt));
-  var packet: u8[1] = [0];
-  t.assert_eq(1, linux::socket_read(worker_fd, packet));
+  var packet: u8[9] = [0; 9];
+  t.assert_eq(9, linux::socket_read(worker_fd, packet));
   t.assert_eq(1, packet[0]);
   var frame = render::Frame {};
   out.pipeline.max_width = 800;
@@ -213,4 +214,100 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
   t.assert_true(render::latch_frame(srv, tx, out, state, clear));
   t.assert_true(clear.is_clear);
   t.assert_false(core::is_set(clear.snapshot.image));
+}
+
+// A burst of motion and a scroll frame occupy just two packets while WSI is waiting.
+fn test_parent_input_during_acquisition(t: goosetest::Test&) {
+  var pair: i32[2] = [-1; 2];
+  let flags = linux::SOCK_SEQPACKET | linux::SOCK_CLOEXEC | linux::SOCK_NONBLOCK;
+  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]));
+  defer linux::close_fd(pair[0]);
+  defer linux::close_fd(pair[1]);
+
+  var srv = wire::Server {};
+  var tx = slice_pool<u8> {};
+  var state = core::State {};
+  var out = render::Renderer {};
+  var link = nested::Output {
+    control: pair[0],
+    pending: true,
+    ..
+  };
+  var window = nested::Window {
+    control: pair[1],
+    ..
+  };
+  window.devices.version = 5;
+  state.seat.enabled = true;
+  core::set_capabilities(srv, tx, state, 1);
+  state.seat.inside = true;
+
+  for i in 4096 {
+    t.assert_true(nested::parent_input(window, parent::Event {
+      kind: parent::MOTION,
+      serial: i as u32,
+      width: i as i32,
+      height: -256
+    }));
+  }
+  t.assert_true(nested::flush_motion(window));
+  t.assert_true(nested::parent_input(window, parent::Event {
+    kind: parent::SOURCE,
+    serial: 1,
+    ..
+  }));
+  t.assert_true(nested::parent_input(window, parent::Event {
+    kind: parent::AXIS,
+    height: -128,
+    ..
+  }));
+  t.assert_true(nested::parent_input(window, parent::Event {
+    kind: parent::FRAME,
+    ..
+  }));
+  t.assert_true(linux::socket_write(pair[1], [1 as u8]));
+
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
+  t.assert_eq(4095, state.seat.x);
+  t.assert_eq(-256, state.seat.y);
+  t.assert_false(link.ready);
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
+  t.assert_false(link.ready);
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
+  t.assert_true(link.ready);
+}
+
+// A bad keymap must release both the original and the received descriptor.
+fn test_reject_short_parent_keymap(t: goosetest::Test&) {
+  var pair: i32[2] = [-1; 2];
+  let flags = linux::SOCK_SEQPACKET | linux::SOCK_CLOEXEC | linux::SOCK_NONBLOCK;
+  t.assert_eq(0, linux::socketpair(linux::AF_UNIX, flags, 0, pair[0]));
+  defer linux::close_fd(pair[0]);
+  defer linux::close_fd(pair[1]);
+
+  var srv = wire::Server {};
+  var tx = slice_pool<u8> {};
+  var state = core::State {};
+  var out = render::Renderer {};
+  var link = nested::Output {
+    control: pair[0],
+    ..
+  };
+  var window = nested::Window {
+    control: pair[1],
+    ..
+  };
+  let before = os_fd::probe_lowest_fd(t);
+  let fd = os_fd::make_memfd(t, 1);
+  t.assert_true(nested::parent_input(window, parent::Event {
+    kind: parent::KEYMAP,
+    serial: wl::KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+    width: fd,
+    extra: 64
+  }));
+  t.assert_eq(-1, linux::get_fd_flags(fd));
+  t.assert_true(nested::receive_parent(srv, tx, state, link, out));
+  t.assert_eq(-1, state.seat.map_fd);
+  t.assert_eq(0, state.seat.caps);
+  t.assert_eq(before, os_fd::probe_lowest_fd(t));
 }

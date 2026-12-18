@@ -3,6 +3,7 @@ namespace nested;
 
 import os;
 
+import .input;
 import native.linux;
 import native.wayland.wayland_client;
 import src.log.log;
@@ -15,7 +16,6 @@ const RETRY_MS: i32 = 8;
 // Reason the parent worker woke after preparing a display read.
 enum Wake {
   Readable,
-  Update,
   Retry,
   Stop,
   Failed,
@@ -23,6 +23,7 @@ enum Wake {
 
 // Parent proxies and size negotiated by the last configure.
 struct Window {
+  control: i32 = -1,
   output_name: u32 = 0,
   display: u64 = 0,
   display_events: u32 = linux::EPOLLIN,
@@ -37,10 +38,10 @@ struct Window {
   pending_height: i32 = 0,
   width: u32 = 700,
   height: u32 = 500,
-  update: bool = false,
   configured: bool = false,
   redraw: bool = false,
   closed: bool = false,
+  devices: Devices = Devices {},
 }
 
 // Drops local proxies immediately before disconnect, after destroying the Vulkan surface.
@@ -50,6 +51,7 @@ struct Window {
 // - `window` — Complete or partially constructed parent connection.
 fn close_window(window: Window&) {
   let proxies = [
+    window.devices.pointer, window.devices.keyboard, window.devices.seat,
     window.top, window.role, window.surface, window.wm, window.compositor, window.callback, window.registry,
   ];
 
@@ -108,7 +110,14 @@ fn dispatch_pending(window: Window&) -> bool {
     var event = parent::Event {};
 
     let count = parent::dispatch(window.display, event);
-    if count <= 0 { return count == 0; }
+    if count <= 0 { return count == 0 && flush_motion(window); }
+    if event.kind == 0 { continue; }
+    if event.kind != parent::MOTION && (event.kind != parent::FRAME || window.devices.scroll.len > 0) {
+      if !flush_motion(window) {
+        if event.kind == parent::KEYMAP { linux::close_fd(event.width); }
+        return false;
+      }
+    }
 
     match event.kind {
       parent::COMPOSITOR => {
@@ -157,7 +166,7 @@ fn dispatch_pending(window: Window&) -> bool {
         window.closed = true;
         return true;
       },
-      _ => {},
+      _ => { if !parent_input(window, event) { return false; } },
     }
   }
 }
@@ -173,7 +182,6 @@ fn dispatch_pending(window: Window&) -> bool {
 // **Returns**
 //
 // `Readable` for incoming events.
-// `Update` for a new image request.
 // `Retry` for a writable socket, timeout or interrupted wait.
 // `Stop` when the compositor requests shutdown.
 // `Failed` on a lost connection or system error.
@@ -201,10 +209,7 @@ fn poll_parent(window: Window&, epfd: i32, fd: i32) -> Wake {
 
   var wake = Wake.Retry;
   for event in events[..count as i64] {
-    if event.tag == TAG_STOP {
-      if (event.events & (linux::EPOLLHUP | linux::EPOLLERR)) != 0 { return Wake.Stop; }
-      return Wake.Update;
-    }
+    if event.tag == TAG_STOP { return Wake.Stop; }
 
     if (event.events & (linux::EPOLLHUP | linux::EPOLLERR)) != 0 {
       wake = Wake.Failed;
@@ -241,11 +246,6 @@ fn wait_events(window: Window&, epfd: i32, fd: i32) -> bool {
 
   parent::cancel_read(display);
 
-  if wake == Wake.Update {
-    window.update = true;
-    window.redraw = true;
-  }
-
   if wake == Wake.Stop {
     window.closed = true;
   }
@@ -253,7 +253,7 @@ fn wait_events(window: Window&, epfd: i32, fd: i32) -> bool {
   return wake != Wake.Failed;
 }
 
-// Services the queue until a configure, an acquisition retry or shutdown.
+// Services the queue until a configure or shutdown.
 //
 // **Parameters**
 //

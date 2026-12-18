@@ -57,3 +57,8 @@ fn take_ready_fd(fd: i32) -> i32 {
 
   return copy;
 }
+
+const F_SEAL_GROW: i32 = 4;
+const F_SEAL_WRITE: i32 = 8;
+
+extern fn add_seals(fd: i32, seals: i32) -> i32 = "shim_add_seals";

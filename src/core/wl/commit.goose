@@ -37,6 +37,7 @@ fn release_surface(
   let initial = live_slot(state.surfaces, handle);
   guard initial;
 
+  if same_handle(state.seat.cursor, handle) { state.seat.cursor = Handle {}; }
   let had_image = is_set(initial.image);
   if log::enabled(log::Level.Debug) && had_image {
     log::debug("surface", "release") {
@@ -147,6 +148,7 @@ fn commit_role(
     top.current_limits = top.pending_limits;
     if is_set(surface.image) {
       publish_window(state, call.handle, toplevel_handle, geometry);
+      sync_focus(srv, tx, state);
       if state.output.width > 0 { update_membership(srv, tx, state, call.handle, surface.window); }
     }
   }

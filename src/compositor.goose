@@ -241,6 +241,8 @@ fn run() -> i32 {
   var state = core::State {};
 
   let standalone_mode = opts.offscreen_width > 0 && opts.offscreen_height > 0;
+  state.seat.enabled = opts.display.len != 0;
+  defer core::close_keyboard(state.seat);
   if opts.display.len != 0 || standalone_mode {
     state.pixels .= pixels;
     srv.allow_client_fds = true;

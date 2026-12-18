@@ -22,6 +22,7 @@ const MAX_DRAIN_ROUNDS: i64 = 32;
 //
 // - `t` — Test context for teardown assertions.
 // - `data` — Raw fuzzed input; bit 0 of byte 0 selects raw `wl_display` startup (`0`) vs pre-bound globals (`1`).
+//   Bit 1 enables a pointer-only seat.
 fn fuzz_protocol_dispatch(t: goosetest::Test&, data: const u8[:]) {
   // require one mode byte and at least one payload byte
   guard data.len >= 2 else { return; }
@@ -36,6 +37,10 @@ fn fuzz_protocol_dispatch(t: goosetest::Test&, data: const u8[:]) {
   var tx = slice_pool<u8> {};
   var state = core::State {};
 
+  if (data[0] & 2) != 0 {
+    state.seat.enabled = true;
+    core::set_capabilities(srv, tx, state, 1);
+  }
   var session = harness::Session {};
   if (data[0] & 1) != 0 {
     harness::open_session(t, srv, rx, tx, state, session);

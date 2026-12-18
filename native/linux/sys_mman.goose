@@ -2,6 +2,7 @@
 namespace linux;
 
 const MFD_CLOEXEC: u32 = 1;
+const MFD_ALLOW_SEALING: u32 = 2;
 
 // Packed geometry descriptor passed to C SHM rect copy shims.
 // `strip_rows <= 0` runs single-threaded; `strip_rows > 0` enables work-stealing strips of that height.

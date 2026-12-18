@@ -23,11 +23,19 @@ import src.render.renderer;
 fn receive_parent(
   srv: wire::Server&, tx: slice_pool<u8>&, state: core::State&, link: Output&, out: render::Renderer&,
 ) -> bool {
-  var packet: u8[13] = [0; 13];
-  let size = linux::socket_read(link.control, packet);
+  var packet: u8[MAX_INPUT_BYTES + 1] = [0; MAX_INPUT_BYTES + 1];
+  var fds: i32[1] = [-1];
+  var count: i32 = 0;
+  let size = linux::socket_recv_msg(link.control, packet, fds, count);
+  defer linux::close_fd(fds[0]);
+  if size >= EVENT_BYTES && size < packet.len { return receive_input(srv, tx, state, packet[..size], fds[0]); }
   if size == 12 {
     core::report_output(srv, tx, state, binary::u32le(packet, 0), binary::u32le(packet, 4), binary::u32le(packet, 8));
     out.redraw = state.output.width != 0;
+    return true;
+  }
+  if size == 1 && packet[0] == 3 {
+    out.redraw = true;
     return true;
   }
   guard size == 1 && packet[0] == 1 && link.pending && !link.ready else { return false; }
@@ -103,10 +111,13 @@ fn service(
 
   let previous = out.serial;
   let ok = render::service_frame(link.device, out, srv, tx, state, rt) {
-    serial => request_target(link)
+    serial => request_target(link, state.output)
   };
   guard ok else { return false; }
   if link.ready && previous != out.serial {
+    // a configure may have arrived after we requested this image
+    if binary::u32le(link.request, 1) != state.output.width as u32 ||
+      binary::u32le(link.request, 5) != state.output.height as u32 { out.redraw = true; }
     link.index = -1;
     link.pending = false;
     link.ready = false;
@@ -116,7 +127,7 @@ fn service(
 }
 
 // Request once and coalesce commits while the worker is waiting for an image.
-fn request_target(link: Output&) -> render::Acquisition {
+fn request_target(link: Output&, output: core::OutputState) -> render::Acquisition {
   if link.ready {
     return render::Acquisition {
       index: link.index,
@@ -125,7 +136,13 @@ fn request_target(link: Output&) -> render::Acquisition {
   }
   if !link.pending {
     link.pending = true;
-    guard linux::socket_write(link.control, [1 as u8]) else {
+    let request .= link.request;
+    request[0] = 1;
+    for i in 4 {
+      request[1 + i] = (output.width >> (i * 8)) as! u8;
+      request[5 + i] = (output.height >> (i * 8)) as! u8;
+    }
+    guard linux::socket_write(link.control, request) else {
       return render::Acquisition {
         failed: true,
         ..

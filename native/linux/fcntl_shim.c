@@ -28,3 +28,8 @@ int32_t shim_get_fd_seals(int32_t fd)
   return -1;
 #endif
 }
+
+int32_t shim_add_seals(int32_t fd, int32_t seals)
+{
+  return fcntl(fd, F_ADD_SEALS, seals);
+}

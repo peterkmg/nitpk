@@ -126,7 +126,7 @@ fn create_xdg_surface(
     return;
   }
 
-  guard !is_set(surface.xdg_surface) else {
+  guard surface.role != SurfaceRole.Cursor && !is_set(surface.xdg_surface) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "wl_surface already has an xdg_surface");
     return;
   }

@@ -1,7 +1,7 @@
 // One nested output. Its global name outlives every resource bound to that generation.
 namespace core;
 
-const FIRST_OUTPUT: u32 = 5;
+const FIRST_OUTPUT: u32 = 6;
 
 // Zero width marks a removed generation. Keep its identity to reject late reports.
 struct OutputState {

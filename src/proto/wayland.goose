@@ -894,6 +894,384 @@ fn send_surface_leave(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_seat (implemented up to v5)
+const SEAT_INTERFACE = "wl_seat";
+const SEAT_VERSION: u32 = 5;
+const SEAT_CAPABILITY_POINTER: u32 = 1;
+const SEAT_CAPABILITY_KEYBOARD: u32 = 2;
+const SEAT_CAPABILITY_TOUCH: u32 = 4;
+const SEAT_ERROR_MISSING_CAPABILITY: u32 = 0;
+const SEAT_REQ_GET_POINTER: u16 = 0;
+const SEAT_REQ_GET_KEYBOARD: u16 = 1;
+const SEAT_REQ_GET_TOUCH: u16 = 2;
+const SEAT_REQ_RELEASE: u16 = 3;
+const SEAT_REQ_RELEASE_SINCE: u32 = 5;
+const SEAT_EVT_CAPABILITIES: u16 = 0;
+const SEAT_EVT_CAPABILITIES_SINCE: u32 = 1;
+const SEAT_EVT_NAME: u16 = 1;
+const SEAT_EVT_NAME_SINCE: u32 = 2;
+
+fn seat_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    SEAT_REQ_GET_POINTER => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SEAT_REQ_GET_KEYBOARD => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SEAT_REQ_GET_TOUCH => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    SEAT_REQ_RELEASE => if version >= 5 {
+      wire::RequestSpec {
+        valid: true,
+        since: 5,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct SeatGetPointer {
+  id: u32
+}
+
+fn decode_seat_get_pointer(r: binary::Reader&) -> SeatGetPointer, bool {
+  let empty = SeatGetPointer {
+    id: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SeatGetPointer {
+    id
+  }, true;
+}
+
+struct SeatGetKeyboard {
+  id: u32
+}
+
+fn decode_seat_get_keyboard(r: binary::Reader&) -> SeatGetKeyboard, bool {
+  let empty = SeatGetKeyboard {
+    id: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SeatGetKeyboard {
+    id
+  }, true;
+}
+
+struct SeatGetTouch {
+  id: u32
+}
+
+fn decode_seat_get_touch(r: binary::Reader&) -> SeatGetTouch, bool {
+  let empty = SeatGetTouch {
+    id: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SeatGetTouch {
+    id
+  }, true;
+}
+
+fn decode_seat_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_seat_capabilities(out: u8[>..]&, obj_id: u32, capabilities: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, SEAT_EVT_CAPABILITIES);
+  binary::write_u32le(out, capabilities);
+  wire::finish_msg(out, start)
+}
+
+fn send_seat_name(out: u8[>..]&, obj_id: u32, name: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, SEAT_EVT_NAME);
+  wire::write_string(out, name);
+  wire::finish_msg(out, start)
+}
+
+// wl_pointer (implemented up to v5)
+const POINTER_INTERFACE = "wl_pointer";
+const POINTER_VERSION: u32 = 5;
+const POINTER_ERROR_ROLE: u32 = 0;
+const POINTER_BUTTON_STATE_RELEASED: u32 = 0;
+const POINTER_BUTTON_STATE_PRESSED: u32 = 1;
+const POINTER_AXIS_VERTICAL_SCROLL: u32 = 0;
+const POINTER_AXIS_HORIZONTAL_SCROLL: u32 = 1;
+const POINTER_AXIS_SOURCE_WHEEL: u32 = 0;
+const POINTER_AXIS_SOURCE_FINGER: u32 = 1;
+const POINTER_AXIS_SOURCE_CONTINUOUS: u32 = 2;
+const POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL: u32 = 0;
+const POINTER_AXIS_RELATIVE_DIRECTION_INVERTED: u32 = 1;
+const POINTER_REQ_SET_CURSOR: u16 = 0;
+const POINTER_REQ_RELEASE: u16 = 1;
+const POINTER_REQ_RELEASE_SINCE: u32 = 3;
+const POINTER_EVT_ENTER: u16 = 0;
+const POINTER_EVT_ENTER_SINCE: u32 = 1;
+const POINTER_EVT_LEAVE: u16 = 1;
+const POINTER_EVT_LEAVE_SINCE: u32 = 1;
+const POINTER_EVT_MOTION: u16 = 2;
+const POINTER_EVT_MOTION_SINCE: u32 = 1;
+const POINTER_EVT_BUTTON: u16 = 3;
+const POINTER_EVT_BUTTON_SINCE: u32 = 1;
+const POINTER_EVT_AXIS: u16 = 4;
+const POINTER_EVT_AXIS_SINCE: u32 = 1;
+const POINTER_EVT_FRAME: u16 = 5;
+const POINTER_EVT_FRAME_SINCE: u32 = 5;
+const POINTER_EVT_AXIS_SOURCE: u16 = 6;
+const POINTER_EVT_AXIS_SOURCE_SINCE: u32 = 5;
+const POINTER_EVT_AXIS_STOP: u16 = 7;
+const POINTER_EVT_AXIS_STOP_SINCE: u32 = 5;
+const POINTER_EVT_AXIS_DISCRETE: u16 = 8;
+const POINTER_EVT_AXIS_DISCRETE_SINCE: u32 = 5;
+
+fn pointer_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    POINTER_REQ_SET_CURSOR => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    POINTER_REQ_RELEASE => if version >= 3 {
+      wire::RequestSpec {
+        valid: true,
+        since: 3,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct PointerSetCursor {
+  serial: u32,
+  surface: u32,
+  hotspot_x: i32,
+  hotspot_y: i32
+}
+
+fn decode_pointer_set_cursor(r: binary::Reader&) -> PointerSetCursor, bool {
+  let empty = PointerSetCursor {
+    serial: 0,
+    surface: 0,
+    hotspot_x: 0,
+    hotspot_y: 0
+  };
+  let serial, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let surface, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  let hotspot_x, ok_2 = binary::read_i32le(r);
+  guard ok_2 else { return empty, false; }
+  let hotspot_y, ok_3 = binary::read_i32le(r);
+  guard ok_3 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return PointerSetCursor {
+    serial,
+    surface,
+    hotspot_x,
+    hotspot_y
+  }, true;
+}
+
+fn decode_pointer_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_pointer_enter(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32, surface_x: i32, surface_y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_ENTER);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  binary::write_i32le(out, surface_x);
+  binary::write_i32le(out, surface_y);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_leave(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_LEAVE);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_motion(out: u8[>..]&, obj_id: u32, time: u32, surface_x: i32, surface_y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_MOTION);
+  binary::write_u32le(out, time);
+  binary::write_i32le(out, surface_x);
+  binary::write_i32le(out, surface_y);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_button(out: u8[>..]&, obj_id: u32, serial: u32, time: u32, button: u32, state: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_BUTTON);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, time);
+  binary::write_u32le(out, button);
+  binary::write_u32le(out, state);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_axis(out: u8[>..]&, obj_id: u32, time: u32, axis: u32, value: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_AXIS);
+  binary::write_u32le(out, time);
+  binary::write_u32le(out, axis);
+  binary::write_i32le(out, value);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_frame(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_FRAME);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_axis_source(out: u8[>..]&, obj_id: u32, axis_source: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_AXIS_SOURCE);
+  binary::write_u32le(out, axis_source);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_axis_stop(out: u8[>..]&, obj_id: u32, time: u32, axis: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_AXIS_STOP);
+  binary::write_u32le(out, time);
+  binary::write_u32le(out, axis);
+  wire::finish_msg(out, start)
+}
+
+fn send_pointer_axis_discrete(out: u8[>..]&, obj_id: u32, axis: u32, discrete: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, POINTER_EVT_AXIS_DISCRETE);
+  binary::write_u32le(out, axis);
+  binary::write_i32le(out, discrete);
+  wire::finish_msg(out, start)
+}
+
+// wl_keyboard (implemented up to v5)
+const KEYBOARD_INTERFACE = "wl_keyboard";
+const KEYBOARD_VERSION: u32 = 5;
+const KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP: u32 = 0;
+const KEYBOARD_KEYMAP_FORMAT_XKB_V1: u32 = 1;
+const KEYBOARD_KEY_STATE_RELEASED: u32 = 0;
+const KEYBOARD_KEY_STATE_PRESSED: u32 = 1;
+const KEYBOARD_REQ_RELEASE: u16 = 0;
+const KEYBOARD_REQ_RELEASE_SINCE: u32 = 3;
+const KEYBOARD_EVT_KEYMAP: u16 = 0;
+const KEYBOARD_EVT_KEYMAP_SINCE: u32 = 1;
+const KEYBOARD_EVT_ENTER: u16 = 1;
+const KEYBOARD_EVT_ENTER_SINCE: u32 = 1;
+const KEYBOARD_EVT_LEAVE: u16 = 2;
+const KEYBOARD_EVT_LEAVE_SINCE: u32 = 1;
+const KEYBOARD_EVT_KEY: u16 = 3;
+const KEYBOARD_EVT_KEY_SINCE: u32 = 1;
+const KEYBOARD_EVT_MODIFIERS: u16 = 4;
+const KEYBOARD_EVT_MODIFIERS_SINCE: u32 = 1;
+const KEYBOARD_EVT_REPEAT_INFO: u16 = 5;
+const KEYBOARD_EVT_REPEAT_INFO_SINCE: u32 = 4;
+
+fn keyboard_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    KEYBOARD_REQ_RELEASE => if version >= 3 {
+      wire::RequestSpec {
+        valid: true,
+        since: 3,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_keyboard_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_keyboard_keymap(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, format: u32, fd: i32, size: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_KEYMAP);
+  binary::write_u32le(out, format);
+  binary::write_u32le(out, size);
+  guard wire::finish_msg(out, start) && fd >= 0 && io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP else {
+    out.resize(start, 0);
+    io::close_fds([fd]);
+    return false;
+  }
+  let _ = io::push_fd(out_fds, fd);
+  return true;
+}
+
+fn send_keyboard_enter(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32, keys: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_ENTER);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  wire::write_array(out, keys);
+  wire::finish_msg(out, start)
+}
+
+fn send_keyboard_leave(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_LEAVE);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  wire::finish_msg(out, start)
+}
+
+fn send_keyboard_key(out: u8[>..]&, obj_id: u32, serial: u32, time: u32, key: u32, state: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_KEY);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, time);
+  binary::write_u32le(out, key);
+  binary::write_u32le(out, state);
+  wire::finish_msg(out, start)
+}
+
+fn send_keyboard_modifiers(out: u8[>..]&, obj_id: u32, serial: u32, mods_depressed: u32, mods_latched: u32, mods_locked: u32, group: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_MODIFIERS);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, mods_depressed);
+  binary::write_u32le(out, mods_latched);
+  binary::write_u32le(out, mods_locked);
+  binary::write_u32le(out, group);
+  wire::finish_msg(out, start)
+}
+
+fn send_keyboard_repeat_info(out: u8[>..]&, obj_id: u32, rate: i32, delay: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, KEYBOARD_EVT_REPEAT_INFO);
+  binary::write_i32le(out, rate);
+  binary::write_i32le(out, delay);
+  wire::finish_msg(out, start)
+}
+
 // wl_output (implemented up to v2)
 const OUTPUT_INTERFACE = "wl_output";
 const OUTPUT_VERSION: u32 = 2;

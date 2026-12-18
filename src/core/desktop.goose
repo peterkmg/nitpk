@@ -149,6 +149,7 @@ fn forget_window(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
     state.desktop.focus = if next { next.window.toplevel } else { Handle {} };
   }
   state.desktop.revision += 1;
+  sync_focus(srv, tx, state);
 }
 
 // Applies one trusted internal action to a mapped toplevel at the observed revision.
@@ -199,5 +200,6 @@ fn apply_command(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cmd: Co
     },
   }
   state.desktop.revision += 1;
+  sync_focus(srv, tx, state);
   return true;
 }

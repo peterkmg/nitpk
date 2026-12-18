@@ -28,8 +28,8 @@ const SIZE: i64 = 8 * 8 * 4;
 
 // Replace only the presentation engine. Use a readable layout for the pixel oracle.
 fn offer(t: goosetest::Test&, worker: i32, index: i64, generation: u64, target: const render::Target&) {
-  var packet: u8[1] = [0];
-  t.assert_eq(1, linux::socket_read(worker, packet));
+  var packet: u8[9] = [0; 9];
+  t.assert_eq(9, linux::socket_read(worker, packet));
   t.assert_eq(1, packet[0]);
   t.assert_true(qput(nested::Lease {
     target: nested::Attachment {

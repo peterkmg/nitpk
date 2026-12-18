@@ -1,10 +1,10 @@
-// Dedicated parent worker isolates blocking WSI operations from child dispatch.
+// Parent display owner and the child endpoint of the nested control socket.
 namespace nested;
 
 import binary;
 import os;
 
-import .swapchain;
+import .presentation;
 import .window;
 import src.render.renderer;
 
@@ -24,6 +24,7 @@ struct Output {
   index: i64 = -1,
   pending: bool = false,
   ready: bool = false,
+  request: u8[9] = [0; 9],
 }
 
 // Terminal status sent by the single parent worker.
@@ -76,6 +77,7 @@ fn send_extent(fd: i32, name: u32, width: u32, height: u32) -> bool {
 fn run_output(fd: i32, stop: i32, name: u32) -> bool {
   var window = Window {
     output_name: name,
+    control: stop,
     display: parent::connect_fd(fd)
   };
 
@@ -87,7 +89,7 @@ fn run_output(fd: i32, stop: i32, name: u32) -> bool {
   defer linux::close_fd(epfd);
 
   guard linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, fd, window.display_events, TAG_DISPLAY) &&
-    linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, stop, linux::EPOLLIN, TAG_STOP) else { return false; }
+    linux::epoll_ctl(epfd, linux::EPOLL_CTL_ADD, stop, 0, TAG_STOP) else { return false; }
 
   window.registry = parent::registry(window.display);
   window.callback = parent::sync(window.display);
@@ -101,108 +103,27 @@ fn run_output(fd: i32, stop: i32, name: u32) -> bool {
   return draw_window(window, epfd, fd, stop);
 }
 
-// Keeps the device and presenter alive until the window closes or the parent fails.
-//
-// **Parameters**
-//
-// - `window` — Configured parent window.
-// - `epfd` — Worker epoll instance.
-// - `fd` — Parent display descriptor.
-// - `control` — Worker endpoint for image requests and shutdown.
-//
-// **Returns**
-//
-// `true` after a normal close.
-// `false` on a connection or rendering failure.
+// Keep dispatching the default Wayland queue while WSI waits on its own queues.
+// Only the presenter reads requests. Both writers send complete sequenced packets.
 fn draw_window(window: Window&, epfd: i32, fd: i32, control: i32) -> bool {
-  var device = render::Device {};
-  guard render::open_render_device(device, true, window.display, window.surface) else { return false; }
-  defer {
-    render::close_device(device);
-    log::debug("nested", "destroyed device and surface");
-  }
-
-  var presenter = Presenter {};
-  guard open_presenter(device, presenter) else { return false; }
-  defer close_presenter(device, presenter);
-
-  // the main loop borrows the device until it closes the endpoint. on parent loss
-  // signal EOF first and drain any racing request before reclaiming GPU objects.
-  guard qput(device) else { return false; }
-  defer {
-    let _ = send_extent(control, window.output_name, 0, 0);
-    let _ = linux::shut_write(control);
-    var drain: u8[1] = [0];
-    while linux::socket_read(control, drain) > 0 {}
-  }
-
-  return present_window(window, epfd, fd, control, device, presenter);
-}
-
-// Waits for demand, lends one acquired image and presents it after submission.
-// The worker and renderer alternate ownership of the queue, including on resize.
-fn present_window(
-  window: Window&, epfd: i32, fd: i32, control: i32, device: const render::Device&, out: Presenter&,
-) -> bool {
-  var recreate = true;
-  var requested = false;
-  var packet: u8[1] = [0];
-
+  let thread = thread_spawn(presentation_worker, window.display, window.surface, control);
+  var ok = true;
   while !window.closed {
-    if window.update {
-      window.update = false;
-      guard linux::socket_read(control, packet) == 1 else { return true; }
-      guard !requested && packet[0] == 1 else { return false; }
-      requested = true;
-    }
-
     if window.configured {
       window.configured = false;
-      guard send_extent(control, window.output_name, window.width, window.height) else { return true; }
+      if !send_extent(control, window.output_name, window.width, window.height) { break; }
     }
-
-    window.redraw = requested;
-    if requested {
-      guard retire_presentation(device, out) else { return false; }
-      if recreate || window.width != out.width || window.height != out.height {
-        guard replace_swapchain(device, out, window.width, window.height) else { return false; }
-        recreate = false;
-      }
-
-      var index: u32 = 0;
-      var suboptimal = false;
-      match acquire_swapchain_image(device.handle, out, log::frame_trace_enabled(), index, suboptimal) {
-        Failed => { return false; },
-        Retry => {},
-        Recreate => { recreate = true; },
-        Queued => {
-          guard index < out.targets.len else { return false; }
-          guard qput(Lease {
-            target: out.targets[index as i64], generation: out.out_gen, format: out.format,
-            index: index, count: out.targets.len, signal: out.ready, trace: out.trace,
-          }) else { return false; }
-          out.trace = render::AcquisitionTrace {};
-          guard linux::socket_write(control, [1 as u8]) && linux::socket_read(control, packet) == 1 else {
-            return true;
-          }
-          guard packet[0] == 2 else { return false; }
-          match present(device, out, index, suboptimal) {
-            Queued => {},
-            Recreate => {
-              recreate = true;
-              guard send_extent(control, window.output_name, window.width, window.height) else { return true; }
-            },
-            _ => { return false; },
-          }
-          requested = false;
-          window.redraw = false;
-        },
-      }
+    window.redraw = false;
+    if !wait_for_redraw(window, epfd, fd) {
+      ok = false;
+      break;
     }
-
-    guard wait_for_redraw(window, epfd, fd) else { return false; }
   }
-  return true;
+  let _ = send_extent(control, window.output_name, 0, 0);
+  let _ = linux::shut_write(control);
+  thread_wait(thread);
+  let result = qget<PresentationResult>();
+  return ok && result.success;
 }
 
 // Reports the terminal status before waking the server.

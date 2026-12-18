@@ -360,8 +360,8 @@ def run_nested(server, client, root, parent_name="labwc"):
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 _, _, after_motion = log.read_text(errors="replace").partition("commit=25 ")
-                _, _, cleared = after_motion.rpartition("slot=-1")
-                if "present ns=" in cleared:
+                _, clear_submit, cleared = after_motion.rpartition("slot=-1")
+                if clear_submit and "present ns=" in cleared:
                     break
                 time.sleep(0.01)
             else:

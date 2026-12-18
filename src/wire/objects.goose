@@ -9,6 +9,13 @@ enum Object {
     gen: u32
   },
   Fixes,
+  Seat,
+  Pointer {
+    gen: u32
+  },
+  Keyboard {
+    gen: u32
+  },
   Callback,
   Compositor,
   Shm,

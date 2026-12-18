@@ -7,6 +7,7 @@ const GLOBAL_COMPOSITOR: u32 = 1;
 const GLOBAL_XDG_WM_BASE: u32 = 2;
 const GLOBAL_SHM: u32 = 3;
 const GLOBAL_FIXES: u32 = 4;
+const GLOBAL_SEAT: u32 = 5;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 //
@@ -66,6 +67,10 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     wl::FIXES_INTERFACE,
     wl::FIXES_VERSION,
   );
+
+  if state.seat.enabled {
+    wl::send_registry_global(srv.out_buf, registry_id, GLOBAL_SEAT, wl::SEAT_INTERFACE, wl::SEAT_VERSION);
+  }
 
   if state.output.width > 0 {
     wl::send_registry_global(srv.out_buf, registry_id, state.output.name, wl::OUTPUT_INTERFACE, wl::OUTPUT_VERSION);
@@ -241,6 +246,8 @@ fn dispatch_registry(
         log_global_bound(call.client_slot, req);
       }
     },
+
+    GLOBAL_SEAT => bind_seat(srv, tx, state, call, req),
 
     GLOBAL_FIXES => {
       // validate_global_bind already posted invalid_object on failure

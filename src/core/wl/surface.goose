@@ -35,7 +35,7 @@ fn is_surface_visible(state: State&, surface: Handle) -> bool {
   let target = live_slot(state.surfaces, surface);
   guard target else { return false; }
 
-  if target.role == SurfaceRole.None { return target.visible; }
+  if target.role == SurfaceRole.None || target.role == SurfaceRole.Cursor { return target.visible; }
 
   return target.visible && is_live(state.xdg_surfaces, target.xdg_surface) && is_live(state.shm_images, target.image);
 }

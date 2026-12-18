@@ -25,7 +25,7 @@ fn can_repaint(state: State&, surface: Handle, commit: u64, repaint: Repaint) ->
   let current = live_slot(state.surfaces, surface);
   guard current else { return false; }
 
-  return !repaint.restricted || current.role == SurfaceRole.None
+  return !repaint.restricted || current.role == SurfaceRole.None || current.role == SurfaceRole.Cursor
     || (commit > 0 && commit <= current.painted);
 }
 

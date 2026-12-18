@@ -153,6 +153,51 @@ fn req_surface_damage_buffer(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: 
   wire::finish_msg(out, start)
 }
 
+// wl_seat client requests (up to v5)
+fn req_seat_get_pointer(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SEAT_REQ_GET_POINTER);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn req_seat_get_keyboard(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SEAT_REQ_GET_KEYBOARD);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn req_seat_get_touch(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SEAT_REQ_GET_TOUCH);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn req_seat_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SEAT_REQ_RELEASE);
+  wire::finish_msg(out, start)
+}
+
+// wl_pointer client requests (up to v5)
+fn req_pointer_set_cursor(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32, hotspot_x: i32, hotspot_y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::POINTER_REQ_SET_CURSOR);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  binary::write_i32le(out, hotspot_x);
+  binary::write_i32le(out, hotspot_y);
+  wire::finish_msg(out, start)
+}
+
+fn req_pointer_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::POINTER_REQ_RELEASE);
+  wire::finish_msg(out, start)
+}
+
+// wl_keyboard client requests (up to v5)
+fn req_keyboard_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::KEYBOARD_REQ_RELEASE);
+  wire::finish_msg(out, start)
+}
+
 // wl_output client requests (up to v2)
 // wl_region client requests (up to v4)
 fn req_region_destroy(out: u8[>..]&, obj_id: u32) -> bool {

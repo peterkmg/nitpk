@@ -69,6 +69,7 @@ enum SurfaceRole {
   None,
   XdgToplevel,
   XdgPopup,
+  Cursor,
 }
 
 // Outcome of attempting to deliver or retire a committed frame callback batch.
@@ -230,6 +231,7 @@ struct XdgPopup {
 
 // Root owner for all Wayland and xdg-shell protocol entity pools and free-lists.
 root struct State {
+  seat: Seat = Seat {},
   desktop: Desktop = Desktop {},
   output: OutputState = OutputState {},
   next_serial: u32 = 1,
