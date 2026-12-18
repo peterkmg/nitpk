@@ -9,6 +9,7 @@ const GLOBAL_SHM: u32 = 3;
 const GLOBAL_FIXES: u32 = 4;
 const GLOBAL_SEAT: u32 = 5;
 const GLOBAL_SUBCOMPOSITOR: u32 = 6;
+const GLOBAL_DATA_DEVICE_MANAGER: u32 = 7;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 //
@@ -75,6 +76,14 @@ fn advertise_globals(srv: wire::Server&, tx: slice_pool<u8>&, client_slot: i32, 
     GLOBAL_SUBCOMPOSITOR,
     wl::SUBCOMPOSITOR_INTERFACE,
     wl::SUBCOMPOSITOR_VERSION,
+  );
+
+  wl::send_registry_global(
+    srv.out_buf,
+    registry_id,
+    GLOBAL_DATA_DEVICE_MANAGER,
+    wl::DATA_DEVICE_MANAGER_INTERFACE,
+    wl::DATA_DEVICE_MANAGER_VERSION,
   );
 
   if state.seat.enabled {
@@ -192,7 +201,7 @@ fn log_global_bound(client_slot: i32, req: wl::RegistryBind) {
   };
 }
 
-// Validates and binds a stateless global interface (`wl_compositor`, `wl_fixes`, `wl_subcompositor`).
+// Validates and binds a stateless global (`wl_compositor`, `wl_fixes`, `wl_subcompositor`, `wl_data_device_manager`).
 fn bind_stateless_global(
   srv: wire::Server&,
   tx: slice_pool<u8>&,
@@ -205,6 +214,7 @@ fn bind_stateless_global(
     Compositor => wl::COMPOSITOR_INTERFACE,
     Fixes => wl::FIXES_INTERFACE,
     Subcompositor => wl::SUBCOMPOSITOR_INTERFACE,
+    DataDeviceManager => wl::DATA_DEVICE_MANAGER_INTERFACE,
     _ => "",
   };
   let id = req.id;
@@ -270,6 +280,9 @@ fn dispatch_registry(
     GLOBAL_FIXES => bind_stateless_global(srv, tx, call, req, wire::Object.Fixes, wl::FIXES_VERSION),
     GLOBAL_SUBCOMPOSITOR => bind_stateless_global(
       srv, tx, call, req, wire::Object.Subcompositor, wl::SUBCOMPOSITOR_VERSION,
+    ),
+    GLOBAL_DATA_DEVICE_MANAGER => bind_stateless_global(
+      srv, tx, call, req, wire::Object.DataDeviceManager, wl::DATA_DEVICE_MANAGER_VERSION,
     ),
     _ => bind_output(srv, tx, state, call, req),
   }

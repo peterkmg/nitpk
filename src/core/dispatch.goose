@@ -7,6 +7,7 @@ import .input.pointer;
 import .input.seat;
 import .pixels;
 import .wl.commit;
+import .wl.data_device;
 import .wl.display;
 import .wl.fixes;
 import .wl.frame;
@@ -76,6 +77,9 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
     Region _ => wl::region_request_spec(opcode, version),
     Subcompositor => wl::subcompositor_request_spec(opcode, version),
     Subsurface _ => wl::subsurface_request_spec(opcode, version),
+    DataDeviceManager => wl::data_device_manager_request_spec(opcode, version),
+    DataDevice _ => wl::data_device_request_spec(opcode, version),
+    DataSource _ => wl::data_source_request_spec(opcode, version),
     XdgWmBase _ => xdg::wm_base_request_spec(opcode, version),
     XdgPositioner _ => xdg::positioner_request_spec(opcode, version),
     XdgSurface _ => xdg::surface_request_spec(opcode, version),
@@ -84,16 +88,50 @@ fn request_spec(obj: wire::Object, opcode: u16, version: u32) -> wire::RequestSp
   }
 }
 
+// Routes an xdg-shell wire object request to its interface dispatcher.
+fn dispatch_xdg_object(
+  srv: wire::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  obj: wire::Object,
+  call: Call&,
+  reader: binary::Reader&,
+) -> DispatchResult {
+  match obj {
+    XdgWmBase wm_base => {
+      call.handle = make_handle(wm_base.slot, wm_base.gen);
+      dispatch_wm_base(srv, tx, state, call, reader)
+    },
+    XdgPositioner positioner => {
+      call.handle = make_handle(positioner.slot, positioner.gen);
+      dispatch_positioner(srv, tx, state, call, reader)
+    },
+    XdgSurface xdg_surface => {
+      call.handle = make_handle(xdg_surface.slot, xdg_surface.gen);
+      dispatch_xdg_surface(srv, tx, state, call, reader)
+    },
+    XdgToplevel toplevel => {
+      call.handle = make_handle(toplevel.slot, toplevel.gen);
+      dispatch_toplevel(srv, tx, state, call, reader)
+    },
+    XdgPopup popup => {
+      call.handle = make_handle(popup.slot, popup.gen);
+      dispatch_popup(srv, tx, state, call, reader)
+    },
+    _ => DispatchResult.BadOpcode,
+  }
+}
+
 // Routes a validated request to its bound interface dispatcher with the resolved entity handle.
 //
 // **Parameters**
 //
-// - `srv` — Wire server owning the object table.
-// - `tx` — Shared transmit byte pool.
-// - `state` — Core protocol entity state.
-// - `entry` — Bound wire object entry.
-// - `call` — Request metadata populated with the resolved handle before dispatch.
-// - `reader` — Payload reader positioned at the request arguments.
+// - `srv` - Wire server owning the object table.
+// - `tx` - Shared transmit byte pool.
+// - `state` - Core protocol entity state.
+// - `entry` - Bound wire object entry.
+// - `call` - Request metadata populated with the resolved handle before dispatch.
+// - `reader` - Payload reader positioned at the request arguments.
 //
 // **Returns**
 //
@@ -124,7 +162,6 @@ fn dispatch_object(
     Callback => DispatchResult.BadOpcode,
     Compositor => dispatch_compositor(srv, tx, state, call, reader),
     Shm => dispatch_shm(srv, tx, state, call, reader),
-
     ShmPool pool => {
       call.handle = make_handle(pool.slot, pool.gen);
       dispatch_shm_pool(srv, tx, state, call, reader)
@@ -146,27 +183,16 @@ fn dispatch_object(
       call.handle = make_handle(sub.slot, sub.gen);
       dispatch_subsurface(srv, tx, state, call, reader)
     },
-
-    XdgWmBase wm_base => {
-      call.handle = make_handle(wm_base.slot, wm_base.gen);
-      dispatch_wm_base(srv, tx, state, call, reader)
+    DataDeviceManager => dispatch_data_device_manager(srv, tx, state, call, reader),
+    DataDevice dev => {
+      call.handle = make_handle(dev.slot, dev.gen);
+      dispatch_data_device(srv, tx, state, call, reader)
     },
-    XdgPositioner positioner => {
-      call.handle = make_handle(positioner.slot, positioner.gen);
-      dispatch_positioner(srv, tx, state, call, reader)
+    DataSource src => {
+      call.handle = make_handle(src.slot, src.gen);
+      dispatch_data_source(srv, tx, state, call, reader)
     },
-    XdgSurface xdg_surface => {
-      call.handle = make_handle(xdg_surface.slot, xdg_surface.gen);
-      dispatch_xdg_surface(srv, tx, state, call, reader)
-    },
-    XdgToplevel toplevel => {
-      call.handle = make_handle(toplevel.slot, toplevel.gen);
-      dispatch_toplevel(srv, tx, state, call, reader)
-    },
-    XdgPopup popup => {
-      call.handle = make_handle(popup.slot, popup.gen);
-      dispatch_popup(srv, tx, state, call, reader)
-    },
+    _ => dispatch_xdg_object(srv, tx, state, entry.obj, call, reader),
   }
 }
 
@@ -318,6 +344,18 @@ fn release_client_object(
     Surface surface => release_surface(srv, tx, state, make_handle(surface.slot, surface.gen), client_slot, false),
     Region region => release_region(state, make_handle(region.slot, region.gen)),
     Subsurface sub => release_subsurface(srv, tx, state, make_handle(sub.slot, sub.gen), false),
+    DataDevice dev => release_slot(
+      state.data_devices,
+      state.free_data_devices,
+      state.live_data_devices,
+      make_handle(dev.slot, dev.gen),
+    ),
+    DataSource src => release_slot(
+      state.data_sources,
+      state.free_data_sources,
+      state.live_data_sources,
+      make_handle(src.slot, src.gen),
+    ),
     ShmPool pool => release_shm_pool(state, make_handle(pool.slot, pool.gen)),
     Buffer buffer => release_shm_buffer(state, make_handle(buffer.slot, buffer.gen)),
     XdgWmBase wm_base => release_slot(
@@ -360,6 +398,7 @@ fn release_client_object(
     Callback,
     Compositor,
     Subcompositor,
+    DataDeviceManager,
     Shm => {},
   };
 }

@@ -583,6 +583,408 @@ fn send_buffer_release(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_data_offer (implemented up to v2)
+const DATA_OFFER_INTERFACE = "wl_data_offer";
+const DATA_OFFER_VERSION: u32 = 2;
+const DATA_OFFER_ERROR_INVALID_FINISH: u32 = 0;
+const DATA_OFFER_ERROR_INVALID_ACTION_MASK: u32 = 1;
+const DATA_OFFER_ERROR_INVALID_ACTION: u32 = 2;
+const DATA_OFFER_ERROR_INVALID_OFFER: u32 = 3;
+const DATA_OFFER_REQ_ACCEPT: u16 = 0;
+const DATA_OFFER_REQ_RECEIVE: u16 = 1;
+const DATA_OFFER_REQ_DESTROY: u16 = 2;
+const DATA_OFFER_EVT_OFFER: u16 = 0;
+const DATA_OFFER_EVT_OFFER_SINCE: u32 = 1;
+
+fn data_offer_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    DATA_OFFER_REQ_ACCEPT => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_OFFER_REQ_RECEIVE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 1
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_OFFER_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct DataOfferAccept {
+  serial: u32,
+  mime_type: wire::OptStr
+}
+
+fn decode_data_offer_accept(r: binary::Reader&) -> DataOfferAccept, bool {
+  let empty = DataOfferAccept {
+    serial: 0,
+    mime_type: wire::OptStr {}
+  };
+  let serial, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let mime_type, ok_1 = wire::read_opt_string(r);
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataOfferAccept {
+    serial,
+    mime_type
+  }, true;
+}
+
+struct DataOfferReceive {
+  mime_type: const u8[:],
+  fd: i32
+}
+
+fn decode_data_offer_receive(r: binary::Reader&, fds: io::FdQueue&) -> DataOfferReceive, wire::DecodeStatus {
+  let empty = DataOfferReceive {
+    mime_type: ""[..0],
+    fd: -1
+  };
+  let mime_type, ok_0 = wire::read_string(r);
+  guard ok_0 else { return empty, wire::DecodeStatus.BadPayload; }
+  guard r.pos == r.data.len else { return empty, wire::DecodeStatus.BadPayload; }
+  guard io::fd_count(fds) >= 1 else { return empty, wire::DecodeStatus.NeedFds; }
+  let fd, ok_1 = io::pop_fd(fds);
+  guard ok_1 else { return empty, wire::DecodeStatus.NeedFds; }
+  return DataOfferReceive {
+    mime_type,
+    fd
+  }, wire::DecodeStatus.Ok;
+}
+
+fn decode_data_offer_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_data_offer_offer(out: u8[>..]&, obj_id: u32, mime_type: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_OFFER_EVT_OFFER);
+  wire::write_string(out, mime_type);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_source (implemented up to v2)
+const DATA_SOURCE_INTERFACE = "wl_data_source";
+const DATA_SOURCE_VERSION: u32 = 2;
+const DATA_SOURCE_ERROR_INVALID_ACTION_MASK: u32 = 0;
+const DATA_SOURCE_ERROR_INVALID_SOURCE: u32 = 1;
+const DATA_SOURCE_REQ_OFFER: u16 = 0;
+const DATA_SOURCE_REQ_DESTROY: u16 = 1;
+const DATA_SOURCE_EVT_TARGET: u16 = 0;
+const DATA_SOURCE_EVT_TARGET_SINCE: u32 = 1;
+const DATA_SOURCE_EVT_SEND: u16 = 1;
+const DATA_SOURCE_EVT_SEND_SINCE: u32 = 1;
+const DATA_SOURCE_EVT_CANCELLED: u16 = 2;
+const DATA_SOURCE_EVT_CANCELLED_SINCE: u32 = 1;
+
+fn data_source_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    DATA_SOURCE_REQ_OFFER => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_SOURCE_REQ_DESTROY => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct DataSourceOffer {
+  mime_type: const u8[:]
+}
+
+fn decode_data_source_offer(r: binary::Reader&) -> DataSourceOffer, bool {
+  let empty = DataSourceOffer {
+    mime_type: ""[..0]
+  };
+  let mime_type, ok_0 = wire::read_string(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataSourceOffer {
+    mime_type
+  }, true;
+}
+
+fn decode_data_source_destroy(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_data_source_target(out: u8[>..]&, obj_id: u32, mime_type: wire::OptStr) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_SOURCE_EVT_TARGET);
+  wire::write_opt_string(out, mime_type);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_source_send(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, mime_type: const u8[:], fd: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_SOURCE_EVT_SEND);
+  wire::write_string(out, mime_type);
+  guard wire::finish_msg(out, start) && fd >= 0 && io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP else {
+    out.resize(start, 0);
+    io::close_fds([fd]);
+    return false;
+  }
+  let _ = io::push_fd(out_fds, fd);
+  return true;
+}
+
+fn send_data_source_cancelled(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_SOURCE_EVT_CANCELLED);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_device (implemented up to v2)
+const DATA_DEVICE_INTERFACE = "wl_data_device";
+const DATA_DEVICE_VERSION: u32 = 2;
+const DATA_DEVICE_ERROR_ROLE: u32 = 0;
+const DATA_DEVICE_ERROR_USED_SOURCE: u32 = 1;
+const DATA_DEVICE_REQ_START_DRAG: u16 = 0;
+const DATA_DEVICE_REQ_SET_SELECTION: u16 = 1;
+const DATA_DEVICE_REQ_RELEASE: u16 = 2;
+const DATA_DEVICE_REQ_RELEASE_SINCE: u32 = 2;
+const DATA_DEVICE_EVT_DATA_OFFER: u16 = 0;
+const DATA_DEVICE_EVT_DATA_OFFER_SINCE: u32 = 1;
+const DATA_DEVICE_EVT_ENTER: u16 = 1;
+const DATA_DEVICE_EVT_ENTER_SINCE: u32 = 1;
+const DATA_DEVICE_EVT_LEAVE: u16 = 2;
+const DATA_DEVICE_EVT_LEAVE_SINCE: u32 = 1;
+const DATA_DEVICE_EVT_MOTION: u16 = 3;
+const DATA_DEVICE_EVT_MOTION_SINCE: u32 = 1;
+const DATA_DEVICE_EVT_DROP: u16 = 4;
+const DATA_DEVICE_EVT_DROP_SINCE: u32 = 1;
+const DATA_DEVICE_EVT_SELECTION: u16 = 5;
+const DATA_DEVICE_EVT_SELECTION_SINCE: u32 = 1;
+
+fn data_device_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    DATA_DEVICE_REQ_START_DRAG => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_DEVICE_REQ_SET_SELECTION => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_DEVICE_REQ_RELEASE => if version >= 2 {
+      wire::RequestSpec {
+        valid: true,
+        since: 2,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct DataDeviceStartDrag {
+  source: u32,
+  origin: u32,
+  icon: u32,
+  serial: u32
+}
+
+fn decode_data_device_start_drag(r: binary::Reader&) -> DataDeviceStartDrag, bool {
+  let empty = DataDeviceStartDrag {
+    source: 0,
+    origin: 0,
+    icon: 0,
+    serial: 0
+  };
+  let source, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let origin, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  let icon, ok_2 = binary::read_u32le(r);
+  guard ok_2 else { return empty, false; }
+  let serial, ok_3 = binary::read_u32le(r);
+  guard ok_3 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataDeviceStartDrag {
+    source,
+    origin,
+    icon,
+    serial
+  }, true;
+}
+
+struct DataDeviceSetSelection {
+  source: u32,
+  serial: u32
+}
+
+fn decode_data_device_set_selection(r: binary::Reader&) -> DataDeviceSetSelection, bool {
+  let empty = DataDeviceSetSelection {
+    source: 0,
+    serial: 0
+  };
+  let source, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let serial, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataDeviceSetSelection {
+    source,
+    serial
+  }, true;
+}
+
+fn decode_data_device_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
+
+fn send_data_device_data_offer(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_DATA_OFFER);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_device_enter(out: u8[>..]&, obj_id: u32, serial: u32, surface: u32, x: i32, y: i32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_ENTER);
+  binary::write_u32le(out, serial);
+  binary::write_u32le(out, surface);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_device_leave(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_LEAVE);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_device_motion(out: u8[>..]&, obj_id: u32, time: u32, x: i32, y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_MOTION);
+  binary::write_u32le(out, time);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_device_drop(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_DROP);
+  wire::finish_msg(out, start)
+}
+
+fn send_data_device_selection(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, DATA_DEVICE_EVT_SELECTION);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_device_manager (implemented up to v2)
+const DATA_DEVICE_MANAGER_INTERFACE = "wl_data_device_manager";
+const DATA_DEVICE_MANAGER_VERSION: u32 = 2;
+const DATA_DEVICE_MANAGER_DND_ACTION_NONE: u32 = 0;
+const DATA_DEVICE_MANAGER_DND_ACTION_COPY: u32 = 1;
+const DATA_DEVICE_MANAGER_DND_ACTION_MOVE: u32 = 2;
+const DATA_DEVICE_MANAGER_DND_ACTION_ASK: u32 = 4;
+const DATA_DEVICE_MANAGER_REQ_CREATE_DATA_SOURCE: u16 = 0;
+const DATA_DEVICE_MANAGER_REQ_GET_DATA_DEVICE: u16 = 1;
+
+fn data_device_manager_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    DATA_DEVICE_MANAGER_REQ_CREATE_DATA_SOURCE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    DATA_DEVICE_MANAGER_REQ_GET_DATA_DEVICE => if version >= 1 {
+      wire::RequestSpec {
+        valid: true,
+        since: 1,
+        fds: 0
+      }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+struct DataDeviceManagerCreateDataSource {
+  id: u32
+}
+
+fn decode_data_device_manager_create_data_source(r: binary::Reader&) -> DataDeviceManagerCreateDataSource, bool {
+  let empty = DataDeviceManagerCreateDataSource {
+    id: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataDeviceManagerCreateDataSource {
+    id
+  }, true;
+}
+
+struct DataDeviceManagerGetDataDevice {
+  id: u32,
+  seat: u32
+}
+
+fn decode_data_device_manager_get_data_device(r: binary::Reader&) -> DataDeviceManagerGetDataDevice, bool {
+  let empty = DataDeviceManagerGetDataDevice {
+    id: 0,
+    seat: 0
+  };
+  let id, ok_0 = binary::read_u32le(r);
+  guard ok_0 else { return empty, false; }
+  let seat, ok_1 = binary::read_u32le(r);
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return DataDeviceManagerGetDataDevice {
+    id,
+    seat
+  }, true;
+}
+
 // wl_surface (implemented up to v4)
 const SURFACE_INTERFACE = "wl_surface";
 const SURFACE_VERSION: u32 = 4;

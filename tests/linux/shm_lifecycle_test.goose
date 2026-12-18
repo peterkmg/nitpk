@@ -52,11 +52,12 @@ fn assert_shm_hidden(t: goosetest::Test&, allow_fds: bool, storage: bool) {
   live::pump(t, srv, rx, tx, state);
   let _ = live::drain(peer);
 
-  t.assert_eq(4, peer.global_names.len);
+  t.assert_eq(5, peer.global_names.len);
   t.assert_eq(core::GLOBAL_COMPOSITOR, peer.global_names[0]);
   t.assert_eq(core::GLOBAL_XDG_WM_BASE, peer.global_names[1]);
   t.assert_eq(core::GLOBAL_FIXES, peer.global_names[2]);
   t.assert_eq(core::GLOBAL_SUBCOMPOSITOR, peer.global_names[3]);
+  t.assert_eq(core::GLOBAL_DATA_DEVICE_MANAGER, peer.global_names[4]);
   live::assert_error(t, peer, peer.registry_id, wl::DISPLAY_ERROR_INVALID_OBJECT);
 }
 
@@ -80,10 +81,11 @@ fn assert_shm_enabled_v1_handshake(t: goosetest::Test&) {
   let _ = live::drain(peer);
 
   t.assert_false(peer.has_error);
-  t.assert_eq(5, peer.global_names.len);
+  t.assert_eq(6, peer.global_names.len);
   t.assert_eq(core::GLOBAL_SHM, peer.global_names[2]);
   t.assert_eq(core::GLOBAL_FIXES, peer.global_names[3]);
   t.assert_eq(core::GLOBAL_SUBCOMPOSITOR, peer.global_names[4]);
+  t.assert_eq(core::GLOBAL_DATA_DEVICE_MANAGER, peer.global_names[5]);
   t.assert_eq(2, peer.shm_formats.len);
   t.assert_eq(wl::SHM_FORMAT_ARGB8888, peer.shm_formats[0]);
   t.assert_eq(wl::SHM_FORMAT_XRGB8888, peer.shm_formats[1]);

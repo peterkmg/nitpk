@@ -86,6 +86,79 @@ fn req_buffer_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
+// wl_data_offer client requests (up to v2)
+fn req_data_offer_accept(out: u8[>..]&, obj_id: u32, serial: u32, mime_type: wire::OptStr) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_OFFER_REQ_ACCEPT);
+  binary::write_u32le(out, serial);
+  wire::write_opt_string(out, mime_type);
+  wire::finish_msg(out, start)
+}
+
+fn req_data_offer_receive(out: u8[>..]&, out_fds: io::FdQueue&, obj_id: u32, mime_type: const u8[:], fd: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_OFFER_REQ_RECEIVE);
+  wire::write_string(out, mime_type);
+  guard wire::finish_msg(out, start) && fd >= 0 && io::fd_count(out_fds) + 1 <= io::FD_QUEUE_CAP else {
+    out.resize(start, 0);
+    io::close_fds([fd]);
+    return false;
+  }
+  let _ = io::push_fd(out_fds, fd);
+  return true;
+}
+
+fn req_data_offer_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_OFFER_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_source client requests (up to v2)
+fn req_data_source_offer(out: u8[>..]&, obj_id: u32, mime_type: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_SOURCE_REQ_OFFER);
+  wire::write_string(out, mime_type);
+  wire::finish_msg(out, start)
+}
+
+fn req_data_source_destroy(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_SOURCE_REQ_DESTROY);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_device client requests (up to v2)
+fn req_data_device_start_drag(out: u8[>..]&, obj_id: u32, source: u32, origin: u32, icon: u32, serial: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_DEVICE_REQ_START_DRAG);
+  binary::write_u32le(out, source);
+  binary::write_u32le(out, origin);
+  binary::write_u32le(out, icon);
+  binary::write_u32le(out, serial);
+  wire::finish_msg(out, start)
+}
+
+fn req_data_device_set_selection(out: u8[>..]&, obj_id: u32, source: u32, serial: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_DEVICE_REQ_SET_SELECTION);
+  binary::write_u32le(out, source);
+  binary::write_u32le(out, serial);
+  wire::finish_msg(out, start)
+}
+
+fn req_data_device_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_DEVICE_REQ_RELEASE);
+  wire::finish_msg(out, start)
+}
+
+// wl_data_device_manager client requests (up to v2)
+fn req_data_device_manager_create_data_source(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_DEVICE_MANAGER_REQ_CREATE_DATA_SOURCE);
+  binary::write_u32le(out, id);
+  wire::finish_msg(out, start)
+}
+
+fn req_data_device_manager_get_data_device(out: u8[>..]&, obj_id: u32, id: u32, seat: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::DATA_DEVICE_MANAGER_REQ_GET_DATA_DEVICE);
+  binary::write_u32le(out, id);
+  binary::write_u32le(out, seat);
+  wire::finish_msg(out, start)
+}
+
 // wl_surface client requests (up to v4)
 fn req_surface_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_DESTROY);

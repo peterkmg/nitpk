@@ -26,7 +26,7 @@ fn can_repaint(state: State&, surface: Handle, commit: u64, repaint: Repaint) ->
   guard current else { return false; }
 
   return !repaint.restricted || current.role == SurfaceRole.None || current.role == SurfaceRole.Cursor
-    || (commit > 0 && commit <= current.painted);
+    || current.role == SurfaceRole.DragIcon || (commit > 0 && commit <= current.painted);
 }
 
 // Returns the most recently committed non-detached frame batch handle for a live surface.

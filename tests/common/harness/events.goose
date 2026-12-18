@@ -77,6 +77,7 @@ fn decode_registry_event(session: Session&, op: u16, reader: binary::Reader&) ->
     is_wm_base: iface == xdg::WM_BASE_INTERFACE,
     is_fixes: iface == wl::FIXES_INTERFACE,
     is_subcompositor: iface == wl::SUBCOMPOSITOR_INTERFACE,
+    is_data_device_manager: iface == wl::DATA_DEVICE_MANAGER_INTERFACE,
   });
 
   return true;
@@ -182,6 +183,19 @@ fn decode_popup_event(session: Session&, role_id: u32, op: u16, reader: binary::
   return true;
 }
 
+// Decodes one emitted `wl_seat` event (`capabilities` or `name`).
+fn decode_seat_event(op: u16, reader: binary::Reader&) -> bool {
+  if op == wl::SEAT_EVT_CAPABILITIES {
+    let _, ok = binary::read_u32le(reader);
+    return ok && wire::expect_empty(reader);
+  }
+  if op == wl::SEAT_EVT_NAME {
+    let _, ok = wire::read_string(reader);
+    return ok && wire::expect_empty(reader);
+  }
+  return false;
+}
+
 // Decodes one framed server event from `hdr` and `payload` into `session`.
 //
 // **Parameters**
@@ -253,8 +267,13 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
       return true;
     },
     Toplevel => decode_toplevel_event(session, hdr.object_id, hdr.opcode, reader),
-    Seat => hdr.opcode == wl::SEAT_EVT_CAPABILITIES && payload.len == 4,
+    Seat => decode_seat_event(hdr.opcode, reader),
     Pointer => decode_pointer_event(session, hdr, payload),
+    DataSource => {
+      guard hdr.opcode == wl::DATA_SOURCE_EVT_CANCELLED && wire::expect_empty(reader) else { return false; }
+      session.cancelled_sources.push(hdr.object_id);
+      return true;
+    },
     Popup => decode_popup_event(session, hdr.object_id, hdr.opcode, reader),
   }
 }

@@ -43,6 +43,15 @@ enum Object {
     slot: i32,
     gen: u32
   },
+  DataDeviceManager,
+  DataDevice {
+    slot: i32,
+    gen: u32
+  },
+  DataSource {
+    slot: i32,
+    gen: u32
+  },
   XdgWmBase {
     slot: i32,
     gen: u32

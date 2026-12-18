@@ -33,6 +33,7 @@ enum TrackKind {
   Popup,
   Seat,
   Pointer,
+  DataSource,
 }
 
 // Association between a client-allocated object ID and its expected event interface.
@@ -49,6 +50,7 @@ struct GlobalEvent {
   is_wm_base: bool,
   is_fixes: bool,
   is_subcompositor: bool,
+  is_data_device_manager: bool,
 }
 
 // Decoded `xdg_surface.configure` event fields.
@@ -102,6 +104,7 @@ root struct Session {
   popup_dones: u32[>..] = [],
   toplevel_closes: u32[>..] = [],
   ping_serials: u32[>..] = [],
+  cancelled_sources: u32[>..] = [],
 }
 
 // Allocates the next dense client-side Wayland object ID for `session`.
@@ -182,6 +185,7 @@ fn clear_events(session: Session&) {
   session.popup_dones.clear();
   session.toplevel_closes.clear();
   session.ping_serials.clear();
+  session.cancelled_sources.clear();
 }
 
 // Attaches a synthetic in-process client (`fd = -1`) with `wl_display` pre-bound at ID 1.

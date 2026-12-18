@@ -516,6 +516,10 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_region": 4,
         "wl_subcompositor": 1,
         "wl_subsurface": 1,
+        "wl_data_offer": 2,
+        "wl_data_source": 2,
+        "wl_data_device": 2,
+        "wl_data_device_manager": 2,
         "wl_fixes": 2,
     }
     xdg_interfaces = {

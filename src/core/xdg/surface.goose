@@ -127,6 +127,7 @@ fn create_xdg_surface(
   }
 
   guard surface.role != SurfaceRole.Cursor &&
+    surface.role != SurfaceRole.DragIcon &&
     surface.role != SurfaceRole.Subsurface && !is_set(surface.xdg_surface) else {
       post_error(srv, tx, call, xdg::WM_BASE_ERROR_ROLE, "wl_surface already has an xdg_surface");
       return;

@@ -26,6 +26,8 @@ enum ObjectKind {
   Region,
   ShmPool,
   Buffer,
+  DataDevice,
+  DataSource,
   XdgPositioner,
   XdgSurface,
   XdgToplevel,
@@ -70,6 +72,7 @@ enum SurfaceRole {
   XdgToplevel,
   XdgPopup,
   Cursor,
+  DragIcon,
   Subsurface,
 }
 
@@ -270,6 +273,12 @@ root struct State {
   cached_children: CachedChild[>..] = [],
   free_cached_children: i64[>..<] = [],
   live_cached_children: i64 = 0,
+  data_devices: DataDevice[>..] = [],
+  free_data_devices: i64[>..<] = [],
+  live_data_devices: i64 = 0,
+  data_sources: DataSource[>..] = [],
+  free_data_sources: i64[>..<] = [],
+  live_data_sources: i64 = 0,
   wm_bases: XdgWmBase[>..] = [],
   free_wm_bases: i64[>..<] = [],
   live_wm_bases: i64 = 0,
@@ -354,6 +363,8 @@ fn object_count(state: State&) -> i64 {
     + state.live_subsurfaces
     + state.live_cached_commits
     + state.live_cached_children
+    + state.live_data_devices
+    + state.live_data_sources
     + state.live_wm_bases
     + state.live_positioners
     + state.live_xdg_surfaces
@@ -366,15 +377,21 @@ fn object_count(state: State&) -> i64 {
     + state.live_shm_images
 }
 
+// Constructs a handle from `(slot, gen)` and checks liveness in `items`.
+checkfree inline fn live_handle<T>(items: T[>..]&, slot: i32, gen: u32) -> Handle, bool {
+  let handle = make_handle(slot, gen);
+  return handle, is_live(items, handle);
+}
+
 // Resolves a client wire object ID against `expected` and verifies its core entity slot is live.
 //
 // **Parameters**
 //
-// - `srv` — Wire server owning the object table.
-// - `state` — Core state owning protocol entity pools.
-// - `client_slot` — Owning client slot index.
-// - `obj_id` — Client-supplied Wayland object ID to look up.
-// - `expected` — Required wire object variant.
+// - `srv` - Wire server owning the object table.
+// - `state` - Core state owning protocol entity pools.
+// - `client_slot` - Owning client slot index.
+// - `obj_id` - Client-supplied Wayland object ID to look up.
+// - `expected` - Required wire object variant.
 //
 // **Returns**
 //
@@ -391,60 +408,43 @@ fn resolve_object(
 
   match expected {
     Registry => match entry.obj {
-      Registry registry => {
-        let handle = make_handle(registry.slot, registry.gen);
-        return handle, is_live(state.registries, handle);
-      },
+      Registry registry => { return live_handle(state.registries, registry.slot, registry.gen); },
       _ => { return Handle {}, false; },
     },
     Surface => match entry.obj {
-      Surface surface => {
-        let handle = make_handle(surface.slot, surface.gen);
-        return handle, is_live(state.surfaces, handle);
-      },
+      Surface surface => { return live_handle(state.surfaces, surface.slot, surface.gen); },
       _ => { return Handle {}, false; },
     },
     Region => match entry.obj {
-      Region region => {
-        let handle = make_handle(region.slot, region.gen);
-        return handle, is_live(state.regions, handle);
-      },
+      Region region => { return live_handle(state.regions, region.slot, region.gen); },
       _ => { return Handle {}, false; },
     },
     ShmPool => match entry.obj {
-      ShmPool pool => {
-        let handle = make_handle(pool.slot, pool.gen);
-        return handle, is_live(state.shm_pools, handle);
-      },
+      ShmPool pool => { return live_handle(state.shm_pools, pool.slot, pool.gen); },
       _ => { return Handle {}, false; },
     },
     Buffer => match entry.obj {
-      Buffer buffer => {
-        let handle = make_handle(buffer.slot, buffer.gen);
-        return handle, is_live(state.shm_buffers, handle);
-      },
+      Buffer buffer => { return live_handle(state.shm_buffers, buffer.slot, buffer.gen); },
       _ => { return Handle {}, false; },
     },
-
+    DataDevice => match entry.obj {
+      DataDevice dev => { return live_handle(state.data_devices, dev.slot, dev.gen); },
+      _ => { return Handle {}, false; },
+    },
+    DataSource => match entry.obj {
+      DataSource src => { return live_handle(state.data_sources, src.slot, src.gen); },
+      _ => { return Handle {}, false; },
+    },
     XdgPositioner => match entry.obj {
-      XdgPositioner positioner => {
-        let handle = make_handle(positioner.slot, positioner.gen);
-        return handle, is_live(state.positioners, handle);
-      },
+      XdgPositioner positioner => { return live_handle(state.positioners, positioner.slot, positioner.gen); },
       _ => { return Handle {}, false; },
     },
     XdgSurface => match entry.obj {
-      XdgSurface xdg_surface => {
-        let handle = make_handle(xdg_surface.slot, xdg_surface.gen);
-        return handle, is_live(state.xdg_surfaces, handle);
-      },
+      XdgSurface xdg_surface => { return live_handle(state.xdg_surfaces, xdg_surface.slot, xdg_surface.gen); },
       _ => { return Handle {}, false; },
     },
     XdgToplevel => match entry.obj {
-      XdgToplevel toplevel => {
-        let handle = make_handle(toplevel.slot, toplevel.gen);
-        return handle, is_live(state.toplevels, handle);
-      },
+      XdgToplevel toplevel => { return live_handle(state.toplevels, toplevel.slot, toplevel.gen); },
       _ => { return Handle {}, false; },
     },
   }

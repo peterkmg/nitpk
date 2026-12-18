@@ -196,6 +196,41 @@ class GenWaylandTests(unittest.TestCase):
         self.assertIn("fn req_fixes_destroy_registry(", cli)
         self.assertIn("fn req_fixes_ack_global_remove(", cli)
 
+    def test_wl_data_device_manager_v2_generation(self) -> None:
+        wl_xml = Path("/usr/share/wayland/wayland.xml")
+        data_ifaces = {
+            "wl_data_offer": 2,
+            "wl_data_source": 2,
+            "wl_data_device": 2,
+            "wl_data_device_manager": 2,
+        }
+        srv = gen_wayland.render_protocol(wl_xml, "wl", "wl_", data_ifaces)
+        cli = gen_wayland.render_client_requests(wl_xml, "wl_req", "wl", "wl_", data_ifaces)
+        self.assertIn('const DATA_DEVICE_MANAGER_INTERFACE = "wl_data_device_manager";', srv)
+        self.assertIn("const DATA_DEVICE_MANAGER_VERSION: u32 = 2;", srv)
+        self.assertIn("const DATA_DEVICE_MANAGER_REQ_CREATE_DATA_SOURCE: u16 = 0;", srv)
+        self.assertIn("const DATA_DEVICE_MANAGER_REQ_GET_DATA_DEVICE: u16 = 1;", srv)
+        self.assertNotIn("DATA_DEVICE_MANAGER_REQ_RELEASE", srv)
+        self.assertIn("const DATA_DEVICE_REQ_START_DRAG: u16 = 0;", srv)
+        self.assertIn("const DATA_DEVICE_REQ_SET_SELECTION: u16 = 1;", srv)
+        self.assertIn("const DATA_DEVICE_REQ_RELEASE: u16 = 2;", srv)
+        self.assertIn("const DATA_DEVICE_REQ_RELEASE_SINCE: u32 = 2;", srv)
+        self.assertIn("const DATA_DEVICE_ERROR_ROLE: u32 = 0;", srv)
+        self.assertIn("const DATA_DEVICE_ERROR_USED_SOURCE: u32 = 1;", srv)
+        self.assertIn("const DATA_SOURCE_REQ_OFFER: u16 = 0;", srv)
+        self.assertIn("const DATA_SOURCE_REQ_DESTROY: u16 = 1;", srv)
+        self.assertNotIn("DATA_SOURCE_REQ_SET_ACTIONS", srv)
+        self.assertIn("fn send_data_source_cancelled(", srv)
+        self.assertIn("const DATA_OFFER_REQ_ACCEPT: u16 = 0;", srv)
+        self.assertIn("const DATA_OFFER_REQ_RECEIVE: u16 = 1;", srv)
+        self.assertIn("const DATA_OFFER_REQ_DESTROY: u16 = 2;", srv)
+        self.assertNotIn("DATA_OFFER_REQ_FINISH", srv)
+        self.assertIn("fn req_data_device_manager_create_data_source(", cli)
+        self.assertIn("fn req_data_device_manager_get_data_device(", cli)
+        self.assertIn("fn req_data_device_release(", cli)
+        self.assertIn("fn req_data_source_offer(", cli)
+        self.assertIn("fn req_data_source_destroy(", cli)
+
     def test_rejects_missing_interface(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             xml = self._write_xml(tmp, SAMPLE_XML)

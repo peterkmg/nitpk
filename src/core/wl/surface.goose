@@ -37,7 +37,9 @@ fn is_surface_visible(state: State&, surface: Handle) -> bool {
   let target = live_slot(state.surfaces, surface);
   guard target else { return false; }
 
-  if target.role == SurfaceRole.None || target.role == SurfaceRole.Cursor { return target.visible; }
+  if target.role == SurfaceRole.None || target.role == SurfaceRole.Cursor || target.role == SurfaceRole.DragIcon {
+    return target.visible;
+  }
 
   if target.role == SurfaceRole.Subsurface {
     return is_tree_visible(state, surface) && is_subsurface_mapped(state, surface);
