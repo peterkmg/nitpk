@@ -141,6 +141,10 @@ fn forget_window(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
   guard surface && is_set(surface.window.toplevel);
 
   let win = surface.window;
+  if same_handle(state.seat.drag.surface, handle) {
+    state.seat.drag = Drag {};
+    state.seat.buttons.clear();
+  }
   if notify && win.member { send_crossing(srv, tx, state, handle, false); }
   unlink_window(state, win);
   surface.window = Window {};
@@ -149,7 +153,7 @@ fn forget_window(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, handle:
     state.desktop.focus = if next { next.window.toplevel } else { Handle {} };
   }
   state.desktop.revision += 1;
-  sync_focus(srv, tx, state);
+  if notify { sync_focus(srv, tx, state); }
 }
 
 // Applies one trusted internal action to a mapped toplevel at the observed revision.
@@ -187,10 +191,10 @@ fn apply_command(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, cmd: Co
       win.visual.x = x as i32;
       win.visual.y = y as i32;
       update_membership(srv, tx, state, handle, win);
+      follow_popups(srv, tx, state, handle);
     },
     Raise => {
-      unlink_window(state, win);
-      stack_on_top(state, handle, win);
+      raise_group(state, handle, win);
     },
     Focus => { state.desktop.focus = cmd.target; },
     Close => {

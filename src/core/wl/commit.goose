@@ -140,6 +140,7 @@ fn commit_role(
   let top = live_slot(state.toplevels, toplevel_handle);
   if top {
     if unmap {
+      dismiss_popups(srv, tx, state, toplevel_handle);
       forget_window(srv, tx, state, call.handle, true);
       unmap_toplevel(state, toplevel_handle);
       return;
@@ -147,9 +148,30 @@ fn commit_role(
 
     top.current_limits = top.pending_limits;
     if is_set(surface.image) {
+      // anchor a left or top resize once, using the size the client actually committed
+      if shell.current_configure.serial != shell.acked_configure.serial {
+        let edges = shell.acked_configure.edges;
+        if (edges & xdg::TOPLEVEL_RESIZE_EDGE_LEFT) != 0 {
+          surface.window.anchor_x += (surface.window.geometry.width as i64) - geometry.width;
+        }
+        if (edges & xdg::TOPLEVEL_RESIZE_EDGE_TOP) != 0 {
+          surface.window.anchor_y += (surface.window.geometry.height as i64) - geometry.height;
+        }
+      }
       publish_window(state, call.handle, toplevel_handle, geometry);
+      follow_popups(srv, tx, state, call.handle);
       sync_focus(srv, tx, state);
       if state.output.width > 0 { update_membership(srv, tx, state, call.handle, surface.window); }
+    }
+  }
+
+  if is_set(shell.popup) {
+    if unmap {
+      dismiss_through(srv, tx, state, shell.popup, false);
+      return;
+    }
+    if is_set(surface.image) {
+      publish_popup(srv, tx, state, shell.popup, geometry);
     }
   }
 
@@ -303,12 +325,11 @@ fn commit_surface(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: 
   let initial = live_slot(state.surfaces, call.handle);
   guard initial;
 
+  if initial.role == SurfaceRole.XdgPopup && discard_dismissed(srv, tx, state, call) { return; }
   let attachment = initial.attachment;
   let prev = initial.image;
-  var kind = attachment.kind;
-  if kind == AttachmentKind.Replace && !is_live(state.shm_buffers, attachment.buffer) {
-    kind = AttachmentKind.Unchanged;
-  }
+  let lost = attachment.kind == AttachmentKind.Replace && !is_live(state.shm_buffers, attachment.buffer);
+  let kind = if lost { AttachmentKind.Unchanged } else { attachment.kind };
 
   let pixels = commit_pixels(state, initial, kind);
   let size = geom::logical_size(initial.pending_mapping, pixels);

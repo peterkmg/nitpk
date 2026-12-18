@@ -3,6 +3,7 @@ namespace xkb;
 
 const TEXT_V1: u32 = 1;
 const MODS_EFFECTIVE: u32 = 8;
+const ESCAPE: u32 = 0xff1b;
 const TAB: u32 = 0xff09;
 const LOGO = "Mod4\0";
 

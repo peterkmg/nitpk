@@ -31,6 +31,8 @@ enum TrackKind {
   XdgSurface,
   Toplevel,
   Popup,
+  Seat,
+  Pointer,
 }
 
 // Association between a client-allocated object ID and its expected event interface.
@@ -61,6 +63,7 @@ struct ToplevelConfigureEvent {
   height: i32,
   maximized: bool,
   fullscreen: bool,
+  resizing: bool,
 }
 
 // Decoded `xdg_popup.configure` event fields.
@@ -83,6 +86,7 @@ root struct Session {
   req: u8[>..] = [],
   tracked: TrackedId[>..] = [],
   has_error: bool = false,
+  press_serial: u32 = 0,
   error_id: u32 = 0,
   error_code: u32 = 0,
   deleted_ids: u32[>..] = [],
@@ -163,6 +167,7 @@ fn lookup_track(session: Session&, id: u32) -> TrackKind, bool {
 fn clear_events(session: Session&) {
   session.has_error = false;
   session.error_id = 0;
+  session.press_serial = 0;
   session.error_code = 0;
   session.deleted_ids.clear();
   session.released_buffers.clear();

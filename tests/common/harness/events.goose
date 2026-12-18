@@ -114,12 +114,15 @@ fn decode_toplevel_event(session: Session&, role_id: u32, op: u16, reader: binar
 
   var maximized = false;
   var fullscreen = false;
+  var resizing = false;
   for i in(states.len / 4) {
     let st = binary::u32le(states, i * 4);
     if st == xdg::TOPLEVEL_STATE_MAXIMIZED {
       maximized = true;
     } else if st == xdg::TOPLEVEL_STATE_FULLSCREEN {
       fullscreen = true;
+    } else if st == xdg::TOPLEVEL_STATE_RESIZING {
+      resizing = true;
     }
   }
 
@@ -129,6 +132,7 @@ fn decode_toplevel_event(session: Session&, role_id: u32, op: u16, reader: binar
     height,
     maximized,
     fullscreen,
+    resizing,
   });
 
   return true;
@@ -248,6 +252,8 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
       return true;
     },
     Toplevel => decode_toplevel_event(session, hdr.object_id, hdr.opcode, reader),
+    Seat => hdr.opcode == wl::SEAT_EVT_CAPABILITIES && payload.len == 4,
+    Pointer => decode_pointer_event(session, hdr, payload),
     Popup => decode_popup_event(session, hdr.object_id, hdr.opcode, reader),
   }
 }
@@ -284,4 +290,19 @@ fn drain_outbound(srv: wire::Server&, tx: slice_pool<u8>&, session: Session&) ->
   }
 
   return true;
+}
+
+// Decode the v1 pointer stream used by interactive shell tests.
+fn decode_pointer_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> bool {
+  match hdr.opcode {
+    wl::POINTER_EVT_ENTER => { return payload.len == 16; },
+    wl::POINTER_EVT_LEAVE => { return payload.len == 8; },
+    wl::POINTER_EVT_MOTION => { return payload.len == 12; },
+    wl::POINTER_EVT_BUTTON => {
+      guard payload.len == 16 else { return false; }
+      if binary::u32le(payload, 12) == 1 { session.press_serial = binary::u32le(payload, 0); }
+      return true;
+    },
+    _ => { return false; },
+  }
 }

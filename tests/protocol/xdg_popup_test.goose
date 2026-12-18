@@ -129,7 +129,6 @@ fn test_popup_configure_and_overflow_clamp(t: goosetest::Test&) {
     constraint: xdg::POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
     ..
   });
-  xdg_req::req_popup_grab(session.req, p1.role_id, session.compositor, 0);
   wl_req::req_surface_commit(session.req, p1.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, session));
   t.assert_eq(15, session.popup_configures[0].x);

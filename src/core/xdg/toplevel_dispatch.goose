@@ -209,8 +209,13 @@ fn dispatch_toplevel_state(
       guard ok else { return DispatchResult.BadArgs; }
     },
     xdg::TOPLEVEL_REQ_MOVE => {
-      let _, ok = xdg::decode_toplevel_move(reader);
+      let req, ok = xdg::decode_toplevel_move(reader);
       guard ok else { return DispatchResult.BadArgs; }
+      start_drag(srv, tx, state, call, xdg::ToplevelResize {
+        seat: req.seat,
+        serial: req.serial,
+        edges: 0
+      });
     },
     xdg::TOPLEVEL_REQ_SET_MINIMIZED => {
       guard xdg::decode_toplevel_set_minimized(reader) else { return DispatchResult.BadArgs; }
@@ -280,6 +285,9 @@ fn dispatch_toplevel(
       guard ok else { return DispatchResult.BadArgs; }
 
       validate_resize_edge(srv, tx, call, req.edges);
+      if req.edges != 0 && !srv.clients[call.client_slot].closing {
+        start_drag(srv, tx, state, call, req);
+      }
     },
 
     _ => { return dispatch_toplevel_state(srv, tx, state, call, reader); },

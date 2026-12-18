@@ -26,7 +26,10 @@ import .wl.shm_worker_io;
 import .wl.shm_worker_queue;
 import .wl.surface;
 import .xdg.configure;
+import .xdg.interactive;
+import .xdg.placement;
 import .xdg.popup;
+import .xdg.popup_stack;
 import .xdg.positioner;
 import .xdg.surface;
 import .xdg.toplevel;
@@ -314,6 +317,8 @@ fn disconnect_client(
     it.int("client", client_slot).int("objects", srv.clients[client_slot].owned_ids.len);
   };
 
+  let grabbing = live_slot(state.popups, state.seat.popup);
+  if grabbing && grabbing.client_slot == client_slot { state.seat.popup = Handle {}; }
   for i in srv.clients[client_slot].owned_ids.len {
     let obj_id = srv.clients[client_slot].owned_ids[i];
     let entry = wire::lookup_object(srv, client_slot, obj_id);
@@ -371,4 +376,6 @@ fn disconnect_client(
   cancel_client_shm_work(state, client_slot);
   disconnect_shm_client(state, client_slot);
   wire::close_client(srv, rx, tx, client_slot);
+  // the root and its menus may have been released in any order
+  sync_focus(srv, tx, state);
 }

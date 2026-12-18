@@ -157,6 +157,21 @@ fn fuzz_positioner_placement(t: goosetest::Test&, data: const u8[:]) {
   let exp_x, exp_y = expected_popup_position(pos);
   t.assert_eq(exp_x, got_x);
   t.assert_eq(exp_y, got_y);
+
+  // a parent entirely on the output admits a fitting placement even at extreme offsets
+  if pos.width > 0 {
+    let axis = core::Axis {
+      origin: 32,
+      parent: 64,
+      extent: 128
+    };
+    let flags = pos.constraint_adjustment | xdg::POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+      xdg::POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X;
+    let x, width = core::constrain_axis(got_x, got_y, pos.width, axis, flags);
+    t.assert_true(width > 0 && width <= pos.width);
+    t.assert_true(x >= - 32 && (x as i64) + width <= 96);
+    t.assert_true(x <= 64 && (x as i64) + width >= 0);
+  }
 }
 
 // Queues one `xdg_positioner` setter request from a 5-byte command chunk and updates `model`.

@@ -23,6 +23,10 @@ struct Seat {
   y: i32 = 0,
   buttons: u32[..128] = [],
   grab_serial: u32 = 0,
+  drag: Drag = Drag {},
+  popup: Handle = Handle {},
+  key_serial: u32 = 0,
+  key_code: u32 = 0,
   button_time: u32 = 0,
   cursor: Handle = Handle {},
   keys: u32[..128] = [],
@@ -53,14 +57,16 @@ fn sync_focus(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   sync_pointer(srv, tx, state);
   var target = Handle {};
   if state.seat.active {
+    target = popup_focus(state);
     let top = live_slot(state.toplevels, state.desktop.focus);
-    if top {
+    if top && !is_set(target) {
       let shell = live_slot(state.xdg_surfaces, top.xdg_surface);
       if shell { target = shell.surface; }
     }
   }
   let old = state.seat.keyboard.surface;
   if old.slot == target.slot && old.gen == target.gen { return; }
+  state.seat.key_serial = 0;
   if is_set(old) { send_keyboard(srv, tx, state, KeyboardEvent.Leave); }
   state.seat.keyboard = focus_target(srv, state, target);
   if is_set(state.seat.keyboard.surface) { send_keyboard(srv, tx, state, KeyboardEvent.Enter); }

@@ -100,8 +100,22 @@ fn resolve_popup_parent(
   return parent_handle, true;
 }
 
+fn popup_root(state: State&, parent_handle: Handle, rules: XdgPositioner&) -> Handle, bool, bool {
+  let parent = live_slot(state.xdg_surfaces, parent_handle);
+  guard parent else { return Handle {}, false, false; }
+  let size = parent.current_geometry;
+  let anchor = rules.anchor_rect;
+  if size.width > 0 && (anchor.x < 0 || anchor.y < 0 || (anchor.x as i64) + anchor.width > size.width ||
+    (anchor.y as i64) + anchor.height > size.height) {
+      return Handle {}, false, false;
+  }
+  let ancestor = live_slot(state.popups, parent.popup);
+  if ancestor { return ancestor.root, ancestor.dismissed, true; }
+  return parent.toplevel, false, true;
+}
+
 // Constructs an `xdg_popup` role object on `call.handle` after validating role exclusivity,
-// positioner completeness, and parent `xdg_surface`, snapshotting the initial popup rectangle.
+// positioner completeness, and parent `xdg_surface`, snapshotting the positioner rules.
 //
 // **Parameters**
 //
@@ -112,30 +126,31 @@ fn resolve_popup_parent(
 // - `req` — Decoded `xdg_surface.get_popup` request carrying `id`, `parent`, and `positioner`.
 fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: xdg::SurfaceGetPopup) {
   let surface_handle, role_ok = validate_new_role(srv, tx, state, call, SurfaceRole.XdgPopup);
-
-  // if xdg_surface is stale, already has a role, or surface role conflicts, abort
   guard role_ok;
 
   let wm_err_id = wm_error_target(state, call.handle, call.obj_id);
   let positioner_handle, pos_ok = resolve_popup_positioner(srv, tx, state, call, wm_err_id, req.positioner);
-
-  // if positioner validation failed, error was already posted so return
   guard pos_ok;
 
   let parent_handle, parent_ok = resolve_popup_parent(srv, tx, state, call, wm_err_id, req.parent);
-
-  // if parent validation failed, error was already posted so return
   guard parent_ok;
 
   let positioner = live_slot(state.positioners, positioner_handle);
   guard positioner;
 
-  let popup_x, popup_y = popup_position(positioner);
-  let popup_rect = geom::rect(popup_x, popup_y, positioner.width, positioner.height);
-
+  let root, dismissed, valid = popup_root(state, parent_handle, positioner);
+  guard valid else {
+    wire::post_error(srv, tx, call.client_slot, wm_err_id, xdg::WM_BASE_ERROR_INVALID_POSITIONER,
+      "anchor rectangle outside parent geometry");
+    return;
+  }
+  let top = live_slot(state.toplevels, root);
+  guard top else {
+    wire::post_error(srv, tx, call.client_slot, wm_err_id, xdg::WM_BASE_ERROR_INVALID_POPUP_PARENT,
+      "popup parent has no live toplevel");
+    return;
+  }
   let handle = next_handle(state.popups, state.free_popups);
-
-  // if wire object binding fails, error was already posted so return without allocating
   guard wire::bind_object(
     srv,
     tx,
@@ -156,19 +171,21 @@ fn create_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: Ca
       object_id: req.id,
       xdg_surface: call.handle,
       parent: parent_handle,
-      rect: popup_rect,
+      root: root,
+      previous: top.last_popup,
+      rules: positioner,
+      ..
     },
   );
 
   let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
-  if xdg_surface {
-    xdg_surface.popup = handle;
-  }
+  if xdg_surface { xdg_surface.popup = handle; }
 
   let surface = live_slot(state.surfaces, surface_handle);
-  if surface {
-    surface.role = SurfaceRole.XdgPopup;
-  }
+  if surface { surface.role = SurfaceRole.XdgPopup; }
+
+  top.last_popup = handle;
+  if dismissed { dismiss_through(srv, tx, state, handle, true); }
 
   log::debug("core", "created popup") {
     it.int("client", call.client_slot).uint("object", req.id).int("parent", parent_handle.slot);
@@ -195,8 +212,9 @@ fn emit_popup_configure(
   popup_handle: Handle,
 ) {
   let initial = live_slot(state.popups, popup_handle);
-  guard initial;
+  guard initial && !initial.dismissed;
 
+  initial.rect = popup_bounds(state, initial);
   let rect = initial.rect;
   let popup_id = initial.object_id;
   let serial, ok = begin_configure(state, xdg_handle, XdgConfigure {
@@ -226,20 +244,14 @@ fn destroy_popup(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call: C
 
   let xdg_handle = popup.xdg_surface;
 
-  // enforce topmost-popup destruction order: no active child popup may reference this surface
-  for other in state.popups {
-    guard !other.active || !same_handle(other.parent, xdg_handle) else {
-      let wm_err_id = wm_error_target(state, xdg_handle, call.obj_id);
-      wire::post_error(
-        srv,
-        tx,
-        call.client_slot,
-        wm_err_id,
-        xdg::WM_BASE_ERROR_NOT_THE_TOPMOST_POPUP,
-        "xdg_popup destroyed before its child popup",
-      );
+  let top = live_slot(state.toplevels, popup.root);
+  if !popup.dismissed && top {
+    guard same_handle(top.last_popup, call.handle) else {
+      wire::post_error(srv, tx, call.client_slot, wm_error_target(state, xdg_handle, call.obj_id),
+        xdg::WM_BASE_ERROR_NOT_THE_TOPMOST_POPUP, "destroy the topmost popup first");
       return;
     }
+    dismiss_through(srv, tx, state, call.handle, false);
   }
 
   let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
@@ -284,8 +296,9 @@ fn dispatch_popup(
     },
 
     xdg::POPUP_REQ_GRAB => {
-      let _, ok = xdg::decode_popup_grab(reader);
+      let req, ok = xdg::decode_popup_grab(reader);
       guard ok else { return DispatchResult.BadArgs; }
+      grab_popup(srv, tx, state, call, req);
     },
 
     _ => { return DispatchResult.BadOpcode; },

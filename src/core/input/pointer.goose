@@ -42,7 +42,10 @@ fn pointer_event(srv: wire::Server&, seat: Seat&, surface: Surface&, id: u32, ve
     Enter => wl::send_pointer_enter(srv.out_buf, id, seat.pointer.serial, surface.object_id, x, y),
     Leave leave => wl::send_pointer_leave(srv.out_buf, id, leave.serial, surface.object_id),
     Motion move => wl::send_pointer_motion(srv.out_buf, id, move.time, x, y),
-    Button press => wl::send_pointer_button(srv.out_buf, id, press.serial, press.time, press.button, press.value),
+    Button press => {
+      if press.value == 1 && seat.buttons.len == 1 { seat.grab_serial = press.serial; }
+      wl::send_pointer_button(srv.out_buf, id, press.serial, press.time, press.button, press.value);
+    },
     Axis scroll => {
       wl::send_pointer_axis(srv.out_buf, id, scroll.time, scroll.axis, scroll.value);
       return;
@@ -89,6 +92,7 @@ fn send_pointer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, event: P
 
 fn sync_pointer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   let seat .= state.seat;
+  if is_set(seat.drag.surface) { return; }
   let old = seat.pointer.surface;
   if seat.buttons.len > 0 && seat.inside {
     let held = live_slot(state.surfaces, old);
@@ -96,6 +100,9 @@ fn sync_pointer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   }
   var target = Handle {};
   if seat.inside { target = hit_test(srv, state, seat.x >> 8, seat.y >> 8).surface; }
+  let popup = live_slot(state.popups, seat.popup);
+  let candidate = live_slot(state.surfaces, target);
+  if popup && candidate && candidate.client_slot != popup.client_slot { target = Handle {}; }
   if old.slot == target.slot && old.gen == target.gen { return; }
   if is_set(old) {
     // finish the old client's implicit grab before switching targets
@@ -120,6 +127,8 @@ fn sync_pointer(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
 
 fn pointer_leave(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   state.seat.inside = false;
+  if is_set(state.seat.drag.surface) { finish_drag(srv, tx, state); }
+  if is_set(state.seat.popup) { dismiss_grab(srv, tx, state); }
   sync_pointer(srv, tx, state);
 }
 
@@ -137,6 +146,10 @@ fn pointer_motion(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, move: 
   seat.inside = true;
   seat.x = move.x;
   seat.y = move.y;
+  if is_set(seat.drag.surface) {
+    drag_motion(srv, tx, state);
+    return;
+  }
   sync_pointer(srv, tx, state);
   if same_handle(old, seat.pointer.surface) {
     send_pointer(srv, tx, state, PointerEvent.Motion {
@@ -146,13 +159,25 @@ fn pointer_motion(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, move: 
 }
 
 fn pointer_button(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, time: u32, button: u32, value: u32) {
-  sync_pointer(srv, tx, state);
   let seat .= state.seat;
+  if is_set(seat.drag.surface) {
+    guard value <= 1 && transition(seat.buttons, button, value == 1);
+    if seat.buttons.len == 0 {
+      finish_drag(srv, tx, state);
+      sync_pointer(srv, tx, state);
+    }
+    return;
+  }
+  sync_pointer(srv, tx, state);
+  if value == 1 && is_set(seat.popup) && !is_set(seat.pointer.surface) {
+    dismiss_grab(srv, tx, state);
+    return;
+  }
   let surface = live_slot(state.surfaces, seat.pointer.surface);
   guard surface && value <= 1 && transition(seat.buttons, button, value == 1);
   seat.button_time = time;
   let first = value == 1 && seat.buttons.len == 1;
-  if first {
+  if first && !is_set(seat.popup) {
     let cmd = Command {
       revision: state.desktop.revision,
       target: surface.window.toplevel,
@@ -164,7 +189,6 @@ fn pointer_button(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, time: 
     }
   }
   let serial = allocate_serial(state);
-  if first { seat.grab_serial = serial; }
   send_pointer(srv, tx, state, PointerEvent.Button {
     serial: serial,
     time: time,

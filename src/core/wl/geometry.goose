@@ -121,6 +121,18 @@ fn validate_commit(
 
   if size.width == 0 { return shell.pending_geometry, true; }
 
+  let popup = live_slot(state.popups, shell.popup);
+  if popup {
+    let parent = live_slot(state.xdg_surfaces, popup.parent);
+    guard parent else { return geom::Rect {}, false; }
+    let mapped = live_slot(state.surfaces, parent.surface);
+    guard mapped && same_handle(mapped.window.toplevel, popup.root) else {
+      wire::post_error(srv, tx, call.client_slot, wm_error_target(state, surface.xdg_surface, shell.object_id),
+        xdg::WM_BASE_ERROR_INVALID_POPUP_PARENT, "map the parent before its popup");
+      return geom::Rect {}, false;
+    }
+  }
+
   let geometry = effective_geometry(shell, size, !is_set(surface.image));
   guard geometry.width > 0 && geometry.height > 0 else {
     wire::post_error(

@@ -216,6 +216,8 @@ struct XdgToplevel {
   current_limits: SizeLimits = SizeLimits {},
   requested_maximized: bool = false,
   requested_fullscreen: bool = false,
+  resize: Resize = Resize {},
+  last_popup: Handle = Handle {},
 }
 
 // Core xdg_popup entity storing parent surface linkage and computed popup geometry.
@@ -226,6 +228,11 @@ struct XdgPopup {
   object_id: u32 = 0,
   xdg_surface: Handle = Handle {},
   parent: Handle = Handle {},
+  root: Handle = Handle {},
+  previous: Handle = Handle {},
+  rules: XdgPositioner = XdgPositioner {},
+  dismissed: bool = false,
+  grabbed: bool = false,
   rect: geom::Rect = geom::Rect {},
 }
 

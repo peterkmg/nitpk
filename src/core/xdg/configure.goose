@@ -5,6 +5,8 @@ namespace core;
 struct XdgConfigure {
   serial: u32 = 0,
   rect: geom::Rect = geom::Rect {},
+  edges: u32 = 0,
+  resizing: bool = false,
   maximized: bool = false,
   fullscreen: bool = false,
 }

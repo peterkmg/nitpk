@@ -79,6 +79,8 @@ fn create_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call:
   top.current_limits = SizeLimits {};
   top.requested_maximized = false;
   top.requested_fullscreen = false;
+  top.resize = Resize {};
+  top.last_popup = Handle {};
 
   let xdg_surface = live_slot(state.xdg_surfaces, call.handle);
   if xdg_surface {
@@ -146,6 +148,8 @@ fn unmap_toplevel(state: State&, handle: Handle) {
   top.current_limits = SizeLimits {};
   top.requested_maximized = false;
   top.requested_fullscreen = false;
+  top.resize = Resize {};
+  top.last_popup = Handle {};
 
   let xdg_surface = live_slot(state.xdg_surfaces, top.xdg_surface);
   if xdg_surface {
@@ -170,6 +174,7 @@ fn destroy_toplevel(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, call
   let xdg_surface = live_slot(state.xdg_surfaces, xdg_handle);
   if xdg_surface && same_handle(xdg_surface.toplevel, call.handle) {
     let surface_handle = xdg_surface.surface;
+    dismiss_popups(srv, tx, state, call.handle);
     forget_window(srv, tx, state, surface_handle, true);
     unmap_toplevel(state, call.handle);
     clear_surface_content(state, surface_handle);
@@ -212,6 +217,9 @@ fn emit_toplevel_configure(
 
   let toplevel_id = top.object_id;
   let configure = XdgConfigure {
+    rect: top.resize.rect,
+    edges: top.resize.edges,
+    resizing: top.resize.active,
     maximized: top.requested_maximized,
     fullscreen: top.requested_fullscreen,
     ..
@@ -222,6 +230,7 @@ fn emit_toplevel_configure(
   guard ok;
 
   var states: u8[..16] = [];
+  if configure.resizing { append_toplevel_state(states, xdg::TOPLEVEL_STATE_RESIZING); }
   if configure.maximized {
     append_toplevel_state(states, xdg::TOPLEVEL_STATE_MAXIMIZED);
   }
@@ -232,4 +241,5 @@ fn emit_toplevel_configure(
 
   xdg::send_toplevel_configure(srv.out_buf, toplevel_id, configure.rect.width, configure.rect.height, states);
   finish_configure(srv, tx, state, client_slot, xdg_handle, serial);
+  if !configure.resizing { top.resize = Resize {}; }
 }

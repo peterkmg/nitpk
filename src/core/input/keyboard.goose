@@ -151,6 +151,7 @@ fn send_keyboard(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, event: 
     Enter => focus.serial,
     _ => allocate_serial(state)
   };
+  var delivered = false;
   for id in client.owned_ids {
     let entry = wire::lookup_object(srv, slot, id);
     guard entry else { continue; }
@@ -158,10 +159,22 @@ fn send_keyboard(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, event: 
       Keyboard device => {
         if device.gen == seat.keyboard_gen {
           keyboard_event(srv, seat, id, surface.object_id, serial, event);
+          delivered = true;
         }
       },
       _ => {},
     }
+  }
+  match event {
+    Key key => {
+      if key.value == 1 {
+        seat.key_serial = if delivered { serial } else { 0 };
+        seat.key_code = key.code;
+      } else if key.code == seat.key_code {
+        seat.key_serial = 0;
+      }
+    },
+    _ => {},
   }
   wire::queue_events(srv, tx, slot);
 }
@@ -169,6 +182,7 @@ fn send_keyboard(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, event: 
 fn keyboard_leave(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
   let seat .= state.seat;
   seat.active = false;
+  if is_set(seat.popup) { dismiss_grab(srv, tx, state); }
   seat.keys.clear();
   apply_modifiers(seat, xkb::Modifiers {});
   if seat.buttons.len > 0 {
@@ -189,6 +203,10 @@ fn cycle_focus(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
     if same_handle(next, state.seat.keyboard.surface) { return; }
     let surface = live_slot(state.surfaces, next);
     guard surface else { return; }
+    if surface.role == SurfaceRole.XdgPopup {
+      next = surface.window.below;
+      continue;
+    }
     if apply_command(srv, tx, state, Command {
       target: surface.window.toplevel, revision: state.desktop.revision, action: Action.Focus
     }) {
@@ -201,7 +219,11 @@ fn cycle_focus(srv: wire::Server&, tx: slice_pool<u8>&, state: State&) {
 fn keyboard_key(srv: wire::Server&, tx: slice_pool<u8>&, state: State&, time: u32, code: u32, value: u32) {
   let seat .= state.seat;
   guard seat.active && seat.xkb_state != 0 && value <= 1;
-  if value == 1 && code <= 0xfffffff7 && xkb::key_sym(seat.xkb_state, code + 8) == xkb::TAB &&
+  if value == 1 && is_set(seat.popup) && code <= 0xfffffff7 && xkb::key_sym(seat.xkb_state, code + 8) == xkb::ESCAPE {
+    dismiss_grab(srv, tx, state);
+    return;
+  }
+  if value == 1 && !is_set(seat.popup) && code <= 0xfffffff7 && xkb::key_sym(seat.xkb_state, code + 8) == xkb::TAB &&
     xkb::mod_active(seat.xkb_state, xkb::LOGO[0], xkb::MODS_EFFECTIVE) == 1 {
       // the consumed press never joins the held list, so its release is suppressed too
       cycle_focus(srv, tx, state);
