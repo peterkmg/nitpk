@@ -202,7 +202,7 @@ fn prepare_frame(
   if tracing {
     out.trace.stage_ns = clock_ns() - stage0;
     out.trace.handoff = scene::HandoffTrace {
-      active: true,
+      active: frame.is_clear,
       is_clear: frame.is_clear,
       latch_ns: out.trace.wake_ns,
       enqueue_ns: out.trace.wake_ns,
@@ -212,7 +212,14 @@ fn prepare_frame(
       let current = core::live_slot(state.surfaces, snap.surface);
       if current && current.unlatched_commits > 0 {
         out.trace.handoff.replaced += current.unlatched_commits - 1;
-        out.trace.handoff.commit = current.trace;
+        // attribute one sample to the first changed surface in paint order, even under a static window
+        if !out.trace.handoff.active {
+          out.trace.handoff.active = true;
+          out.trace.handoff.commit = current.trace;
+          out.trace.slot = snap.surface.slot;
+          out.trace.gen = snap.surface.gen;
+          out.trace.commit = snap.commit;
+        }
         current.unlatched_commits = 0;
       }
     }

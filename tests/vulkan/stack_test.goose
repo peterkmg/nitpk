@@ -9,6 +9,7 @@ import native.vulkan;
 import src.core.dispatch;
 import src.core.state;
 import src.geom.geom;
+import src.log.level;
 import src.proto.wayland;
 import src.render.backends.offscreen;
 import src.render.renderer;
@@ -254,7 +255,18 @@ fn submit_stack<C>(
   t.assert_eq(2, out.painted.len);
 }
 
+fn check_commit_sample<C>(t: C&, out: const render::Renderer&, layer: i64, copied: i64) {
+  t.assert_true(out.trace.handoff.active);
+  t.assert_eq(out.painted[layer].surface.slot, out.trace.slot);
+  t.assert_eq(out.painted[layer].surface.gen, out.trace.gen);
+  t.assert_eq(out.painted[layer].commit, out.trace.commit);
+  t.assert_eq(copied, out.trace.handoff.commit.copied_bytes);
+}
+
 fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
+  log::set_frame_trace(true);
+  defer log::set_frame_trace(false);
+
   var srv = wire::Server {};
   srv.allow_client_fds = true;
   var rx = slice_pool<u8> {};
@@ -282,6 +294,8 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, b));
   submit_stack(t, device, out, state, srv, tx);
   t.assert_eq(32, out.upload_bytes);
+  // the lower surface supplied pixels and the top surface's latest commit only requested a callback
+  check_commit_sample(t, out, 0, 16);
   let texture = out.layers[0].texture.image;
   wl_req::req_surface_attach(b.req, second.wl_id, b.released_buffers[0], 0, 0);
   let middle = harness::commit_frame(b, second.wl_id);
@@ -294,6 +308,8 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
     if i == 1 {
       submit_stack(t, device, out, state, srv, tx);
       t.assert_eq(16, out.upload_bytes);
+      check_commit_sample(t, out, 1, 0);
+      t.assert_eq(1, out.trace.handoff.replaced);
     }
     t.assert_eq(vk::SUCCESS, vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER));
     t.assert_true(render::retire_frame(device, out, -1, state, rt));
@@ -306,6 +322,13 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
   t.assert_eq(first, b.done_callbacks[0]);
   t.assert_eq(middle, b.done_callbacks[1]);
   t.assert_eq(third, b.done_callbacks[2]);
+
+  // a repaint with no new commits has no client latency sample
+  submit_stack(t, device, out, state, srv, tx);
+  t.assert_false(out.trace.handoff.active);
+  t.assert_eq(-1, out.trace.slot);
+  t.assert_eq(vk::SUCCESS, vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER));
+  t.assert_true(render::retire_frame(device, out, -1, state, rt));
 }
 
 fn test_inflight_disconnect_and_reuse(t: goosetest::Test&) {

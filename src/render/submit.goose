@@ -73,11 +73,8 @@ fn finish_submit(
     out.trace.active = true;
     out.trace.out_gen = out.out_gen;
     out.trace.frame = out.serial;
-    out.trace.commit = frame.snapshot.commit;
     out.trace.image = frame.idx as u32;
     out.trace.prev = outcome.prev_rev;
-    out.trace.slot = frame.snapshot.surface.slot;
-    out.trace.gen = frame.snapshot.surface.gen;
     out.trace.cleared = outcome.coverage.cleared;
     out.trace.drawn = outcome.coverage.drawn;
     out.trace.upload_bytes = outcome.upload_bytes;
