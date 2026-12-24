@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "nitpk",
+      "tests": [
+        { "path": "tests/unit", "kind": "unit" },
+        { "path": "tests/fuzz", "kind": "fuzz", "seeds": "tests/data" }
+      ],
+      "packages": { "libnit": "../libnit" },
+      "mirror": { "policy": "off", "pairs": [] }
+    }
+  ]
+}

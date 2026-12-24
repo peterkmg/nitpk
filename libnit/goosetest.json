@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "libnit",
+      "tests": [
+        { "path": "tests/unit", "kind": "unit" },
+        { "path": "tests/protocol", "kind": "unit" },
+        { "path": "tests/linux", "kind": "integration" },
+        { "path": "tests/fuzz", "kind": "fuzz", "seeds": "tests/data" }
+      ],
+      "build": "libnit.build",
+      "mirror": { "policy": "off", "pairs": [] }
+    },
+    {
+      "name": "vulkan",
+      "tests": [
+        { "path": "tests/vulkan", "kind": "integration" }
+      ],
+      "build": "libnit.build",
+      "mirror": { "policy": "off", "pairs": [] }
+    }
+  ]
+}

@@ -1,6 +1,18 @@
 [format]
 indent_width = 2
+max_line_length = 120
 final_newline = true
+compact_empty_blocks = true
+preserve_single_item_blocks = true
+inline_struct_literals = true
+consistent_branch_braces = true
+consistent_if_branch_layout = true
+match_arm_blank_lines = 0
+break_boolean_operators = "before"
+bin_pack_parameters = "bin_pack"
+bin_pack_parameters_max = 4
+bin_pack_arguments = "bin_pack"
+bin_pack_arguments_max = 4
 
 [lint]
 max_line_length = 120
@@ -25,4 +37,5 @@ reference_bind_push = true
 split_compound_assert = true
 bounded_control_flow = true
 file_summary_only = false
+consistent_branch_braces = true
 strict_safety = false

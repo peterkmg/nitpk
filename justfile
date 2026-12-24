@@ -4,33 +4,37 @@ export GOOSE_CC := env("GOOSE_CC", "clang")
 default:
     @just --list
 
-# Format Goose and C sources with the project settings.
+# Format Goose and C sources across libnit and nitpk.
 fmt:
-    goosefmt format .
-    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
+    goosefmt format libnit nitpk
+    find libnit/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
 lint:
-    goosefmt lint src/compositor.goose src/cli/ src/geom/ src/io/ src/log/ src/render/ src/runtime/ src/scene/ src/wire/ src/core/ native/
+    goosefmt lint libnit/libnit.goose libnit/src/platform/ libnit/src/ds/ libnit/src/geom/ libnit/src/io/ libnit/src/log/ libnit/src/wire/ libnit/src/server/ libnit/src/reactor/ libnit/src/wayland/ libnit/src/scene/ libnit/src/backend/ libnit/src/render/ libnit/native/
+    goosefmt lint nitpk/nitpk.goose nitpk/src/
 
 lint-tests:
-    goosefmt lint tests/unit/ tests/protocol/ tests/linux/ tests/common/os_fd.goose tests/common/vulkan.goose tests/common/submissions.goose tests/common/upload.goose tests/common/harness/ tests/common/live/ tests/probe_client/ tests/probe/ tests/vulkan/ tests/fuzz/ bench/motion/
+    goosefmt lint libnit/tests/unit/ libnit/tests/protocol/ libnit/tests/linux/ libnit/tests/common/os_fd.goose libnit/tests/common/vulkan.goose libnit/tests/common/submissions.goose libnit/tests/common/upload.goose libnit/tests/common/default_wayland.goose libnit/tests/common/default_reactor.goose libnit/tests/common/default_nested.goose libnit/tests/common/harness/ libnit/tests/common/live/ libnit/tests/probe_client/ libnit/tests/probe/ libnit/tests/vulkan/ libnit/tests/fuzz/
+    goosefmt lint nitpk/tests/
 
-# Run all Goose linters across src, native, lib, and tests.
+# Run all Goose linters across libnit, native bindings, nitpk, and tests.
 lint-all: lint lint-tests
 
 check: test-suites
     pkg-config --atleast-version=1.4 vulkan
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
-    python3 -B scripts/gen_wayland.py --check
-    goosefmt format --check .
-    find native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
-    goose check app.goose
-    goose check tests/probe/probe.goose
+    python3 -B -m unittest discover -s libnit/scripts -p 'test_*.py'
+    python3 -B libnit/scripts/gen_wayland.py --check
+    goosefmt format --check libnit nitpk
+    find libnit/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
+    goose check libnit/libnit.goose
+    goose check nitpk/nitpk.goose
+    goose check libnit/tests/probe/probe.goose
 
 # Build the nitpk compositor binary.
 build: (_build-nitpk "build")
 
-# Run nitpk's self-contained test suite (goosetest + live nitpk process tests).
+# Run nitpk's self-contained test suite (goosetest across libnit + nitpk + live nitpk process tests).
 test: test-suites test-nitpk
 
 # Run live nitpk end-to-end socket, lifecycle, transport, and FD-leak checks.
@@ -39,7 +43,7 @@ test-nitpk:
 
 # Run the offscreen integration suite on a Vulkan 1.4 graphics device.
 test-vulkan: _parent-protocol _shaders
-    goosetest test --project . --target vulkan --no-coverage
+    goosetest test --project libnit --target vulkan --no-coverage
 
 # Exercise the Wayland swapchain under an isolated headless labwc output.
 test-nested:
@@ -51,11 +55,13 @@ test-nested-jay:
 
 # Run the unit, protocol and Linux suites plus fuzz seed replay without requiring a GPU.
 test-suites: _parent-protocol _shaders
-    goosetest test --project . --target nitpk --no-coverage
+    goosetest test --project libnit --target libnit --no-coverage
+    goosetest test --project nitpk --target nitpk --no-coverage
 
-# Generate goosetest coverage report at coverage/goose.json.
+# Generate goosetest coverage reports separated by owner.
 cov: _parent-protocol _shaders
-    goosetest test --project . --target nitpk --coverage-output coverage/goose.json --coverage-strict
+    goosetest test --project libnit --target libnit --coverage-output coverage/libnit/goose.json --coverage-strict
+    goosetest test --project nitpk --target nitpk --coverage-output coverage/nitpk/goose.json --coverage-strict
 
 # Run configure and paced SHM probes against isolated Jay, labwc and Hyprland.
 test-references:
@@ -74,41 +80,41 @@ debug-build: (_build-probe "build/probe" "-g")
 
 # Regenerate Goose Wayland protocol bindings from upstream XML.
 gen-proto:
-    python3 scripts/gen_wayland.py
+    python3 libnit/scripts/gen_wayland.py
 
-# Embed raw SPIR-V in Goose without a runtime shader compiler.
 _shaders:
     mkdir -p build
-    glslc --target-env=vulkan1.3 -O src/render/shaders/quad.vert -o build/quad.vert.spv
-    glslc --target-env=vulkan1.3 -O src/render/shaders/quad.frag -o build/quad.frag.spv
+    [ build/quad.vert.spv -nt libnit/src/render/shaders/quad.vert ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/quad.vert -o build/quad.vert.spv
+    [ build/quad.frag.spv -nt libnit/src/render/shaders/quad.frag ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/quad.frag -o build/quad.frag.spv
 
-# Only the parent proxies need libwayland's interface descriptions.
 _parent-protocol:
     mkdir -p build
-    wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell-client.h
-    wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell.c
+    [ build/xdg-shell-client.h -nt /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml ] || wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell-client.h
+    [ build/xdg-shell.c -nt /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml ] || wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell.c
 
 _build-nitpk build *flags: _parent-protocol _shaders
     mkdir -p {{ quote(build) }}
-    python3 scripts/gen_wayland.py
-    goose build {{ flags }} app.goose -o {{ quote(build) }}/nitpk
+    python3 libnit/scripts/gen_wayland.py
+    goose build {{ flags }} nitpk/nitpk.goose -o {{ quote(build) }}/nitpk
 
 _build-probe build *flags:
     mkdir -p {{ quote(build) }}
-    goose build {{ flags }} tests/probe/probe.goose -o {{ quote(build) }}/probe
+    goose build {{ flags }} libnit/tests/probe/probe.goose -o {{ quote(build) }}/probe
 
 # CPU-sample a Goose workload. Pass its entry path relative to the repository.
 profile entry:
     @mkdir -p build
     goose-pprof record -o build/profile.gsprof {{ quote(entry) }}
 
-# List fuzz targets and their stable IDs.
+# List fuzz targets and their stable IDs across both libnit and nitpk.
 fuzz-list:
-    goosetest list --project . --target nitpk --suite fuzz
+    goosetest list --project libnit --target libnit --suite fuzz
+    goosetest list --project nitpk --target nitpk --suite fuzz
 
 # Run each libFuzzer target for a bounded time, optionally filtering by stable ID.
 fuzz seconds="3" filter="": _parent-protocol _shaders
-    goosetest fuzz --project . --target nitpk --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}
+    goosetest fuzz --project libnit --target libnit --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}
+    goosetest fuzz --project nitpk --target nitpk --fuzz-engine libfuzzer --fuzz-time-seconds {{ quote(seconds) }} --filter {{ quote(filter) }}
 
 # Run standardized Wayland benchmarks or safety checks (quick, 720p, 4k, nested, contend, safety).
 bench preset="quick" *args: build

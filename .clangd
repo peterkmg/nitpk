@@ -1,5 +1,5 @@
 If:
-  PathMatch: 'native/.*_shim\.c'
+  PathMatch: '.*native/.*_shim\.c'
 CompileFlags:
   Remove: [-std=*]
   Add: [-std=c23]
