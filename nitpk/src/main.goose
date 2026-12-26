@@ -290,6 +290,7 @@ fn run_session<B, R>(
   let bcfg = opts.backend_config();
   const if same<B, backend::Nested> {
     state.enable_seat("nested");
+    state.seat.clipboard.enabled = true;
   }
 
   const if !same<B, backend::Headless> {

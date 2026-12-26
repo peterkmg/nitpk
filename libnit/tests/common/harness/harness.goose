@@ -4,6 +4,8 @@ namespace harness;
 import binary;
 import slice_pool;
 
+import .clipboard;
+import .data_device;
 import .events;
 import .surface;
 import .xdg;
@@ -37,6 +39,8 @@ enum TrackKind {
   Seat,
   Pointer,
   DataSource,
+  DataDevice,
+  DataOffer,
 }
 
 // Association between a client-allocated object ID and its expected event interface.
@@ -108,6 +112,12 @@ root struct Session {
   popup_dones: u32[>..] = [],
   toplevel_closes: u32[>..] = [],
   ping_serials: u32[>..] = [],
+  data_manager: u32 = 0,
+  data_device: u32 = 0,
+  selection: u32 = 0,
+  offers: u32[>..] = [],
+  offered_formats: i64 = 0,
+  sent_formats: i64 = 0,
   cancelled_sources: u32[>..] = [],
 }
 
@@ -188,6 +198,9 @@ fn clear_events(session: Session&) {
   session.toplevel_closes.clear();
   session.ping_serials.clear();
   session.cancelled_sources.clear();
+  session.offers.clear();
+  session.offered_formats = 0;
+  session.sent_formats = 0;
 }
 
 // Attaches a synthetic in-process client (`fd = -1`) with `wl_display` pre-bound at ID 1.

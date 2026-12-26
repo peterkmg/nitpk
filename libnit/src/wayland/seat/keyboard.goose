@@ -162,6 +162,7 @@ fn send_keyboard(srv: server::Server&, tx: slice_pool<u8>&, state: State&, event
   };
 
   let delivered = devices.bindings.len > 0;
+  if delivered { seat.clipboard.record_serial(serial); }
   for device in devices.bindings {
     srv.keyboard_event(seat, device.id, surface.object_id, serial, event);
   }

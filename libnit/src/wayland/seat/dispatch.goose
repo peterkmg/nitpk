@@ -62,7 +62,9 @@ fn bind_seat_keyboard(
   let surface = state.surfaces.live_slot(seat.keyboard.surface);
   guard surface;
 
-  srv.keyboard_event(seat, new_id, surface.object_id, state.allocate_serial(), KeyboardEvent.Enter);
+  let serial = state.allocate_serial();
+  seat.clipboard.record_serial(serial);
+  srv.keyboard_event(seat, new_id, surface.object_id, serial, KeyboardEvent.Enter);
   srv.queue_events(tx, slot);
 }
 

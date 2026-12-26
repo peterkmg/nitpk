@@ -17,33 +17,6 @@ import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
 
-fn has_deleted(s: harness::Session&, id: u32) -> bool {
-  for deleted in s.deleted_ids {
-    if deleted == id { return true; }
-  }
-  return false;
-}
-
-fn queue_manager_bind(s: harness::Session&, version: u32) -> u32 {
-  let mgr = s.alloc_id();
-  wl_req::req_registry_bind(
-    s.req,
-    s.registry,
-    wayland::GLOBAL_DATA_DEVICE_MANAGER,
-    wl::DATA_DEVICE_MANAGER_INTERFACE,
-    version,
-    mgr,
-  );
-  return mgr;
-}
-
-fn queue_seat_bind(s: harness::Session&, version: u32) -> u32 {
-  let seat = s.alloc_id();
-  s.track(seat, harness::TrackKind.Seat);
-  wl_req::req_registry_bind(s.req, s.registry, wayland::GLOBAL_SEAT, wl::SEAT_INTERFACE, version, seat);
-  return seat;
-}
-
 fn test_data_device_manager_bind_versions(t: goosetest::Test&) {
   var srv = server::Server {};
   var rx = slice_pool<u8> {};

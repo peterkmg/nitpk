@@ -22,6 +22,7 @@ enum Object {
   DecorationManager,
   Decoration { slot: i32, gen: u32 },
   DataDeviceManager,
+  DataOffer { slot: i32, gen: u32 },
   DataDevice { slot: i32, gen: u32 },
   DataSource { slot: i32, gen: u32 },
   XdgWmBase { slot: i32, gen: u32 },
@@ -107,14 +108,45 @@ fn bind_object(srv: Server&, tx: slice_pool<u8>&, client_slot: i32, obj_id: u32,
     client.next_client_id += 1;
   }
 
+  srv.insert_binding(client_slot, obj_id, obj, version);
+
+  return true;
+}
+
+// Allocate the lowest free ID in the server namespace. The live object cap bounds the search.
+//
+// **Parameters**
+//
+// - `srv` — Wire table and client resources.
+// - `tx` — Output queue for limit errors.
+// - `slot` — Recipient of the new object.
+// - `obj` — Protocol object associated with the ID.
+// - `version` — Version inherited from the creating resource.
+//
+// **Returns**
+//
+// A server ID or zero after posting a fatal object limit error.
+fn bind_server_object(srv: Server&, tx: slice_pool<u8>&, slot: i32, obj: Object, version: u32) -> u32 {
+  guard srv.clients[slot].live_objects < MAX_CLIENT_OBJS else {
+    srv.post_error(tx, slot, wire::DISPLAY_ID, wl::DISPLAY_ERROR_NO_MEMORY, "client object limit exceeded");
+    return 0;
+  }
+
+  var id = wire::MAX_CLIENT_ID + 1;
+  while srv.objects.contains(object_key(slot, id)) { id += 1; }
+
+  srv.insert_binding(slot, id, obj, version);
+  return id;
+}
+
+fn insert_binding(srv: Server&, client_slot: i32, obj_id: u32, obj: Object, version: u32) {
+  let client .= srv.clients[client_slot];
   let owned_idx = client.owned_ids.len as i32;
   client.owned_ids.push(obj_id);
   client.track_input_change(obj);
   client.live_objects += 1;
 
-  srv.objects.insert(key, ObjectEntry { obj, version, owned_idx });
-
-  return true;
+  srv.objects.insert(object_key(client_slot, obj_id), ObjectEntry { obj, version, owned_idx });
 }
 
 // Looks up a live Wayland object entry for a client in `Server.objects`.

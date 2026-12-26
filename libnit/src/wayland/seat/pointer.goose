@@ -130,6 +130,9 @@ fn send_pointer(srv: server::Server&, tx: slice_pool<u8>&, state: State&, event:
 
   match event {
     Button press => {
+      if delivered && seat.keyboard.client.same_handle(focus.client) {
+        seat.clipboard.record_serial(press.serial);
+      }
       if press.value == 1 && seat.buttons.len == 1 {
         seat.grab_serial = if delivered { press.serial } else { 0 };
       }

@@ -74,6 +74,7 @@ fn focused_surface(
 }
 
 struct Seat {
+  clipboard: Clipboard = Clipboard {},
   // shared seat state
   enabled: bool = false,
   name: u8[..MAX_SEAT_NAME] = [],
@@ -210,9 +211,12 @@ fn sync_focus(srv: server::Server&, tx: slice_pool<u8>&, state: State&) {
     srv.send_keyboard(tx, state, KeyboardEvent.Leave);
   }
 
+  let previous_client = state.seat.keyboard.client;
   state.seat.keyboard = srv.focus_target(state, target);
+  state.seat.clipboard.serials.clear();
 
   if state.seat.keyboard.surface.is_set() {
+    if !previous_client.same_handle(state.seat.keyboard.client) { srv.publish_selection(tx, state); }
     srv.send_keyboard(tx, state, KeyboardEvent.Enter);
   }
 }

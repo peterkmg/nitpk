@@ -261,11 +261,7 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
     Toplevel => { session.decode_toplevel_event(hdr.object_id, hdr.opcode, reader) },
     Seat => { decode_seat_event(hdr.opcode, reader) },
     Pointer => { session.decode_pointer_event(hdr, payload) },
-    DataSource => {
-      guard hdr.opcode == wl::DATA_SOURCE_EVT_CANCELLED && wire::expect_empty(reader) else { return false; }
-      session.cancelled_sources.push(hdr.object_id);
-      return true;
-    },
+    DataSource, DataDevice, DataOffer => { session.decode_clipboard_event(kind, hdr, reader) },
     Popup => { session.decode_popup_event(hdr.object_id, hdr.opcode, reader) },
   }
 }

@@ -25,6 +25,7 @@ import .subsurface.scene;
 import .subsurface.subsurface;
 import .subsurface.sync;
 import .subsurface.tree;
+import .wl.clipboard;
 import .wl.commit;
 import .wl.data_device;
 import .wl.display;
@@ -87,6 +88,7 @@ fn request_spec(obj: server::Object, opcode: u16, version: u32) -> wire::Request
     DecorationManager => decor::decoration_manager_v1_request_spec(opcode, version),
     Decoration _ => decor::toplevel_decoration_v1_request_spec(opcode, version),
     DataDeviceManager => wl::data_device_manager_request_spec(opcode, version),
+    DataOffer _ => wl::data_offer_request_spec(opcode, version),
     DataDevice _ => wl::data_device_request_spec(opcode, version),
     DataSource _ => wl::data_source_request_spec(opcode, version),
     XdgWmBase _ => xdg::wm_base_request_spec(opcode, version),
@@ -106,6 +108,7 @@ inline fn object_handle(obj: server::Object) -> ds::Handle {
     Surface x => ds::Handle { slot: x.slot, gen: x.gen },
     Region x => ds::Handle { slot: x.slot, gen: x.gen },
     Subsurface x => ds::Handle { slot: x.slot, gen: x.gen },
+    DataOffer x => ds::Handle { slot: x.slot, gen: x.gen },
     DataDevice x => ds::Handle { slot: x.slot, gen: x.gen },
     DataSource x => ds::Handle { slot: x.slot, gen: x.gen },
     XdgWmBase x => ds::Handle { slot: x.slot, gen: x.gen },
@@ -206,6 +209,7 @@ fn dispatch_request<OnWindow>(
     DecorationManager => { srv.dispatch_decoration_manager(tx, state, call, reader) },
     Decoration _ => { srv.dispatch_decoration(tx, state, call, reader) },
     DataDeviceManager => { srv.dispatch_data_device_manager(tx, state, call, reader) },
+    DataOffer _ => { srv.dispatch_data_offer(tx, state, call, reader) },
     DataDevice _ => { srv.dispatch_data_device(tx, state, call, reader) },
     DataSource _ => { srv.dispatch_data_source(tx, state, call, reader) },
     XdgWmBase _ => { srv.dispatch_wm_base(tx, state, call, reader) },
@@ -303,8 +307,9 @@ inline fn release_client_object(
     Surface _ => { return srv.release_surface_raw(tx, state, handle, client_slot, false); },
     Region _ => { let _ = state.release_region(handle); },
     Subsurface _ => { srv.release_subsurface(tx, state, handle, false); },
+    DataOffer _ => {},
     DataDevice _ => { state.data_devices.release_slot(handle); },
-    DataSource _ => { state.data_sources.release_slot(handle); },
+    DataSource _ => { srv.drop_data_source(tx, state, handle, true); },
     ShmPool _ => { let _ = state.release_shm_pool(handle); },
     Buffer _ => { let _ = state.release_shm_buffer(handle); },
     XdgWmBase _ => { state.wm_bases.release_slot(handle); },
