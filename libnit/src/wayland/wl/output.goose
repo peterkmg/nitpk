@@ -1,6 +1,7 @@
 // One nested output. Its global name outlives every resource bound to that generation.
 namespace wayland;
 
+const OUTPUT_SCALE: i32 = 1;
 const FIRST_OUTPUT: u32 = 8;
 const MAX_OUTPUT_DIM: u32 = 0x7FFFFFFF;
 const MAX_OUTPUT_META: i64 = 32;
@@ -32,10 +33,10 @@ fn describe_output(srv: server::Server&, output: const OutputState&, id: u32, ve
   let make = if output.make.len > 0 { output.make[..] } else { "Wayland" };
   let model = if output.model.len > 0 { output.model[..] } else { "Nested" };
 
-  wl::send_output_geometry(srv.out_buf, id, 0, 0, 0, 0, 0, make, model, 0);
+  wl::send_output_geometry(srv.out_buf, id, 0, 0, 0, 0, 0, make, model, wl::OUTPUT_TRANSFORM_NORMAL as i32);
   wl::send_output_mode(srv.out_buf, id, wl::OUTPUT_MODE_CURRENT, output.width, output.height, 0);
 
-  if version >= wl::OUTPUT_EVT_SCALE_SINCE { wl::send_output_scale(srv.out_buf, id, 1); }
+  if version >= wl::OUTPUT_EVT_SCALE_SINCE { wl::send_output_scale(srv.out_buf, id, OUTPUT_SCALE); }
   if version >= wl::OUTPUT_EVT_DONE_SINCE { wl::send_output_done(srv.out_buf, id); }
 }
 
@@ -69,6 +70,16 @@ fn bind_output(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: C
   srv.queue_events(tx, call.client_slot);
 }
 
+// Preferences belong to the surface, even if its owner never binds wl_output.
+fn send_preferences(srv: server::Server&, slot: i32, id: u32) {
+  let resource = srv.lookup_object(slot, id);
+  guard resource;
+  guard resource.version >= wl::SURFACE_EVT_PREFERRED_BUFFER_SCALE_SINCE;
+
+  wl::send_surface_preferred_buffer_scale(srv.out_buf, id, OUTPUT_SCALE);
+  wl::send_surface_preferred_buffer_transform(srv.out_buf, id, wl::OUTPUT_TRANSFORM_NORMAL);
+}
+
 // Delivers one crossing to each live binding belonging to the surface owner.
 fn send_crossing(srv: server::Server&, tx: slice_pool<u8>&, state: State&, handle: ds::Handle, entered: bool) {
   let surface = state.surfaces.live_slot(handle);
@@ -93,6 +104,7 @@ fn send_crossing(srv: server::Server&, tx: slice_pool<u8>&, state: State&, handl
     }
   }
 
+  if entered { srv.send_preferences(slot, surface.object_id); }
   srv.queue_events(tx, slot);
 }
 

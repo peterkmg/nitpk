@@ -17,12 +17,12 @@ import tests.common.os_fd;
 import tests.common.proto.wayland_client;
 
 fn test_surface_child_versions(t: goosetest::Test&) {
-  t.assert_eq(4, wayland::ADVERTISED_COMPOSITOR_VERSION);
+  t.assert_eq(6, wayland::ADVERTISED_COMPOSITOR_VERSION);
   t.assert_true(wayland::ADVERTISED_COMPOSITOR_VERSION <= wl::COMPOSITOR_VERSION);
   t.assert_true(wayland::ADVERTISED_COMPOSITOR_VERSION <= wl::SURFACE_VERSION);
   t.assert_true(wayland::ADVERTISED_COMPOSITOR_VERSION <= wl::REGION_VERSION);
 
-  for i in 4 {
+  for i in 6 {
     var srv = server::Server {};
     var rx = slice_pool<u8> {};
     var tx = slice_pool<u8> {};
@@ -48,24 +48,98 @@ fn test_surface_child_versions(t: goosetest::Test&) {
     t.assert_eq(0, state.surfaces.items[0].mapping.transform);
     t.assert_eq(1, state.surfaces.items[0].mapping.scale);
 
-    match version {
-      1 => { wl_req::req_surface_set_buffer_transform(s.req, id, 0); },
-      2 => { wl_req::req_surface_set_buffer_scale(s.req, id, 1); },
-      3 => { wl_req::req_surface_damage_buffer(s.req, id, 0, 0, 1, 1); },
-      _ => {
-        let newer = s.alloc_id();
-        wl_req::req_registry_bind(s.req, s.registry, wayland::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 5, newer);
-      },
+    if version >= 5 {
+      let newer = s.alloc_id();
+      wl_req::req_registry_bind(s.req, s.registry, wayland::GLOBAL_COMPOSITOR, wl::COMPOSITOR_INTERFACE, 7, newer);
+    } else {
+      match version {
+        1 => { wl_req::req_surface_set_buffer_transform(s.req, id, 0); },
+        2 => { wl_req::req_surface_set_buffer_scale(s.req, id, 1); },
+        3 => { wl_req::req_surface_damage_buffer(s.req, id, 0, 0, 1, 1); },
+        _ => { wl_req::req_surface_offset(s.req, id, 1, 0); },
+      }
     }
 
     t.assert_true(harness::flush(srv, rx, tx, state, s));
-    if version == 4 {
+    if version >= 5 {
       harness::assert_error(t, srv, s, s.registry, wl::DISPLAY_ERROR_INVALID_OBJECT);
     } else {
       harness::assert_error(t, srv, s, id, wl::DISPLAY_ERROR_INVALID_METHOD);
     }
     harness::close_session(t, srv, rx, tx, state, s);
   }
+}
+
+fn test_surface_offset_version_errors(t: goosetest::Test&) {
+  for i in 6 {
+    var srv = server::Server {};
+    var rx = slice_pool<u8> {};
+    var tx = slice_pool<u8> {};
+    var state = wayland::State {};
+    var s = harness::Session {};
+    s.compositor_version = (i + 1) as u32;
+    harness::open_session(t, srv, rx, tx, state, s);
+    defer wayland::disconnect_client(srv, rx, tx, state, s.slot);
+
+    let id = s.create_surface();
+    if i < 4 {
+      wl_req::req_surface_offset(s.req, id, 1, 0);
+    } else {
+      wl_req::req_surface_attach(s.req, id, 0, if i == 4 { 1 } else { 0 }, if i == 5 { -1 } else { 0 });
+    }
+
+    t.assert_true(harness::flush(srv, rx, tx, state, s));
+    let code = if i < 4 { wl::DISPLAY_ERROR_INVALID_METHOD } else { wl::SURFACE_ERROR_INVALID_OFFSET };
+    harness::assert_error(t, srv, s, id, code);
+    t.assert_eq(0, state.surfaces.items[0].commit_seq);
+    harness::close_session(t, srv, rx, tx, state, s);
+  }
+}
+
+fn test_surface_offset_commit(t: goosetest::Test&) {
+  var srv = server::Server {};
+  srv.allow_client_fds = true;
+  var rx = slice_pool<u8> {};
+  var tx = slice_pool<u8> {};
+  var pixels = slice_pool<u8> {};
+  var state = wayland::State {};
+  state.pixels .= pixels;
+  var s = harness::Session {};
+  s.compositor_version = 5;
+  harness::open_session(t, srv, rx, tx, state, s);
+  defer wayland::disconnect_client(srv, rx, tx, state, s.slot);
+
+  let ids = harness::map_toplevel(t, srv, rx, tx, state, s);
+  let id = ids.wl_id;
+  let buffer = s.released_buffers[0];
+  wl_req::req_surface_offset(s.req, id, 99, 99);
+  wl_req::req_surface_offset(s.req, id, 2, -1);
+  wl_req::req_surface_attach(s.req, id, 0, 0, 0);
+  wl_req::req_surface_attach(s.req, id, buffer, 0, 0);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  t.assert_eq(0, state.surfaces.items[0].offset_x);
+  t.assert_eq(0, state.surfaces.items[0].offset_y);
+
+  wl_req::req_surface_commit(s.req, id);
+  wl_req::req_surface_commit(s.req, id);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  t.assert_eq(2, state.surfaces.items[0].offset_x);
+  t.assert_eq(-1, state.surfaces.items[0].offset_y);
+
+  wl_req::req_surface_offset(s.req, id, -1, 1);
+  wl_req::req_surface_commit(s.req, id);
+  t.assert_true(harness::sync(srv, rx, tx, state, s));
+  t.assert_eq(1, state.surfaces.items[0].offset_x);
+  t.assert_eq(0, state.surfaces.items[0].offset_y);
+
+  wl_req::req_surface_offset(s.req, id, 42, 42);
+  wl_req::req_surface_set_buffer_scale(s.req, id, 3);
+  wl_req::req_surface_commit(s.req, id);
+  t.assert_true(harness::flush(srv, rx, tx, state, s));
+  harness::assert_error(t, srv, s, id, wl::SURFACE_ERROR_INVALID_SIZE);
+  t.assert_eq(1, state.surfaces.items[0].offset_x);
+  t.assert_eq(0, state.surfaces.items[0].offset_y);
+  harness::close_session(t, srv, rx, tx, state, s);
 }
 
 fn test_invalid_transform_and_scale(t: goosetest::Test&) {

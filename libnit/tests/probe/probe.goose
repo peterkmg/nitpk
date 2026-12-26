@@ -73,7 +73,8 @@ fn run_configure() {
 
   // keep both v1 cycles above and exercise each newer child at its own bind
   guard c.compositor_version >= 4 else { fail("Expected wl_compositor v4"); }
-  for level in 3 {
+  let ceiling = min(c.compositor_version, 6);
+  for level in (ceiling - 1) as i64 {
     let version = (level + 2) as u32;
     let compositor = c.allocate_id();
     let surface = c.allocate_id();
@@ -82,6 +83,7 @@ fn run_configure() {
     wl_req::req_surface_set_buffer_transform(c.tx, surface, 1);
     if version >= 3 { wl_req::req_surface_set_buffer_scale(c.tx, surface, 2); }
     if version >= 4 { wl_req::req_surface_damage_buffer(c.tx, surface, 0, 0, 2147483647, 2147483647); }
+    if version >= 5 { wl_req::req_surface_offset(c.tx, surface, 1, -1); }
     wl_req::req_surface_commit(c.tx, surface);
     wl_req::req_surface_destroy(c.tx, surface);
     guard client::roundtrip(c) else { fail("Versioned surface round trip failed"); }
@@ -90,7 +92,9 @@ fn run_configure() {
   print(
     "PASS: two xdg-toplevel configure/ack/commit/destroy cycles (wl_compositor advertised v",
     c.compositor_version,
-    " bound v1 through v4, xdg_wm_base advertised v",
+    " bound v1 through v",
+    ceiling,
+    ", xdg_wm_base advertised v",
     c.shell_version,
     " bound v1)",
   );

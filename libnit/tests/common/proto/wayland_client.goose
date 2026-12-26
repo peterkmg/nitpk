@@ -32,7 +32,7 @@ fn req_registry_bind(
 }
 
 // wl_callback client requests (up to v1)
-// wl_compositor client requests (up to v4)
+// wl_compositor client requests (up to v6)
 fn req_compositor_create_surface(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::COMPOSITOR_REQ_CREATE_SURFACE);
   binary::write_u32le(out, id);
@@ -175,7 +175,7 @@ fn req_data_device_manager_get_data_device(out: u8[>..]&, obj_id: u32, id: u32, 
   wire::finish_msg(out, start)
 }
 
-// wl_surface client requests (up to v4)
+// wl_surface client requests (up to v6)
 fn req_surface_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_DESTROY);
   wire::finish_msg(out, start)
@@ -242,6 +242,13 @@ fn req_surface_damage_buffer(out: u8[>..]&, obj_id: u32, x: i32, y: i32, width: 
   wire::finish_msg(out, start)
 }
 
+fn req_surface_offset(out: u8[>..]&, obj_id: u32, x: i32, y: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::SURFACE_REQ_OFFSET);
+  binary::write_i32le(out, x);
+  binary::write_i32le(out, y);
+  wire::finish_msg(out, start)
+}
+
 // wl_seat client requests (up to v5)
 fn req_seat_get_pointer(out: u8[>..]&, obj_id: u32, id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::SEAT_REQ_GET_POINTER);
@@ -295,7 +302,7 @@ fn req_keyboard_release(out: u8[>..]&, obj_id: u32) -> bool {
 }
 
 // wl_output client requests (up to v2)
-// wl_region client requests (up to v4)
+// wl_region client requests (up to v6)
 fn req_region_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::REGION_REQ_DESTROY);
   wire::finish_msg(out, start)

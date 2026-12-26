@@ -10,7 +10,7 @@ enum AttachmentKind {
   Replace,
 }
 
-// Pending buffer identity and version 1 displacement. No backing is retained until commit.
+// Pending buffer identity and relative displacement for the next commit. No backing is retained until commit.
 struct Attachment {
   kind: AttachmentKind = AttachmentKind.Unchanged,
   buffer: ds::Handle = ds::Handle {},

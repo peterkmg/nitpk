@@ -2,7 +2,7 @@
 namespace wayland;
 
 // Only advertise levels supported by both child interfaces.
-const ADVERTISED_COMPOSITOR_VERSION: u32 = 4;
+const ADVERTISED_COMPOSITOR_VERSION: u32 = 6;
 const GLOBAL_COMPOSITOR: u32 = 1;
 const GLOBAL_XDG_WM_BASE: u32 = 2;
 const GLOBAL_SHM: u32 = 3;

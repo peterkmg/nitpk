@@ -136,9 +136,9 @@ fn send_callback_done(out: u8[>..]&, obj_id: u32, callback_data: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_compositor (implemented up to v4)
+// wl_compositor (implemented up to v6)
 const COMPOSITOR_INTERFACE = "wl_compositor";
-const COMPOSITOR_VERSION: u32 = 4;
+const COMPOSITOR_VERSION: u32 = 6;
 const COMPOSITOR_REQ_CREATE_SURFACE: u16 = 0;
 const COMPOSITOR_REQ_CREATE_REGION: u16 = 1;
 
@@ -807,9 +807,9 @@ fn decode_data_device_manager_get_data_device(r: binary::Reader&) -> DataDeviceM
   return DataDeviceManagerGetDataDevice { id, seat }, true;
 }
 
-// wl_surface (implemented up to v4)
+// wl_surface (implemented up to v6)
 const SURFACE_INTERFACE = "wl_surface";
-const SURFACE_VERSION: u32 = 4;
+const SURFACE_VERSION: u32 = 6;
 const SURFACE_ERROR_INVALID_SCALE: u32 = 0;
 const SURFACE_ERROR_INVALID_TRANSFORM: u32 = 1;
 const SURFACE_ERROR_INVALID_SIZE: u32 = 2;
@@ -829,10 +829,16 @@ const SURFACE_REQ_SET_BUFFER_SCALE: u16 = 8;
 const SURFACE_REQ_SET_BUFFER_SCALE_SINCE: u32 = 3;
 const SURFACE_REQ_DAMAGE_BUFFER: u16 = 9;
 const SURFACE_REQ_DAMAGE_BUFFER_SINCE: u32 = 4;
+const SURFACE_REQ_OFFSET: u16 = 10;
+const SURFACE_REQ_OFFSET_SINCE: u32 = 5;
 const SURFACE_EVT_ENTER: u16 = 0;
 const SURFACE_EVT_ENTER_SINCE: u32 = 1;
 const SURFACE_EVT_LEAVE: u16 = 1;
 const SURFACE_EVT_LEAVE_SINCE: u32 = 1;
+const SURFACE_EVT_PREFERRED_BUFFER_SCALE: u16 = 2;
+const SURFACE_EVT_PREFERRED_BUFFER_SCALE_SINCE: u32 = 6;
+const SURFACE_EVT_PREFERRED_BUFFER_TRANSFORM: u16 = 3;
+const SURFACE_EVT_PREFERRED_BUFFER_TRANSFORM_SINCE: u32 = 6;
 
 fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
   match opcode {
@@ -883,6 +889,11 @@ fn surface_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
     },
     SURFACE_REQ_DAMAGE_BUFFER => if version >= 4 {
       wire::RequestSpec { valid: true, since: 4, fds: 0 }
+    } else {
+      wire::RequestSpec {}
+    },
+    SURFACE_REQ_OFFSET => if version >= 5 {
+      wire::RequestSpec { valid: true, since: 5, fds: 0 }
     } else {
       wire::RequestSpec {}
     },
@@ -1018,6 +1029,21 @@ fn decode_surface_damage_buffer(r: binary::Reader&) -> SurfaceDamageBuffer, bool
   return SurfaceDamageBuffer { x, y, width, height }, true;
 }
 
+struct SurfaceOffset {
+  x: i32,
+  y: i32
+}
+
+fn decode_surface_offset(r: binary::Reader&) -> SurfaceOffset, bool {
+  let empty = SurfaceOffset { x: 0, y: 0 };
+  let x, ok_0 = r.read_i32le();
+  guard ok_0 else { return empty, false; }
+  let y, ok_1 = r.read_i32le();
+  guard ok_1 else { return empty, false; }
+  guard r.pos == r.data.len else { return empty, false; }
+  return SurfaceOffset { x, y }, true;
+}
+
 fn send_surface_enter(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, SURFACE_EVT_ENTER);
   binary::write_u32le(out, output);
@@ -1027,6 +1053,18 @@ fn send_surface_enter(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
 fn send_surface_leave(out: u8[>..]&, obj_id: u32, output: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, SURFACE_EVT_LEAVE);
   binary::write_u32le(out, output);
+  wire::finish_msg(out, start)
+}
+
+fn send_surface_preferred_buffer_scale(out: u8[>..]&, obj_id: u32, factor: i32) -> bool {
+  let start = wire::begin_msg(out, obj_id, SURFACE_EVT_PREFERRED_BUFFER_SCALE);
+  binary::write_i32le(out, factor);
+  wire::finish_msg(out, start)
+}
+
+fn send_surface_preferred_buffer_transform(out: u8[>..]&, obj_id: u32, transform: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, SURFACE_EVT_PREFERRED_BUFFER_TRANSFORM);
+  binary::write_u32le(out, transform);
   wire::finish_msg(out, start)
 }
 
@@ -1438,9 +1476,9 @@ fn send_output_scale(out: u8[>..]&, obj_id: u32, factor: i32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_region (implemented up to v4)
+// wl_region (implemented up to v6)
 const REGION_INTERFACE = "wl_region";
-const REGION_VERSION: u32 = 4;
+const REGION_VERSION: u32 = 6;
 const REGION_REQ_DESTROY: u16 = 0;
 const REGION_REQ_ADD: u16 = 1;
 const REGION_REQ_SUBTRACT: u16 = 2;

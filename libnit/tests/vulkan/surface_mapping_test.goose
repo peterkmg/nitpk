@@ -79,6 +79,21 @@ fn check_orientation(t: goosetest::Test&, transform: i32, origin: geom::Rect, ac
 }
 
 fn test_scaled_transform_and_relative_placement(t: goosetest::Test&) {
+  for version in [4, 5, 6] { check_placement(t, version as u32); }
+}
+
+fn stage_placement(s: harness::Session&, id: u32, buffer: u32, version: u32, i: i64) {
+  if version == 4 {
+    if i == 0 { wl_req::req_surface_attach(s.req, id, buffer, -1, 1); }
+    if i == 1 { wl_req::req_surface_attach(s.req, id, buffer, 2, -1); }
+  } else {
+    if i == 0 { wl_req::req_surface_offset(s.req, id, -1, 1); }
+    if i < 2 { wl_req::req_surface_attach(s.req, id, buffer, 0, 0); }
+    if i == 1 { wl_req::req_surface_offset(s.req, id, 2, -1); }
+  }
+}
+
+fn check_placement(t: goosetest::Test&, version: u32) {
   var srv = server::Server {};
   srv.allow_client_fds = true;
   var rx = slice_pool<u8> {};
@@ -87,7 +102,7 @@ fn test_scaled_transform_and_relative_placement(t: goosetest::Test&) {
   var state = wayland::State {};
   state.pixels .= pixels;
   var s = harness::Session {};
-  s.compositor_version = 4;
+  s.compositor_version = version;
   harness::open_session(t, srv, rx, tx, state, s);
   defer wayland::disconnect_client(srv, rx, tx, state, s.slot);
 
@@ -117,8 +132,7 @@ fn test_scaled_transform_and_relative_placement(t: goosetest::Test&) {
   wl_req::req_surface_set_buffer_scale(s.req, id, 2);
   let transforms: i32[10] = [0, 0, 0, 2, 4, 6, 1, 3, 5, 7];
   for transform, i in transforms {
-    if i == 0 { wl_req::req_surface_attach(s.req, id, buffer, -1, 1); }
-    if i == 1 { wl_req::req_surface_attach(s.req, id, buffer, 2, -1); }
+    stage_placement(s, id, buffer, version, i);
     wl_req::req_surface_set_buffer_transform(s.req, id, transform);
     wl_req::req_surface_commit(s.req, id);
     t.assert_true(harness::sync(srv, rx, tx, state, s));

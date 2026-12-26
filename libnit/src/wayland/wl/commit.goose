@@ -14,7 +14,7 @@ struct CommitApply {
   geometry: geom::Rect = geom::Rect {},
 }
 
-// Apply the relative displacement once, keeping the origin on state-only commits.
+// Consume the delta once. A destroyed pending buffer cannot move the old image.
 // Subsurfaces ignore wl_surface.attach offsets and position solely via wl_subsurface.set_position.
 fn apply_mapping(surface: Surface&, kind: AttachmentKind) {
   let attachment = surface.attachment;
@@ -23,7 +23,7 @@ fn apply_mapping(surface: Surface&, kind: AttachmentKind) {
   if surface.role == SurfaceRole.Subsurface || kind == AttachmentKind.Detach {
     surface.offset_x = 0;
     surface.offset_y = 0;
-  } else if kind == AttachmentKind.Replace {
+  } else if kind == AttachmentKind.Replace || (attachment.kind == AttachmentKind.Unchanged && surface.image.is_set()) {
     surface.offset_x = geom::clamp_i32((surface.offset_x as i64) + attachment.x);
     surface.offset_y = geom::clamp_i32((surface.offset_y as i64) + attachment.y);
   }

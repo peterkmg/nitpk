@@ -34,13 +34,24 @@ fn stage_frame(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: C
 // - `tx` — Shared transmit byte pool.
 // - `state` — Owner of surfaces and SHM buffers.
 // - `call` — Request targeting the surface.
-// - `req` — Buffer ID and version 1 displacement.
+// - `req` — Buffer ID and legacy displacement.
 fn stage_attach(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: Call, req: wl::SurfaceAttach) {
   let surface = state.surfaces.live_slot(call.handle);
   guard surface;
 
+  if call.version >= wl::SURFACE_REQ_OFFSET_SINCE {
+    guard req.x == 0 && req.y == 0 else {
+      post_error(srv, tx, call, wl::SURFACE_ERROR_INVALID_OFFSET, "use wl_surface.offset for displacement");
+      return;
+    }
+  } else {
+    surface.attachment.x = req.x;
+    surface.attachment.y = req.y;
+  }
+
   if req.buffer == 0 {
-    surface.attachment = Attachment { kind: AttachmentKind.Detach, .. };
+    surface.attachment.kind = AttachmentKind.Detach;
+    surface.attachment.buffer = ds::Handle {};
 
     return;
   }
@@ -65,12 +76,8 @@ fn stage_attach(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: 
     }
   }
 
-  surface.attachment = Attachment {
-    kind: AttachmentKind.Replace,
-    buffer: buffer,
-    x: req.x,
-    y: req.y,
-  };
+  surface.attachment.kind = AttachmentKind.Replace;
+  surface.attachment.buffer = buffer;
 }
 
 // Captures the region value at request time, including the distinct null defaults.
@@ -174,6 +181,13 @@ fn dispatch_mapping(
   guard surface else { return DispatchResult.Ok; }
 
   match call.opcode {
+    wl::SURFACE_REQ_OFFSET => {
+      let req, ok = wl::decode_surface_offset(reader);
+      guard ok else { return DispatchResult.BadArgs; }
+
+      surface.attachment.x = req.x;
+      surface.attachment.y = req.y;
+    },
     wl::SURFACE_REQ_SET_BUFFER_TRANSFORM => {
       let req, ok = wl::decode_surface_set_buffer_transform(reader);
       guard ok else { return DispatchResult.BadArgs; }
@@ -218,7 +232,7 @@ fn dispatch_mapping(
   return DispatchResult.Ok;
 }
 
-// Decodes and executes `wl_surface` requests through v4.
+// Decodes and executes `wl_surface` requests through v6.
 //
 // **Parameters**
 //

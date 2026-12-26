@@ -358,7 +358,13 @@ fn refresh_tree_membership(
     state,
     h,
     surf => {
+      let was_member = surf.window.member;
       srv.update_membership(tx, state, h, surf.window);
+
+      if was_member && surf.window.member {
+        srv.send_preferences(surf.client_slot, surf.object_id);
+        srv.queue_events(tx, surf.client_slot);
+      }
     }
   };
 }

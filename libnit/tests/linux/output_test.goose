@@ -55,6 +55,51 @@ fn description(out: u8[>..]&, id: u32, version: u32, width: i32, height: i32) {
   }
 }
 
+fn test_surface_preferences(t: goosetest::Test&) {
+  for i in 6 {
+    var srv = server::Server {};
+    srv.allow_client_fds = true;
+    var rx = slice_pool<u8> {};
+    var tx = slice_pool<u8> {};
+    var pixels = slice_pool<u8> {};
+    var state = wayland::State {};
+    state.pixels .= pixels;
+    var s = harness::Session {};
+    s.compositor_version = (i + 1) as u32;
+    harness::open_session(t, srv, rx, tx, state, s);
+    defer wayland::disconnect_client(srv, rx, tx, state, s.slot);
+
+    let ids = harness::map_toplevel(t, srv, rx, tx, state, s);
+    let name = wayland::FIRST_OUTPUT;
+    var events: u8[>..] = [];
+    wayland::report_output(srv, tx, state, name, 8, 8);
+    wl::send_registry_global(events, s.registry, name, "wl_output", wl::OUTPUT_VERSION);
+    if i == 5 {
+      wl::send_surface_preferred_buffer_scale(events, ids.wl_id, 1);
+      wl::send_surface_preferred_buffer_transform(events, ids.wl_id, 0);
+    }
+    t.assert_true(srv.exchange(rx, tx, state, s, events));
+
+    let outputs = [s.alloc_id(), s.alloc_id()];
+    for id in outputs {
+      wl_req::req_registry_bind(s.req, s.registry, name, "wl_output", 2, id);
+      description(events, id, 2, 8, 8);
+      wl::send_surface_enter(events, ids.wl_id, id);
+    }
+    t.assert_true(srv.exchange(rx, tx, state, s, events));
+
+    wayland::report_output(srv, tx, state, name, 9, 8);
+    wayland::report_output(srv, tx, state, name, 9, 8);
+    for id in outputs { description(events, id, 2, 9, 8); }
+    if i == 5 {
+      wl::send_surface_preferred_buffer_scale(events, ids.wl_id, 1);
+      wl::send_surface_preferred_buffer_transform(events, ids.wl_id, 0);
+    }
+    t.assert_true(srv.exchange(rx, tx, state, s, events));
+    harness::close_session(t, srv, rx, tx, state, s);
+  }
+}
+
 fn test_output_membership(t: goosetest::Test&) {
   for i in 2 {
     let version = (i + 1) as u32;
