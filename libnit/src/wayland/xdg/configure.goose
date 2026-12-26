@@ -4,6 +4,7 @@ namespace wayland;
 // Role state as sent on the wire. Serial zero means there is no configure.
 struct XdgConfigure {
   serial: u32 = 0,
+  decorated: bool = false,
   rect: geom::Rect = geom::Rect {},
   edges: u32 = 0,
   resizing: bool = false,

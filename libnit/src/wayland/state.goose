@@ -45,6 +45,8 @@ root struct State {
   pointer_devices: FocusDevices = FocusDevices {},
   keyboard_devices: FocusDevices = FocusDevices {},
   desktop: Desktop = Desktop {},
+  frame_style: FrameStyle = FrameStyle {},
+  frame_rebuilds: u64 = 0,
   output: OutputState = OutputState {},
   next_serial: u32 = 1,
   registries: ds::HandlePool<Registry> = ds::HandlePool<Registry> {},

@@ -1,6 +1,7 @@
 // Wire request router and O(client objects) client teardown.
 namespace wayland;
 
+import .decoration;
 import .desktop;
 import .desktop_ops;
 import .pixels;
@@ -36,6 +37,7 @@ import .wl.repaint;
 import .wl.surface;
 import .wl.surface_dispatch;
 import .xdg.configure;
+import .xdg.decoration;
 import .xdg.interactive;
 import .xdg.placement;
 import .xdg.popup;
@@ -46,6 +48,7 @@ import .xdg.toplevel;
 import .xdg.toplevel_dispatch;
 import .xdg.wm;
 import src.log.log;
+import src.proto.decoration;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 
@@ -81,6 +84,8 @@ fn request_spec(obj: server::Object, opcode: u16, version: u32) -> wire::Request
     Region _ => wl::region_request_spec(opcode, version),
     Subcompositor => wl::subcompositor_request_spec(opcode, version),
     Subsurface _ => wl::subsurface_request_spec(opcode, version),
+    DecorationManager => decor::decoration_manager_v1_request_spec(opcode, version),
+    Decoration _ => decor::toplevel_decoration_v1_request_spec(opcode, version),
     DataDeviceManager => wl::data_device_manager_request_spec(opcode, version),
     DataDevice _ => wl::data_device_request_spec(opcode, version),
     DataSource _ => wl::data_source_request_spec(opcode, version),
@@ -106,6 +111,7 @@ inline fn object_handle(obj: server::Object) -> ds::Handle {
     XdgWmBase x => ds::Handle { slot: x.slot, gen: x.gen },
     XdgPositioner x => ds::Handle { slot: x.slot, gen: x.gen },
     XdgSurface x => ds::Handle { slot: x.slot, gen: x.gen },
+    Decoration x => ds::Handle { slot: x.slot, gen: x.gen },
     XdgToplevel x => ds::Handle { slot: x.slot, gen: x.gen },
     XdgPopup x => ds::Handle { slot: x.slot, gen: x.gen },
     _ => ds::Handle {},
@@ -197,6 +203,8 @@ fn dispatch_request<OnWindow>(
     Region _ => { srv.dispatch_region(tx, state, call, reader) },
     Subcompositor => { srv.dispatch_subcompositor(tx, state, call, reader) },
     Subsurface _ => { srv.dispatch_subsurface(tx, state, call, reader) },
+    DecorationManager => { srv.dispatch_decoration_manager(tx, state, call, reader) },
+    Decoration _ => { srv.dispatch_decoration(tx, state, call, reader) },
     DataDeviceManager => { srv.dispatch_data_device_manager(tx, state, call, reader) },
     DataDevice _ => { srv.dispatch_data_device(tx, state, call, reader) },
     DataSource _ => { srv.dispatch_data_source(tx, state, call, reader) },
@@ -308,12 +316,14 @@ inline fn release_client_object(
     Pointer _ => {},
     Keyboard _ => {},
     Output _ => {},
+    Decoration _ => {},
     Seat,
     Display,
     Fixes,
     Callback,
     Compositor,
     Subcompositor,
+    DecorationManager,
     DataDeviceManager,
     Shm => {},
   };

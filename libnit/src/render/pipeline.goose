@@ -4,6 +4,7 @@ namespace render;
 import .target;
 import src.geom.geom;
 import src.scene.damage;
+import src.wayland.state;
 
 namespace vk = vulkan;
 
@@ -25,6 +26,7 @@ struct QuadPipeline {
 
 // A borrowed sampled layer with its original texture mapping and output-space clip.
 struct Quad {
+  frame: wayland::DecorationSnapshot = wayland::DecorationSnapshot {},
   descriptor: vk::DescriptorSet,
   bounds: geom::Rect,
   clip: geom::Rect,
@@ -160,19 +162,62 @@ fn draw_layers(
   for quad in quads {
     let bounds = quad.bounds;
     let clip = repair.intersect(bounds.intersect(quad.clip));
-    if clip.width == 0 { continue; }
+    if clip.width > 0 {
+      let params: f32[5] = [
+        bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy, quad.transform,
+      ];
 
-    let params: f32[5] = [
-      bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy, quad.transform,
-    ];
+      vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
+      vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
+      vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, params[0]);
+      vk::draw(cmd, 4);
 
-    vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
-    vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
-    vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, params[0]);
-    vk::draw(cmd, 4);
+      coverage.drawn += (clip.width as i64) * clip.height;
+    }
 
-    coverage.drawn += (clip.width as i64) * clip.height;
+    if quad.frame.outer.width > 0 {
+      paint_frame(cmd, repair, quad.frame, coverage);
+    }
   }
+}
+
+// Fill only the four disjoint bands. Transparent client content stays transparent.
+fn paint_frame(
+  cmd: vk::CommandBuffer,
+  repair: geom::Rect,
+  frame: const wayland::DecorationSnapshot&,
+  coverage: Coverage&
+) {
+  let area = repair.intersect(frame.outer);
+  guard area.width > 0;
+
+  let hole = area.intersect(frame.inner);
+  let rgb = frame.rgb;
+  let color: f32[4] = [
+    ((rgb >> 16) & 255) / 255.0,
+    ((rgb >> 8) & 255) / 255.0,
+    (rgb & 255) / 255.0,
+    1.0,
+  ];
+  if hole.width == 0 {
+    vk::clear_color_rect(cmd, area.x, area.y, area.width as u32, area.height as u32, color);
+  } else {
+    let right = hole.x + hole.width;
+    let bottom = hole.y + hole.height;
+    let bands = [
+      geom::Rect { x: area.x, y: area.y, width: area.width, height: hole.y - area.y },
+      geom::Rect { x: area.x, y: bottom, width: area.width, height: area.y + area.height - bottom },
+      geom::Rect { x: area.x, y: hole.y, width: hole.x - area.x, height: hole.height },
+      geom::Rect { x: right, y: hole.y, width: area.x + area.width - right, height: hole.height },
+    ];
+    for band in bands {
+      if band.width > 0 && band.height > 0 {
+        vk::clear_color_rect(cmd, band.x, band.y, band.width as u32, band.height as u32, color);
+      }
+    }
+  }
+
+  coverage.drawn += (area.width as i64) * area.height - (hole.width as i64) * hole.height;
 }
 
 // Reports whether `target`'s accumulated dirty region is a single full-target rectangle.

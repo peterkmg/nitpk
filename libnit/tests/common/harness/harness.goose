@@ -10,6 +10,7 @@ import .xdg;
 import goosetest;
 import native.linux;
 import src.io.span;
+import src.proto.decoration;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.server.client;
@@ -31,6 +32,7 @@ enum TrackKind {
   Buffer,
   XdgSurface,
   Toplevel,
+  Decoration,
   Popup,
   Seat,
   Pointer,
@@ -99,6 +101,7 @@ root struct Session {
   done_timestamps: u32[>..] = [],
   globals: GlobalEvent[>..] = [],
   removed_globals: u32[>..] = [],
+  decoration_modes: u32[>..] = [],
   xdg_configures: XdgConfigureEvent[>..] = [],
   toplevel_configures: ToplevelConfigureEvent[>..] = [],
   popup_configures: PopupConfigureEvent[>..] = [],
@@ -177,6 +180,7 @@ fn clear_events(session: Session&) {
   session.done_timestamps.clear();
   session.globals.clear();
   session.removed_globals.clear();
+  session.decoration_modes.clear();
   session.xdg_configures.clear();
   session.toplevel_configures.clear();
   session.popup_configures.clear();

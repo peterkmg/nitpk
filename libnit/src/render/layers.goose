@@ -93,7 +93,7 @@ fn damage_stack(out: Renderer&, state: wayland::State&) {
       if current {
         target.history.damage_stationary(extent, prev, next, current.current.damage, full);
       } else {
-        target.history.damage_move(extent, prev.bounds, next.bounds);
+        target.history.damage_move(extent, prev.footprint(), next.footprint());
       }
     }
   }
@@ -256,6 +256,7 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
       descriptor: texture.descriptor,
       bounds: snap.bounds,
       clip: snap.bounds,
+      frame: snap.frame,
       transform: snap.mapping.transform,
     });
   }

@@ -12,6 +12,7 @@ struct Window {
   geometry: geom::Rect = geom::Rect {},
   visual: geom::Rect = geom::Rect {},
   member: bool = false,
+  frame: DecorationSnapshot = DecorationSnapshot {},
 }
 
 struct Desktop {
@@ -28,6 +29,8 @@ struct Hit {
   x: i32 = 0,
   y: i32 = 0,
   grip: bool = false,
+  frame: bool = false,
+  edges: u32 = 0,
 }
 
 // Lifecycle and client-request events emitted by protocol state machines so the compositor owns policy.
@@ -82,7 +85,7 @@ fn hit_test(srv: server::Server&, state: State&, x: i32, y: i32) -> Hit {
     next = surface.window.link.prev;
 
     let hit = srv.hit_test_tree(state, handle, surface, point, 0);
-    if hit.surface.is_set() { return hit; }
+    if hit.surface.is_set() || hit.frame { return hit; }
   }
 
   return Hit { revision: state.desktop.revision, .. };

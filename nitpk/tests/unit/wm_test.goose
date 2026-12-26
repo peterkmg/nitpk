@@ -294,4 +294,33 @@ fn test_wm_fullscreen_and_cycle_skips_hidden(t: goosetest::Test&) {
   t.assert_true(top0.same_handle(state.seat_keyboard_focus_toplevel()));
   wm::cycle_focus(srv, tx, state);
   t.assert_true(top2.same_handle(state.seat_keyboard_focus_toplevel()));
+  t.check_title_drag(nit, srv, tx, state, order[0]);
+}
+
+fn check_title_drag(
+  t: goosetest::Test&,
+  nit: wm::Nitpk&,
+  srv: server::Server&,
+  tx: slice_pool<u8>&,
+  state: wayland::State&,
+  handle: ds::Handle,
+) {
+  nit.apply_style(srv, tx, state);
+  let win .= state.surfaces.items[handle.slot].window;
+  state.refresh_frame(win, true);
+  let before = state.desktop.revision;
+  nit.apply_style(srv, tx, state);
+  t.assert_eq(before, state.desktop.revision);
+  t.assert_eq(1, state.frame_rebuilds);
+
+  wayland::set_capabilities(srv, tx, state, wl::SEAT_CAPABILITY_POINTER);
+  let motion = wayland::Motion { x: 50 * 256, y: 20 * 256, time: 1, enter: true };
+  wayland::pointer_motion(srv, tx, state, motion);
+  t.assert_false(state.seat.pointer.surface.is_set());
+  nit.on_button(srv, tx, state, backend::PointerButton { time: 2, button: 0x110, value: 1 });
+  t.assert_true(state.seat.drag.surface.same_handle(handle));
+  t.assert_eq(0, state.seat.drag.edges);
+  t.assert_eq(0, state.seat.grab_serial);
+  nit.on_button(srv, tx, state, backend::PointerButton { time: 3, button: 0x110, value: 0 });
+  t.assert_false(state.seat.drag.surface.is_set());
 }

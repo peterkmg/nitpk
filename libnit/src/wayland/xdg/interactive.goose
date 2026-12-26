@@ -84,10 +84,23 @@ fn accept_interactive_drag(
 ) -> bool {
   let seat .= state.seat;
   guard !seat.popup.is_set() && seat.grab_serial != 0 && seat.buttons.len > 0 else { return false; }
+  guard state.resolve_drag_root(toplevel_handle).is_set() else { return false; }
+  return srv.start_drag(tx, state, toplevel_handle, edges);
+}
 
-  let root_h = state.resolve_drag_root(toplevel_handle);
-  let surface = state.surfaces.live_slot(root_h);
-  let top = state.toplevels.live_slot(toplevel_handle);
+// Compositor chrome owns the press without minting a client grab serial.
+fn start_drag(
+  srv: server::Server&,
+  tx: slice_pool<u8>&,
+  state: State&,
+  toplevel_handle: ds::Handle,
+  edges: u32,
+) -> bool {
+  let seat .= state.seat;
+
+  var root_h = ds::Handle {};
+  let top = srv.open_toplevel(state, toplevel_handle);
+  let surface = state.mapped_root(toplevel_handle, top, root_h);
   guard surface && top else { return false; }
 
   let win .= surface.window;

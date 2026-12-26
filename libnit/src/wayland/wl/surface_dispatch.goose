@@ -64,6 +64,18 @@ fn stage_attach(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: 
 
   let shell = state.xdg_surfaces.live_slot(surface.xdg_surface);
   if shell {
+    let top = state.toplevels.live_slot(shell.toplevel);
+    if top && top.decoration.awaiting_initial {
+      srv.post_error(
+        tx,
+        call.client_slot,
+        top.decoration.id,
+        decor::TOPLEVEL_DECORATION_V1_ERROR_UNCONFIGURED_BUFFER,
+        "decoration not configured"
+      );
+      return;
+    }
+
     guard shell.acked_configure.serial != 0 else {
       srv.post_error(
         tx,

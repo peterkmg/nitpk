@@ -355,6 +355,7 @@ inline fn can_submit_dma(
 ) -> bool {
   let mapping = frame.snapshot.mapping;
   return out.pending().len == 1
+    && frame.snapshot.frame.outer.width == 0
     && out.scale120 == scene::SCALE_DENOM
     && target.retained_transfer
     && mapping.scale == 1

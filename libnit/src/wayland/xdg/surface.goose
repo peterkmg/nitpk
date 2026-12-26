@@ -289,11 +289,20 @@ fn commit_toplevel_role<OnWindow>(
   guard top;
 
   top.current_limits = top.pending_limits;
+  if top.decoration.id == 0 && shell.acked_configure.decorated {
+    shell.acked_configure.decorated = false;
+    for &event in shell.pending_configures { event.decorated = false; }
+  }
   guard surface.image.is_set();
 
   surface.anchor_toplevel_commit(shell, geometry);
 
-  if state.publish_window(call.handle, toplevel_handle, geometry) {
+  let initial = state.publish_window(call.handle, toplevel_handle, geometry);
+  if shell.acked_configure.decorated || surface.window.frame.outer.width > 0 {
+    state.refresh_frame(surface.window, shell.acked_configure.decorated);
+  }
+
+  if initial {
     OnWindow(srv, tx, state, WindowEvent.Mapped {
       toplevel: toplevel_handle,
       surface: call.handle,

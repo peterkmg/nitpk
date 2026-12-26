@@ -47,17 +47,6 @@ fn motion(srv: server::Server&, tx: slice_pool<u8>&, state: wayland::State&, x: 
   });
 }
 
-fn sized_buffer(t: goosetest::Test&, srv: server::Server&, s: Session&, w: i32, h: i32) -> u32 {
-  let size = w * h * 4;
-  let fd = os_fd::make_memfd(t, size);
-  defer platform::close_fd(fd);
-  let pool = stage_shm_pool(t, srv, s, fd, size);
-  let id = s.alloc_id();
-  s.track(id, TrackKind.Buffer);
-  wl_req::req_shm_pool_create_buffer(s.req, pool, id, 0, w, h, w * 4, wl::SHM_FORMAT_XRGB8888);
-  return id;
-}
-
 struct Menu {
   ids: SurfaceIds,
   buf: u32,

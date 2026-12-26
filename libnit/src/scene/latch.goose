@@ -16,6 +16,7 @@ struct Snapshot {
   commit: u64 = 0,
   image: ds::Handle = ds::Handle {},
   pixels: geom::Size = geom::Size {},
+  frame: wayland::DecorationSnapshot = wayland::DecorationSnapshot {},
   mapping: geom::BufferMapping = geom::BufferMapping {},
   bounds: geom::Rect = geom::Rect {},
 }
@@ -41,6 +42,23 @@ fn physical_bounds(r: geom::Rect, scale120: i32) -> geom::Rect {
     width: geom::clamp_i32((right + (if right > 0 { SCALE_ROUND } else { 0 })) / SCALE_DENOM - left),
     height: geom::clamp_i32((bottom + (if bottom > 0 { SCALE_ROUND } else { 0 })) / SCALE_DENOM - top),
   };
+}
+
+// Project both shared frame edges with the same rounding used for content bounds.
+fn project_edge(edge: geom::Rect, visual: geom::Rect, scale120: i32) -> geom::Rect {
+  var placed = edge;
+  placed.x = geom::clamp_i32((visual.x as i64) + edge.x);
+  placed.y = geom::clamp_i32((visual.y as i64) + edge.y);
+  return placed.physical_bounds(scale120);
+}
+
+fn footprint(snap: const Snapshot&) -> geom::Rect {
+  if snap.frame.outer.width == 0 { return snap.bounds; }
+  return snap.bounds.union_rect(snap.frame.outer);
+}
+
+fn same_edges(a: geom::Rect, b: geom::Rect) -> bool {
+  a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
 }
 
 // Captures the latest visible revision and pins its pixels independently of the surface.
@@ -89,7 +107,14 @@ fn latch(
     geom::Rect { x: current.offset_x, y: current.offset_y, width: logical.width, height: logical.height }
   };
 
+  var frame = window.frame;
+  if frame.outer.width > 0 {
+    frame.outer = frame.outer.project_edge(visual, scale120);
+    frame.inner = frame.inner.project_edge(visual, scale120);
+  }
+
   return Snapshot {
+    frame: frame,
     revision: state.desktop.revision,
     toplevel: window.toplevel,
     pixels: pixels,
@@ -117,6 +142,13 @@ fn surface_change(prev: const Snapshot&, next: const Snapshot&) -> SurfaceChange
     || old.width != bounds.width
     || old.height != bounds.height {
       return SurfaceChange.Move;
+  }
+  if prev.frame.outer.width > 0 || next.frame.outer.width > 0 {
+    if prev.frame.rgb != next.frame.rgb
+      || !same_edges(prev.frame.outer, next.frame.outer)
+      || !same_edges(prev.frame.inner, next.frame.inner) {
+        return SurfaceChange.Move;
+    }
   }
   if !prev.surface.same_handle(next.surface) { return SurfaceChange.Full; }
   if prev.commit == next.commit { return SurfaceChange.Unchanged; }
@@ -147,7 +179,7 @@ fn damage_surface(
 ) {
   let change = surface_change(prev, next);
   if change == SurfaceChange.Move {
-    history.damage_move(extent, prev.bounds, next.bounds);
+    history.damage_move(extent, prev.footprint(), next.footprint());
     return;
   }
   let full = needs_full_damage(change, prev, next, damage);

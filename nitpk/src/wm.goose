@@ -14,22 +14,33 @@ root struct Nitpk {
   active: config::Active = config::Active {},
 }
 
+// Keep the shell's plain frame dimensions independent of protocol negotiation.
+fn apply_style(nit: Nitpk&, srv: server::Server&, tx: slice_pool<u8>&, state: wayland::State&) {
+  let style = wayland::FrameStyle { title: 32, border: nit.active.settings.border_width, rgb: 0x203040 };
+  wayland::set_frame_style(srv, tx, state, style);
+}
+
 // Position only on initial mapping, before the toolkit publishes the map transaction.
 fn place_new_window(nit: Nitpk&, state: wayland::State&, handle: ds::Handle) {
   let top = state.toplevels.live_slot(handle);
   guard top;
   let placement, matched = nit.active.settings.placement(top.app_id);
-  guard matched;
+  let surface = state.live_window_surface(handle);
+  guard surface;
+  let framed = surface.window.frame.outer.width > 0;
+  if !matched && !framed { return; }
+  let left = if framed { state.frame_style.border } else { 0 };
+  let title = if framed { state.frame_style.title } else { 0 };
 
   let geometry = state.window_geometry(handle);
   guard geometry;
-  if placement == config::Placement.Center {
+  if matched && placement == config::Placement.Center {
     guard state.output.width > 0 && state.output.height > 0 else { return; }
     let x = (state.output.width - geometry.width) / 2;
-    let y = (state.output.height - geometry.height) / 2;
+    let y = (state.output.height - geometry.height + title - left) / 2;
     let _ = state.place_toplevel(handle, x, y);
   } else {
-    let _ = state.place_toplevel(handle, 0, 0);
+    let _ = state.place_toplevel(handle, left, title);
   }
 }
 
@@ -83,7 +94,7 @@ fn on_window(
 
   match ev {
     Mapped m => {
-      if nit.active.settings.rules.len > 0 {
+      if nit.active.settings.rules.len > 0 || state.frame_style.title > 0 {
         nit.place_new_window(state, m.toplevel);
       }
       if nit.focus_on_map {
@@ -118,6 +129,21 @@ fn on_window(
   }
 }
 
+// Consume title and border presses locally, without sending client pointer events.
+fn press_frame(nit: Nitpk&, srv: server::Server&, tx: slice_pool<u8>&, state: wayland::State&, button: u32) {
+  let seat .= state.seat;
+  guard seat.inside && !seat.pointer_explicit && !seat.popup.is_set() && seat.buttons.len == 0;
+  let hit = wayland::hit_test(srv, state, seat.x >> 8, seat.y >> 8);
+  guard hit.frame;
+
+  if nit.raise_on_click { let _ = wayland::raise_window(srv, tx, state, hit.target, false); }
+  let _ = wayland::set_focus(srv, tx, state, hit.target, false);
+  wayland::commit_desktop(srv, tx, state);
+
+  guard !state.is_toplevel_maximized_or_fullscreen(hit.target) && wayland::transition(seat.buttons, button, true);
+  if !wayland::start_drag(srv, tx, state, hit.target, hit.edges) { state.seat_cancel_buttons(); }
+}
+
 // Raises and focuses (or focuses alone) on an eligible first press, then delivers the button event.
 fn on_button(
   nit: Nitpk&,
@@ -126,8 +152,12 @@ fn on_button(
   state: wayland::State&,
   ev: backend::PointerButton,
 ) {
+  let popup_grab = state.seat.popup.is_set();
   let ready = wayland::seat_begin_button(srv, tx, state, ev.time, ev.button, ev.value);
-  guard ready.deliver;
+  if !ready.deliver {
+    if !popup_grab && ev.value == 1 && ev.button == 0x110 { nit.press_frame(srv, tx, state, ev.button); }
+    return;
+  }
 
   if ready.first_press && !ready.popup_grab {
     let raise_ok = !nit.raise_on_click || wayland::raise_window(srv, tx, state, ready.toplevel, false);

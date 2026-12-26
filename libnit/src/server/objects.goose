@@ -19,6 +19,8 @@ enum Object {
   Region { slot: i32, gen: u32 },
   Subcompositor,
   Subsurface { slot: i32, gen: u32 },
+  DecorationManager,
+  Decoration { slot: i32, gen: u32 },
   DataDeviceManager,
   DataDevice { slot: i32, gen: u32 },
   DataSource { slot: i32, gen: u32 },

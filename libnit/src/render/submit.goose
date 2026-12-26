@@ -267,6 +267,7 @@ fn submit_overlap<SubmitFn>(
   }
 
   let gfx_args = GfxSceneArgs {
+    frame: frame.snapshot.frame,
     bounds: frame.snapshot.bounds,
     transform: frame.snapshot.mapping.transform,
     src_buf: frame.src_buf,
@@ -337,6 +338,7 @@ fn record_single(
   result: SubmitOutcome&,
 ) {
   let gfx_args = GfxSceneArgs {
+    frame: frame.snapshot.frame,
     bounds: frame.snapshot.bounds,
     transform: frame.snapshot.mapping.transform,
     src_buf: frame.src_buf,

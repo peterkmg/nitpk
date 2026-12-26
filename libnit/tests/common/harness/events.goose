@@ -239,21 +239,13 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
       let _, ok = reader.read_u32le();
       return hdr.opcode == wl::SHM_EVT_FORMAT && ok && wire::expect_empty(reader);
     },
+    Decoration => { session.decode_decoration_event(hdr.opcode, reader) },
     Buffer => {
       guard hdr.opcode == wl::BUFFER_EVT_RELEASE && wire::expect_empty(reader) else { return false; }
       session.released_buffers.push(hdr.object_id);
       return true;
     },
-    Callback => {
-      let data, ok = reader.read_u32le();
-
-      // if callback event is not a valid done frame, fail decode
-      guard hdr.opcode == wl::CALLBACK_EVT_DONE && ok && wire::expect_empty(reader) else { return false; }
-
-      session.done_callbacks.push(hdr.object_id);
-      session.done_timestamps.push(data);
-      return true;
-    },
+    Callback => { session.decode_callback_event(hdr, reader) },
     XdgSurface => {
       let serial, ok = reader.read_u32le();
 
@@ -325,4 +317,25 @@ fn decode_pointer_event(session: Session&, hdr: wire::Header, payload: const u8[
     },
     _ => { return false; },
   }
+}
+
+// Capture the decoration mode independently of the terminating xdg configure.
+fn decode_decoration_event(session: Session&, opcode: u16, reader: binary::Reader&) -> bool {
+  let mode, ok = reader.read_u32le();
+  guard opcode == decor::TOPLEVEL_DECORATION_V1_EVT_CONFIGURE && ok && wire::expect_empty(reader) else {
+    return false;
+  }
+
+  session.decoration_modes.push(mode);
+  return true;
+}
+
+// Record the callback timestamp before the object is retired.
+fn decode_callback_event(session: Session&, hdr: wire::Header, reader: binary::Reader&) -> bool {
+  let data, ok = reader.read_u32le();
+  guard hdr.opcode == wl::CALLBACK_EVT_DONE && ok && wire::expect_empty(reader) else { return false; }
+
+  session.done_callbacks.push(hdr.object_id);
+  session.done_timestamps.push(data);
+  return true;
 }

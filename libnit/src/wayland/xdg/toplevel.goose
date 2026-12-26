@@ -34,6 +34,7 @@ struct XdgToplevel {
   state_dirty: bool = false,
   requested_size: geom::Size = geom::Size {},
   resize: Resize = Resize {},
+  decoration: Decoration = Decoration {},
   last_popup: ds::Handle = ds::Handle {},
 }
 
@@ -77,6 +78,7 @@ fn create_toplevel(srv: server::Server&, tx: slice_pool<u8>&, state: State&, cal
   let top .= state.toplevels.claim_slot();
   top.init_resource(handle.gen, call.client_slot, new_id);
   top.xdg_surface = call.handle;
+  top.decoration = Decoration {};
   top.reset_toplevel_attributes();
 
   let xdg_surface = state.xdg_surfaces.live_slot(call.handle);
@@ -138,6 +140,7 @@ fn unmap_toplevel(state: State&, handle: ds::Handle) {
   }
 
   top.reset_toplevel_attributes();
+  top.decoration.sent = false;
 
   let xdg_surface = state.xdg_surfaces.live_slot(top.xdg_surface);
   if xdg_surface {
@@ -157,6 +160,16 @@ fn unmap_toplevel(state: State&, handle: ds::Handle) {
 fn destroy_toplevel<OnWindow>(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: Call) {
   let top = state.toplevels.live_slot(call.handle);
   guard top;
+  if top.decoration.id != 0 {
+    srv.post_error(
+      tx,
+      call.client_slot,
+      top.decoration.id,
+      decor::TOPLEVEL_DECORATION_V1_ERROR_ORPHANED,
+      "destroy decoration first"
+    );
+    return;
+  }
 
   let xdg_surface = state.xdg_surfaces.live_slot(top.xdg_surface);
   var rec = UnmapRecord {};
@@ -276,6 +289,7 @@ fn emit_toplevel_configure(
 
   let configure = XdgConfigure {
     rect: rect,
+    decorated: top.decoration.id != 0 && top.decoration.server_side && !top.fullscreen,
     edges: top.resize.edges,
     resizing: top.resize.active,
     maximized: top.maximized,
@@ -292,6 +306,7 @@ fn emit_toplevel_configure(
   if configure.maximized { wire::push_u32le(states, xdg::TOPLEVEL_STATE_MAXIMIZED); }
   if configure.fullscreen { wire::push_u32le(states, xdg::TOPLEVEL_STATE_FULLSCREEN); }
 
+  srv.configure_decoration(top.decoration, configure.decorated);
   xdg::send_toplevel_configure(srv.out_buf, top.object_id, configure.rect.width, configure.rect.height, states);
   srv.finish_configure(tx, client_slot, shell.object_id, serial);
 

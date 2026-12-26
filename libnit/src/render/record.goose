@@ -4,6 +4,7 @@ namespace render;
 import .staging;
 import native.vulkan;
 import src.geom.geom;
+import src.wayland.state;
 
 namespace vk = vulkan;
 
@@ -17,6 +18,7 @@ struct VramPatchArgs {
 
 // Parameters for recording a graphics composition pass.
 struct GfxSceneArgs {
+  frame: wayland::DecorationSnapshot,
   transform: i32,
   bounds: geom::Rect,
   src_buf: vk::Buffer,
@@ -360,6 +362,7 @@ fn record_gfx_scene(
       descriptor: texture.descriptor,
       bounds: args.bounds,
       clip: args.bounds,
+      frame: args.frame,
       transform: args.transform,
     });
   }

@@ -202,3 +202,15 @@ fn map_toplevel<C>(
   t.assert_true(state.is_toplevel_mapped(role));
   return ids;
 }
+
+// Stage a zero-filled XRGB buffer of the requested dimensions.
+fn sized_buffer<C>(t: C&, srv: server::Server&, s: Session&, w: i32, h: i32) -> u32 {
+  let size = w * h * 4;
+  let fd = os_fd::make_memfd(t, size);
+  defer platform::close_fd(fd);
+  let pool = stage_shm_pool(t, srv, s, fd, size);
+  let id = s.alloc_id();
+  s.track(id, TrackKind.Buffer);
+  wl_req::req_shm_pool_create_buffer(s.req, pool, id, 0, w, h, w * 4, wl::SHM_FORMAT_XRGB8888);
+  return id;
+}

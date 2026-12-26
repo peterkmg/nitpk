@@ -77,6 +77,7 @@ fn sync_root_default_geometry(state: State&, root_h: ds::Handle) {
     root.window.anchor_x += (bounds.x as i64) - old.x;
     root.window.anchor_y += (bounds.y as i64) - old.y;
     root.window.geometry = bounds;
+    if root.window.frame.outer.width > 0 { state.refresh_frame(root.window, true); }
     shell.current_geometry = bounds;
   }
 }
@@ -264,6 +265,13 @@ recursive fn hit_test_tree(
   let win .= surf.window;
   let dx = (point.x as i64) - win.visual.x;
   let dy = (point.y as i64) - win.visual.y;
+
+  if win.frame.outer.width > 0 {
+    let edges, found = win.frame.frame_hit(dx, dy);
+    if found {
+      return Hit { revision: state.desktop.revision, target: win.toplevel, frame: true, edges: edges, .. };
+    }
+  }
 
   if dx >= 0 && dy >= 0 && dx < win.visual.width && dy < win.visual.height {
     let regions .= surf.current;

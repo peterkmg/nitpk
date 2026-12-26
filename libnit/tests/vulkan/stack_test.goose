@@ -359,6 +359,9 @@ fn test_inflight_disconnect_and_reuse(t: goosetest::Test&) {
   let old_role = state.surfaces.items[old.slot].window.toplevel;
   let _ = a.commit_frame(first.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, a));
+
+  state.frame_style = wayland::FrameStyle { title: 2, border: 1, rgb: 0x203040 };
+  state.refresh_frame(state.surfaces.items[old.slot].window, true);
   submit_stack(t, device, out, state, srv, tx);
   t.assert_eq(32, out.upload_bytes);
   let retained = out.painted()[0].image;
@@ -375,6 +378,8 @@ fn test_inflight_disconnect_and_reuse(t: goosetest::Test&) {
   t.assert_ne(old_role.gen, replacement.target.gen);
   t.assert_eq(old.slot, replacement.surface.slot);
   t.assert_ne(old.gen, replacement.surface.gen);
+  t.assert_eq(4, out.painted()[0].frame.outer.width);
+  t.assert_eq(0, state.surfaces.items[replacement.surface.slot].window.frame.outer.width);
   t.assert_false(wayland::request_close(srv, tx, state, old_role));
   var rt = reactor::Loop {};
   rt.repaint.restricted = true;

@@ -127,7 +127,13 @@ fn shutdown_backend<B, R>(
 }
 
 // Dispatches the shell's descriptors before servicing the backend.
-fn handle_user_fd<B, R>(srv: server::Server&, targets: LoopTargets<B, R> & , tag: u64) {
+fn handle_user_fd<B, R>(
+  srv: server::Server&,
+  tx: slice_pool<u8>&,
+  state: wayland::State&,
+  targets: LoopTargets<B, R> & ,
+  tag: u64
+) {
   if tag == TAG_SHUTDOWN {
     if platform::drain_signal(targets.sig_fd) {
       log::info("nitpk", "received shutdown signal");
@@ -135,6 +141,7 @@ fn handle_user_fd<B, R>(srv: server::Server&, targets: LoopTargets<B, R> & , tag
     }
   } else {
     targets.reload.handle(targets.compositor.active, tag);
+    targets.compositor.apply_style(srv, tx, state);
   }
 }
 
@@ -153,7 +160,7 @@ fn dispatch_events<B, R, OnWindow, Drain>(
   while srv.running {
     let polled = reactor::poll_and_dispatch(srv, rx, tx, state, rt, after_tick, Drain, OnWindow) {
       tag,
-      _ => srv.handle_user_fd(targets, tag)
+      _ => srv.handle_user_fd(tx, state, targets, tag)
     };
 
     guard polled else { return false; }
@@ -277,6 +284,8 @@ fn run_session<B, R>(
   var reload = config::Reload {};
   defer reload.stop();
   guard reload.prepare(compositor.active, opts.config_path) else { return false; }
+
+  compositor.apply_style(srv, tx, state);
 
   let bcfg = opts.backend_config();
   const if same<B, backend::Nested> {

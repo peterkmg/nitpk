@@ -2,7 +2,7 @@
 namespace wayland;
 
 const OUTPUT_SCALE: i32 = 1;
-const FIRST_OUTPUT: u32 = 8;
+const FIRST_OUTPUT: u32 = 32;
 const MAX_OUTPUT_DIM: u32 = 0x7FFFFFFF;
 const MAX_OUTPUT_META: i64 = 32;
 
