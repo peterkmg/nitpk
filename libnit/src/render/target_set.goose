@@ -80,6 +80,7 @@ fn valid_target_set(device: const Device&, out: Renderer&, config: TargetSet) ->
 // Rebuilds format-dependent caches and the graphics pipeline when a new swapchain format arrives.
 fn reconfigure_target_format(device: const Device&, out: Renderer&, format: i32) -> bool {
   out.invalidate_replays();
+  device.close_effects(out.effects);
   device.close_layers(out);
   device.close_texture(out.texture);
   device.close_pipeline(out.pipeline);

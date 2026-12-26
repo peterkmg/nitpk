@@ -29,13 +29,17 @@ struct DirectStaging {
 // - `device` — Logical Vulkan device.
 // - `bytes` — Required capacity in bytes.
 // - `out` — Staging slot populated on success.
+// - `addressable` — Allocate shader-readable parameters instead of a transfer source.
 //
 // **Returns**
 //
 // `true` on success, `false` on allocation or mapping failure.
-fn open_direct_staging(device: const Device&, bytes: i64, out: DirectStaging&) -> bool {
+fn open_direct_staging(device: const Device&, bytes: i64, out: DirectStaging&, addressable: bool = false) -> bool {
+  guard !addressable || device.buffer_address else { return false; }
+
+  let usage = if addressable { vk::BUFFER_SHADER_DEVICE_ADDRESS } else { vk::BUFFER_TRANSFER_SRC };
   let handle = device.handle;
-  let created = vk::create_buffer(handle, bytes as u64, vk::BUFFER_TRANSFER_SRC, out.buffer, device.transfer);
+  let created = vk::create_buffer(handle, bytes as u64, usage, out.buffer, device.transfer);
   guard check_result("vkCreateBuffer", created) else { return false; }
 
   var size: u64 = 0;
@@ -57,7 +61,8 @@ fn open_direct_staging(device: const Device&, bytes: i64, out: DirectStaging&) -
   var opened = false;
   defer if !opened { device.close_direct_staging(out); }
 
-  guard check_result("vkAllocateMemory", vk::allocate_memory(handle, size, index as u32, out.memory)) else {
+  let allocated = vk::allocate_memory(handle, size, index as u32, out.memory, addressable);
+  guard check_result("vkAllocateMemory", allocated) else {
     return false;
   }
   guard check_result("vkBindBufferMemory", vk::bind_buffer_memory(handle, out.buffer, out.memory)) else {

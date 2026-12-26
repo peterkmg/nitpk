@@ -151,6 +151,7 @@ fn destroy_renderer_vulkan(device: const Device&, out: Renderer&) {
   if out.query_pool != 0 { vk::destroy_query_pool(handle, out.query_pool); }
   for i in wayland::DIRECT_SLOT_COUNT { device.close_direct_staging(out.direct[i]); }
   device.close_direct_staging(out.fallback);
+  device.close_effects(out.effects);
   device.close_layers(out);
   device.close_texture(out.texture);
   device.release_targets(out);
@@ -293,6 +294,7 @@ fn reset_renderer(out: Renderer&) {
   out.snapshots_b.clear();
   out.painted_b = false;
   out.quads.clear();
+  out.styles.clear();
   out.last = scene::Snapshot {};
   out.tex_surface = ds::Handle {};
   out.tex_image = ds::Handle {};

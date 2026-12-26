@@ -58,7 +58,17 @@ extern fn create_buffer(
 
 extern fn buffer_requirements(device: Device, buffer: Buffer, size: u64&, types: u32&) = "shim_vk_buffer_requirements";
 
-extern fn allocate_memory(device: Device, size: u64, index: u32, memory: Memory&) -> i32 = "shim_vk_allocate_memory";
+extern fn allocate_memory(
+  device: Device,
+  size: u64,
+  index: u32,
+  memory: Memory&,
+  addressable: bool = false
+) -> i32 = "shim_vk_allocate_memory";
+
+extern fn buffer_address(device: Device, buffer: Buffer) -> u64 = "shim_vk_buffer_address";
+
+extern fn write_effect(mapped: u64, offset: u64, data: const f32&) = "shim_vk_write_effect";
 
 extern fn map_memory(device: Device, memory: Memory, mapped: u64&) -> i32 = "shim_vk_map_memory";
 

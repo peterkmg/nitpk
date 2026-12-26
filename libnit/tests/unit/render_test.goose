@@ -221,7 +221,7 @@ fn test_vulkan_1_4_version_and_loader_checks(t: goosetest::Test&) {
 }
 
 fn test_vulkan_capability_diagnostics(t: goosetest::Test&) {
-  let full_core = vk::Features { rendering: 1, sync: 1, timeline: 1, host_query_reset: 1, push_descriptor: 1 };
+  let full_core = vk::Features { rendering: 1, sync: 1, timeline: 1, host_query_reset: 1, push_descriptor: 1, .. };
 
   // API floor is evaluated before feature bits
   t.assert_true(render::evaluate_core_caps(vk::API_1_3, full_core, false) == render::DeviceReject.ApiVersion);

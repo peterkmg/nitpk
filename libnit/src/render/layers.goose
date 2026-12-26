@@ -301,10 +301,12 @@ fn record_layers(out: Renderer&, target: const Target&, result: SubmitOutcome&) 
     vk::write_timestamp(cmd, vk::STAGE_COPY, out.query_pool, 1);
   }
 
-  result.coverage = finish_composite(cmd, out.pipeline, target, out.clear_color, out.quads, CompositeOptions {
-    redraw: target.redraw_mode(),
-    ..
-  });
+  let opts = CompositeOptions { redraw: target.redraw_mode(), .. };
+  if out.effects.pipeline.parameters != 0 {
+    result.coverage = finish_composite(cmd, out.effects.pipeline, target, out.clear_color, out.quads, opts);
+  } else {
+    result.coverage = finish_composite(cmd, out.pipeline, target, out.clear_color, out.quads, opts);
+  }
 
   if out.query_pool != 0 {
     vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, out.query_pool, 2);

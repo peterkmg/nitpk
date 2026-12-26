@@ -106,9 +106,16 @@ void shim_vk_buffer_requirements(uint64_t device, uint64_t buffer, void* size_ou
   shim_vk_store_u32(types_out, req.memoryTypeBits);
 }
 
-int32_t shim_vk_allocate_memory(uint64_t device, uint64_t size, uint32_t index, void* out)
+int32_t shim_vk_allocate_memory(
+    uint64_t device, uint64_t size, uint32_t index, void* out, bool addressable)
 {
+  const VkMemoryAllocateFlagsInfo flags = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+    .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+  };
+
   const VkMemoryAllocateInfo info = {
+    .pNext = addressable ? &flags : nullptr,
     .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     .allocationSize = size,
     .memoryTypeIndex = index,
@@ -158,6 +165,33 @@ int32_t shim_vk_flush_memory(uint64_t device, uint64_t memory)
   };
 
   return vkFlushMappedMemoryRanges(VK_DISPATCH(VkDevice, device), 1, &range);
+}
+
+uint64_t shim_vk_buffer_address(uint64_t device, uint64_t buffer)
+{
+  const VkBufferDeviceAddressInfo info = {
+    .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+    .buffer = VK_HANDLE(VkBuffer, buffer),
+  };
+
+  return vkGetBufferDeviceAddress(VK_DISPATCH(VkDevice, device), &info);
+}
+
+// Two vec4 lanes. Goose arrays can begin at byte alignment.
+struct shim_vk_effect {
+  alignas(16) float bounds[4];
+  alignas(16) float style[4];
+};
+
+static_assert(sizeof(struct shim_vk_effect) == 32);
+static_assert(alignof(struct shim_vk_effect) == 16);
+static_assert(offsetof(struct shim_vk_effect, style) == 16);
+
+void shim_vk_write_effect(uint64_t mapped, uint64_t offset, const void* data)
+{
+  struct shim_vk_effect effect;
+  memcpy(&effect, data, sizeof(effect));
+  memcpy(VK_DISPATCH(uint8_t*, mapped) + offset, &effect, sizeof(effect));
 }
 
 void shim_vk_copy_mapped_bytes(uint64_t mapped, uint8_t* out, uint64_t size)

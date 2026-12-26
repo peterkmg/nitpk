@@ -26,9 +26,10 @@ struct shim_vk_features {
   uint32_t swapchain_maintenance1;
   uint32_t host_query_reset;
   uint32_t push_descriptor;
+  uint32_t buffer_address;
 };
 
-static_assert(sizeof(struct shim_vk_features) == 24);
+static_assert(sizeof(struct shim_vk_features) == 28);
 
 struct shim_vk_device_config {
   uint32_t family;
@@ -37,7 +38,7 @@ struct shim_vk_device_config {
   uint32_t transfer;
 };
 
-static_assert(sizeof(struct shim_vk_device_config) == 36);
+static_assert(sizeof(struct shim_vk_device_config) == 40);
 
 int32_t shim_vk_instance_version(void* version_out)
 {
@@ -222,6 +223,7 @@ void shim_vk_device_features(uint64_t physical, void* out)
     .timeline = core12.timelineSemaphore,
     .host_query_reset = core12.hostQueryReset,
     .push_descriptor = core14.pushDescriptor,
+    .buffer_address = core12.bufferDeviceAddress,
   };
 
   memcpy(out, &result, sizeof(result));
@@ -419,6 +421,7 @@ int32_t shim_vk_create_device(
     .pNext = config.features.swapchain_maintenance1 ? &maintenance : nullptr,
     .hostQueryReset = config.features.host_query_reset,
     .timelineSemaphore = config.features.timeline,
+    .bufferDeviceAddress = config.features.buffer_address,
   };
 
   VkPhysicalDeviceVulkan13Features core13 = {

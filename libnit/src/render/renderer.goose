@@ -3,6 +3,7 @@ namespace render;
 
 import os;
 
+import .effects;
 import .layers;
 import .pipe_upload;
 import .record;
@@ -31,6 +32,8 @@ const FENCE_RECHECK_DELAY_NS: i64 = 1_000_000;
 root struct Renderer {
   active: bool = false,
   pipeline: QuadPipeline = QuadPipeline {},
+  effects: Effects = Effects {},
+  styles: Effect[>..] = [],
   texture: Texture = Texture {},
   targets: Target[>..] = [],
   format: i32 = 0,
@@ -253,6 +256,7 @@ fn prepare_frame(
   let tracing = log::frame_trace_enabled();
   let stage0 = if tracing { clock_ns() } else { 0 };
 
+  out.effects.pipeline.parameters = 0;
   guard device.prepare_pipe_upload(out, state, frame) else { return false; }
 
   if out.layers.len > 0 || out.pending().len > 1 {
@@ -398,6 +402,11 @@ fn submit_frame(device: const Device&, out: Renderer&, state: wayland::State&, f
 
   var outcome = SubmitOutcome {};
   if tracing { outcome.dequeue_ns = clock_ns(); }
+
+  if out.styles.len > 0 && out.effects.pipeline.parameters == 0 {
+    let plain: Effect[0] = [];
+    out.damage_effects(plain);
+  }
 
   let target .= out.targets[frame.idx];
   outcome.prev_rev = target.history.revision;

@@ -140,6 +140,8 @@ extern fn set_viewport(cmd: CommandBuffer, width: u32, height: u32) = "shim_vk_s
 
 extern fn set_scissor(cmd: CommandBuffer, x: i32, y: i32, width: u32, height: u32) = "shim_vk_set_scissor";
 
+extern fn push_effect(cmd: CommandBuffer, layout: PipelineLayout, address: u64) = "shim_vk_push_effect";
+
 extern fn push_sampler(
   cmd: CommandBuffer,
   layout: PipelineLayout,

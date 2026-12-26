@@ -17,6 +17,7 @@ fn test_vulkan_1_4_partial_setup_cleanup(t: goosetest::Test&) {
     calibrate: false,
     enable_dma: false,
     enable_sync_fd: false,
+    effects: false,
   };
   t.assert_false(bad.open_device_with(1, 0, req));
   t.assert_eq(0, bad.instance);
@@ -49,6 +50,7 @@ fn test_vulkan_1_4_common_path_pixel_readback(t: goosetest::Test&) {
     calibrate: false,
     enable_dma: false,
     enable_sync_fd: false,
+    effects: false,
   };
 
   // common offscreen Vulkan 1.4 path works with all optional and vendor features off
@@ -61,6 +63,7 @@ fn test_vulkan_1_4_common_path_pixel_readback(t: goosetest::Test&) {
   t.assert_eq(0, device.surface);
   t.assert_eq(0, device.dma);
   t.assert_false(device.sync_fd_supported);
+  t.assert_false(device.buffer_address);
   t.assert_false(device.timestamps.calibrated);
 
   // re-opening an already open device is rejected without disturbing live handles

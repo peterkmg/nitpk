@@ -39,6 +39,7 @@ struct Device {
   sem_fd_fn: u64 = 0,
   sync_fd_supported: bool = false,
   host_query_reset: bool = false,
+  buffer_address: bool = false,
   max_width: u32 = 0,
   max_height: u32 = 0,
   memory_flags: u32[32] = default<u32[32]>(),
@@ -52,6 +53,7 @@ struct DeviceRequests {
   calibrate: bool = true,
   enable_dma: bool = false,
   enable_sync_fd: bool = false,
+  effects: bool = false,
 }
 
 // Inputs for probing optional per-device capabilities.
@@ -364,6 +366,7 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
   let core_reject = evaluate_core_caps(props.version, features, req.timeline);
   guard core_reject == DeviceReject.None else { return props.skip_device(core_reject); }
 
+  if !req.effects { features.buffer_address = 0; }
   if !req.timeline { features.timeline = 0; }
 
   var width: u32 = 0;
@@ -412,6 +415,7 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
 
   device.max_width = min(width, props.framebuffer_width);
   device.max_height = min(height, props.framebuffer_height);
+  device.buffer_address = features.buffer_address != 0;
   device.host_query_reset = features.host_query_reset != 0;
   device.init_device_timestamps(opt.valid_bits, props.timestamp_period, opt.use_calibrated, opt.cal_is_khr);
   device.finish_open_physical(physical, props, family as u32, opt.transfer, opt.use_sync_fd);
@@ -472,6 +476,7 @@ fn close_device(device: Device&) {
     device.sem_fd_fn = 0;
     device.sync_fd_supported = false;
     device.host_query_reset = false;
+    device.buffer_address = false;
   }
 
   if device.surface != 0 {

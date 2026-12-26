@@ -39,6 +39,7 @@ extern fn create_pipeline_layout(
   bindings: SetLayout,
   vertex_bytes: u32,
   out: PipelineLayout&,
+  effect: bool = false,
 ) -> i32 = "shim_vk_create_pipeline_layout";
 
 extern fn create_color_pipeline(

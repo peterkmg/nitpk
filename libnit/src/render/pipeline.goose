@@ -20,6 +20,7 @@ struct QuadPipeline {
   bindings: vk::SetLayout = 0,
   layout: vk::PipelineLayout = 0,
   handle: vk::Pipeline = 0,
+  parameters: u64 = 0,
   max_width: u32 = 0,
   max_height: u32 = 0,
 }
@@ -85,12 +86,19 @@ struct CompositeOptions {
 // - `device` — Open graphics device.
 // - `pipeline` — Empty owner populated on success.
 // - `format` — Attachment format shared by the output images.
+// - `effect` — Select the fragment shader that reads frame parameters.
 //
 // **Returns**
 //
 // `true` when the pipeline can draw to the requested target.
 // `false` if occupied, unsupported or construction failed.
-fn open_pipeline(device: const Device&, pipeline: QuadPipeline&, format: i32 = OFFSCREEN.format) -> bool {
+fn open_pipeline(
+  device: const Device&,
+  pipeline: QuadPipeline&,
+  format: i32 = OFFSCREEN.format,
+  effect: bool = false
+) -> bool {
+  guard !effect || device.buffer_address else { return false; }
   let handle = device.handle;
   guard handle != 0 && pipeline.handle == 0 else { return false; }
 
@@ -114,11 +122,15 @@ fn open_pipeline(device: const Device&, pipeline: QuadPipeline&, format: i32 = O
   let bindings = vk::create_sampler_layout(handle, pipeline.bindings);
   guard check_result("vkCreateDescriptorSetLayout", bindings) else { return false; }
 
-  let layout = vk::create_pipeline_layout(handle, pipeline.bindings, QUAD_BYTES, pipeline.layout);
+  let layout = vk::create_pipeline_layout(handle, pipeline.bindings, QUAD_BYTES, pipeline.layout, effect);
   guard check_result("vkCreatePipelineLayout", layout) else { return false; }
 
   let vert = embed_file("../../../build/quad.vert.spv");
-  let frag = embed_file("../../../build/quad.frag.spv");
+  let frag: const u8[:] = if effect {
+    embed_file("../../../build/effect.frag.spv")[..]
+  } else {
+    embed_file("../../../build/quad.frag.spv")[..]
+  };
 
   var vertex: vk::Shader = 0;
   var fragment: vk::Shader = 0;
@@ -178,7 +190,7 @@ fn draw_layers(
   let sx: f32 = 2.0 / target.width;
   let sy: f32 = 2.0 / target.height;
 
-  for quad in quads {
+  for quad, i in quads {
     let bounds = quad.bounds;
     let clip = repair.intersect(bounds.intersect(quad.clip));
     if clip.width > 0 {
@@ -190,6 +202,9 @@ fn draw_layers(
       vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
       vk::push_sampler(cmd, pipeline.layout, pipeline.sampler, quad.view);
       vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, params[0]);
+      if pipeline.parameters != 0 {
+        vk::push_effect(cmd, pipeline.layout, pipeline.parameters + (i as u64) * 32);
+      }
       vk::draw(cmd, 4);
 
       coverage.drawn += (clip.width as i64) * clip.height;

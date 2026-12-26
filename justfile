@@ -89,6 +89,7 @@ gen-proto:
 _shaders:
     mkdir -p build
     [ build/quad.vert.spv -nt libnit/src/render/shaders/quad.vert ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/quad.vert -o build/quad.vert.spv
+    [ build/effect.frag.spv -nt libnit/src/render/shaders/effect.frag ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/effect.frag -o build/effect.frag.spv
     [ build/quad.frag.spv -nt libnit/src/render/shaders/quad.frag ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/quad.frag -o build/quad.frag.spv
 
 _parent-protocol:

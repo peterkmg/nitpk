@@ -89,17 +89,20 @@ int32_t shim_vk_create_sampler_layout(uint64_t device, void* out)
 }
 
 int32_t shim_vk_create_pipeline_layout(
-    uint64_t device, uint64_t bindings, uint32_t vertex_bytes, void* out)
+    uint64_t device, uint64_t bindings, uint32_t vertex_bytes, void* out, bool effect)
 {
   const VkDescriptorSetLayout set = VK_HANDLE(VkDescriptorSetLayout, bindings);
-  const VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, vertex_bytes };
+  const VkPushConstantRange ranges[] = {
+    { VK_SHADER_STAGE_VERTEX_BIT, 0, vertex_bytes },
+    { VK_SHADER_STAGE_FRAGMENT_BIT, 40, sizeof(VkDeviceAddress) },
+  };
 
   const VkPipelineLayoutCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     .setLayoutCount = 1,
     .pSetLayouts = &set,
-    .pushConstantRangeCount = 1,
-    .pPushConstantRanges = &range,
+    .pushConstantRangeCount = effect ? 2 : 1,
+    .pPushConstantRanges = ranges,
   };
 
   VkPipelineLayout layout;

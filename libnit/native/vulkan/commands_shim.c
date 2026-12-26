@@ -280,6 +280,12 @@ void shim_vk_set_scissor(uint64_t cmd, int32_t x, int32_t y, uint32_t width, uin
   vkCmdSetScissor(VK_DISPATCH(VkCommandBuffer, cmd), 0, 1, &rect);
 }
 
+void shim_vk_push_effect(uint64_t cmd, uint64_t layout, uint64_t address)
+{
+  vkCmdPushConstants(VK_DISPATCH(VkCommandBuffer, cmd), VK_HANDLE(VkPipelineLayout, layout),
+                     VK_SHADER_STAGE_FRAGMENT_BIT, 40, sizeof(address), &address);
+}
+
 void shim_vk_push_sampler(uint64_t cmd, uint64_t layout, uint64_t sampler, uint64_t view)
 {
   const VkDescriptorImageInfo image = {
