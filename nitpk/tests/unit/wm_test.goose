@@ -7,6 +7,7 @@ import slice_pool;
 
 import goosetest;
 import libnit;
+import src.config.model;
 import src.wm;
 
 // Appends one framed Wayland request (object_id, opcode, body bytes) onto `out`.
@@ -156,6 +157,11 @@ fn setup_three_windows(client_fd: i32, shm_fd: i32) -> bool {
     b.clear();
     binary::write_u32le(b, base + 2);
     req.write_req(base + 1, 1, b);
+    if base == 9 {
+      b.clear();
+      b.write_wl_str("org.example.Editor");
+      req.write_req(base + 2, 3, b);
+    }
     req.write_req(base, 6, []);
   }
   return platform::socket_write(client_fd, req);
@@ -191,6 +197,31 @@ fn send_fullscreen_req(client_fd: i32, obj_id: u32, want: bool) -> bool {
     req.write_req(obj_id, 12, []);
   }
   return platform::socket_write(client_fd, req);
+}
+
+// Reloads may replace future map policy but cannot move a live surface or cause repaint.
+fn check_reload(t: goosetest::Test&, nit: wm::Nitpk&, state: wayland::State&, handle: ds::Handle) {
+  let revision = state.desktop.revision;
+  let before = state.surfaces.items[handle.slot].window.visual;
+  t.assert_eq(48, before.x);
+  t.assert_eq(38, before.y);
+
+  let tab, ok = config::parse_chord("Super+Tab");
+  t.assert_true(ok);
+  nit.active.latest = 1;
+  var candidate = config::Candidate { sequence: 1, .. };
+  candidate.settings.bindings.push(config::Binding { chord: tab, action: config::Action.Unbind });
+  t.assert_true(nit.active.publish(candidate));
+
+  nit.active.latest = 2;
+  candidate.sequence = 2;
+  candidate.settings.bindings.clear();
+  candidate.error.append("broken include");
+  t.assert_false(nit.active.publish(candidate));
+  t.assert_true(nit.active.settings.resolve(tab) == config::Action.Unbind);
+  t.assert_eq(revision, state.desktop.revision);
+  t.assert_eq(before.x, state.surfaces.items[handle.slot].window.visual.x);
+  t.assert_eq(before.y, state.surfaces.items[handle.slot].window.visual.y);
 }
 
 // Verifies nitpk's `wm::on_window` preserves baseline fullscreen/maximize handling and `wm::cycle_focus`
@@ -231,12 +262,19 @@ fn test_wm_fullscreen_and_cycle_skips_hidden(t: goosetest::Test&) {
   drain_serials(client_fd, serials);
   t.assert_true(serials[0] != 0 && serials[1] != 0 && serials[2] != 0);
 
+  state.output.width = 100;
+  state.output.height = 80;
+  var rule = config::Rule { placement: config::Placement.Center, .. };
+  rule.app_id.append("org.example.Editor");
+  nit.active.settings.rules.push(rule);
+
   t.assert_true(map_three_windows(client_fd, serials));
   t.assert_true(nit.pump_wm(srv, rx, tx, state));
 
   var order: ds::Handle[>..] = [];
   wayland::collect_paint_order(srv, state, order);
   t.assert_eq(3, order.len);
+  t.check_reload(nit, state, order[0]);
   let top0 = state.surfaces.items[order[0].slot].window.toplevel;
   let surf1 = order[1];
   let top2 = state.surfaces.items[order[2].slot].window.toplevel;

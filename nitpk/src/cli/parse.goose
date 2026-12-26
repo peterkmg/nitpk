@@ -4,15 +4,17 @@ namespace cli;
 import os;
 
 import libnit;
+import src.config.model;
 import src.utils.ascii;
 
-const USAGE = "usage: nitpk [--socket NAME] [--nested DISPLAY | --offscreen WxH] [--ready-fd FD]\n";
+const USAGE = "usage: nitpk [--config FILE] [--socket NAME] [--nested DISPLAY | --offscreen WxH] [--ready-fd FD]\n";
 const USAGE_OPTS = "             [--log-level LEVEL] [--log-stats] [--trace-frames]\n";
 const MAX_FD_VALUE: u64 = 0x7FFFFFFF;
 const MAX_OFFSCREEN_DIM: u64 = 16384;
 
 // Parsed startup configuration for nitpk (combining defaults, environment, and CLI flags).
 struct Options {
+  config_path: u8[..config::MAX_PATH] = [],
   socket_name: u8[..server::MAX_SOCKET_NAME] = [],
   backend_type: backend::BackendType = backend::BackendType.Headless,
   display: u8[..platform::MAX_UNIX_PATH] = [],
@@ -163,6 +165,12 @@ fn parse_nested_display(name: const u8[:], out: Options&) -> bool {
 
 // Applies one option that consumes a following value argument.
 fn parse_value_flag(flag: const u8[:], val: const u8[:], out: Options&) -> bool {
+  if flag == "--config" {
+    guard val.len > 0 && val.len < config::MAX_PATH && out.config_path.len == 0 else { return false; }
+    out.config_path.append(val);
+    return true;
+  }
+
   if flag == "--socket" {
     guard server::is_valid_socket_name(val) else { return false; }
     out.socket_name.clear();

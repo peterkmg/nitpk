@@ -4,13 +4,42 @@ namespace wm;
 import slice_pool;
 
 import libnit;
+import src.config.model;
 
 // Runtime compositor state (ready for live-reloaded TOML bindings, rules, workspaces, and IPC).
 root struct Nitpk {
   raise_on_click: bool = true,
   focus_on_map: bool = true,
   refocus_top: bool = true,
-  cycle_key: u32 = wayland::KEY_TAB,
+  active: config::Active = config::Active {},
+}
+
+// Position only on initial mapping, before the toolkit publishes the map transaction.
+fn place_new_window(nit: Nitpk&, state: wayland::State&, handle: ds::Handle) {
+  let top = state.toplevels.live_slot(handle);
+  guard top;
+  let placement, matched = nit.active.settings.placement(top.app_id);
+  guard matched;
+
+  let geometry = state.window_geometry(handle);
+  guard geometry;
+  if placement == config::Placement.Center {
+    guard state.output.width > 0 && state.output.height > 0 else { return; }
+    let x = (state.output.width - geometry.width) / 2;
+    let y = (state.output.height - geometry.height) / 2;
+    let _ = state.place_toplevel(handle, x, y);
+  } else {
+    let _ = state.place_toplevel(handle, 0, 0);
+  }
+}
+
+fn shortcut(state: wayland::State&, sym: u32) -> config::Chord {
+  var mods: u8 = 0;
+  if state.seat_mod_active(wayland::MOD_LOGO) { mods |= config::LOGO; }
+  if state.seat_mod_active("Mod1\0") { mods |= config::ALT; }
+  if state.seat_mod_active("Control\0") { mods |= config::CTRL; }
+  if state.seat_mod_active("Shift\0") { mods |= config::SHIFT; }
+  return config::Chord { mods: mods, sym: wayland::shortcut_symbol(sym) };
 }
 
 // Walks keyboard focus down the committed stack, wrapping at the bottom without restacking
@@ -54,6 +83,9 @@ fn on_window(
 
   match ev {
     Mapped m => {
+      if nit.active.settings.rules.len > 0 {
+        nit.place_new_window(state, m.toplevel);
+      }
       if nit.focus_on_map {
         state.desktop.focus = m.toplevel;
       }
@@ -127,11 +159,20 @@ fn on_key(
       wayland::seat_dismiss_popup_grab(srv, tx, state);
       return;
     }
-    if !state.seat.popup.is_set() && sym == nit.cycle_key &&
-      state.seat_mod_active(wayland::MOD_LOGO) {
-        // the consumed press never joins the held list, so its release is suppressed too
-        srv.cycle_focus(tx, state);
-        return;
+    if !state.seat.popup.is_set() {
+      // a consumed press never joins the held list, so its release is suppressed too
+      match nit.active.settings.resolve(state.shortcut(sym)) {
+        FocusNext => {
+          srv.cycle_focus(tx, state);
+          return;
+        },
+        Close => {
+          let target = state.seat_keyboard_focus_toplevel();
+          let _ = wayland::request_close(srv, tx, state, target);
+          return;
+        },
+        Unbind => {},
+      }
     }
   }
   wayland::seat_deliver_key(srv, tx, state, ev.time, ev.code, ev.value);

@@ -7,11 +7,11 @@ default:
 # Format Goose and C sources across libnit and nitpk.
 fmt:
     goosefmt format libnit nitpk
-    find libnit/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
+    find libnit/native nitpk/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i {} +
 
 lint:
     goosefmt lint libnit/libnit.goose libnit/src/platform/ libnit/src/ds/ libnit/src/geom/ libnit/src/io/ libnit/src/log/ libnit/src/wire/ libnit/src/server/ libnit/src/reactor/ libnit/src/wayland/ libnit/src/scene/ libnit/src/backend/ libnit/src/render/ libnit/native/
-    goosefmt lint nitpk/nitpk.goose nitpk/src/
+    goosefmt lint nitpk/nitpk.goose nitpk/src/ nitpk/native/
 
 lint-tests:
     goosefmt lint libnit/tests/unit/ libnit/tests/protocol/ libnit/tests/linux/ libnit/tests/common/os_fd.goose libnit/tests/common/vulkan.goose libnit/tests/common/submissions.goose libnit/tests/common/upload.goose libnit/tests/common/default_wayland.goose libnit/tests/common/default_reactor.goose libnit/tests/common/default_nested.goose libnit/tests/common/harness/ libnit/tests/common/live/ libnit/tests/probe_client/ libnit/tests/probe/ libnit/tests/vulkan/ libnit/tests/fuzz/
@@ -26,7 +26,7 @@ check: test-suites
     python3 -B -m unittest discover -s libnit/scripts -p 'test_*.py'
     python3 -B libnit/scripts/gen_wayland.py --check
     goosefmt format --check libnit nitpk
-    find libnit/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
+    find libnit/native nitpk/native -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +
     goose check libnit/libnit.goose
     goose check nitpk/nitpk.goose
     goose check libnit/tests/probe/probe.goose

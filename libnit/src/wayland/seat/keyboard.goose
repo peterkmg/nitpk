@@ -243,3 +243,24 @@ fn seat_keyboard_focus_toplevel(state: State&) -> ds::Handle {
 
   return surface.window.toplevel;
 }
+
+// Resolves a shortcut using the same normalized symbol as a delivered key.
+//
+// **Parameters**
+//
+// - `name` is an XKB keysym name without a terminator.
+//
+// **Returns**
+//
+// Lowercase symbol on success, or zero for an unknown or malformed name.
+fn key_from_name(name: const u8[:]) -> u32 {
+  var bytes = default<u8[platform::PATH_BUF_CAP]>();
+  guard platform::terminate_path(name, bytes) else { return 0; }
+  return xkb::keysym_to_lower(xkb::keysym_from_name(bytes[0], xkb::CASE_INSENSITIVE));
+}
+
+// Normalizes the shifted tab symbol and upper-case letters for modifier-aware bindings.
+fn shortcut_symbol(sym: u32) -> u32 {
+  if sym == 0xfe20 { return KEY_TAB; }
+  return xkb::keysym_to_lower(sym);
+}

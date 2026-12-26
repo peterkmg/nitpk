@@ -3,6 +3,7 @@
   "targets": [
     {
       "name": "nitpk",
+      "build": "nitpk.build",
       "tests": [
         { "path": "tests/unit", "kind": "unit" },
         { "path": "tests/fuzz", "kind": "fuzz", "seeds": "tests/data" }

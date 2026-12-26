@@ -148,3 +148,13 @@ inline fn set_thread_name(name: const u8[:]) -> i32 {
 
   return linux::set_thread_name(name[0]);
 }
+
+// Routes SIGHUP to a separate nonblocking descriptor for optional configuration reloads.
+//
+// **Returns**
+//
+// Owned descriptor on success, or -1 on failure.
+fn open_reload_signal_fd() -> i32 {
+  let signals: i32[1] = [linux::SIGHUP];
+  return signalfd_create(signals, linux::SFD_NONBLOCK | linux::SFD_CLOEXEC);
+}

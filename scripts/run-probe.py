@@ -581,4 +581,8 @@ if __name__ == "__main__":
             elif args.target == "nested-jay":
                 run_nested(nitpk_build / "nitpk", client, root, parent_name="jay")
             else:
+                subprocess.run(
+                    [sys.executable, repo / "scripts/check_config.py", nitpk_build / "nitpk", root],
+                    check=True, timeout=30,
+                )
                 run_nitpk(nitpk_build / "nitpk", client, root)

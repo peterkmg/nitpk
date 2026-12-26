@@ -40,3 +40,9 @@ extern fn update_mask(state: u64, mods: const Modifiers&) -> u32 = "shim_xkb_upd
 extern fn mod_active(state: u64, name: const u8&, components: u32) -> i32 = "xkb_state_mod_name_is_active";
 
 extern fn key_sym(state: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym";
+
+const CASE_INSENSITIVE: u32 = 1;
+
+extern fn keysym_from_name(name: const u8&, flags: u32) -> u32 = "xkb_keysym_from_name";
+
+extern fn keysym_to_lower(sym: u32) -> u32 = "xkb_keysym_to_lower";

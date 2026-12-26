@@ -1,1 +1,5 @@
 output = "nitpk";
+c_sources_linux = [
+  "native/tomlc17/tomlc17_shim.c",
+  "lib/tomlc17/tomlc17.c",
+];

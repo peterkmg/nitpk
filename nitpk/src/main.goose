@@ -5,6 +5,8 @@ import os;
 import slice_pool;
 
 import .cli.parse;
+import .config.command;
+import .config.reload;
 import .wm;
 import libnit;
 
@@ -19,6 +21,7 @@ struct LoopTargets<B, R> {
   renderer: R&,
   compositor: wm::Nitpk&,
   sig_fd: i32,
+  reload: config::Reload&,
 }
 
 // Duplicates the launcher-supplied readiness descriptor with close-on-exec and closes the original.
@@ -123,11 +126,15 @@ fn shutdown_backend<B, R>(
   return b.close(renderer, srv, tx, state);
 }
 
-// Stops the event loop when the shutdown descriptor delivers a signal.
-fn handle_signal(srv: server::Server&, sig_fd: i32, tag: u64) {
-  if tag == TAG_SHUTDOWN && platform::drain_signal(sig_fd) {
-    log::info("nitpk", "received shutdown signal");
-    srv.running = false;
+// Dispatches the shell's descriptors before servicing the backend.
+fn handle_user_fd<B, R>(srv: server::Server&, targets: LoopTargets<B, R> & , tag: u64) {
+  if tag == TAG_SHUTDOWN {
+    if platform::drain_signal(targets.sig_fd) {
+      log::info("nitpk", "received shutdown signal");
+      srv.running = false;
+    }
+  } else {
+    targets.reload.handle(targets.compositor.active, tag);
   }
 }
 
@@ -146,7 +153,7 @@ fn dispatch_events<B, R, OnWindow, Drain>(
   while srv.running {
     let polled = reactor::poll_and_dispatch(srv, rx, tx, state, rt, after_tick, Drain, OnWindow) {
       tag,
-      _ => handle_signal(srv, targets.sig_fd, tag)
+      _ => srv.handle_user_fd(targets, tag)
     };
 
     guard polled else { return false; }
@@ -267,6 +274,10 @@ fn run_session<B, R>(
   var pixels = slice_pool<u8> {};
   var state = wayland::State {};
 
+  var reload = config::Reload {};
+  defer reload.stop();
+  guard reload.prepare(compositor.active, opts.config_path) else { return false; }
+
   let bcfg = opts.backend_config();
   const if same<B, backend::Nested> {
     state.enable_seat("nested");
@@ -300,6 +311,7 @@ fn run_session<B, R>(
       log::error("nitpk", "failed to register shutdown signalfd");
       return false;
     }
+    guard reload.start(srv) else { return false; }
     guard backend::open(b, renderer, srv, state, bcfg) else { return false; }
 
     var targets = LoopTargets<B, R> {
@@ -307,6 +319,7 @@ fn run_session<B, R>(
       renderer: renderer,
       compositor: compositor,
       sig_fd: sig_fd,
+      reload: reload,
     };
 
     srv.serve_opened_session(rx, tx, state, targets, signal_ready(ready_fd, opts.socket_name))
@@ -351,6 +364,10 @@ fn run_compositor(opts: const cli::Options&) -> bool {
 fn run() {
   var opts = cli::Options {};
   let argv = args();
+  if argv.len >= 2 && argv[1] == "config" {
+    exit(if config::command(argv) { 0 } else { 1 });
+    return;
+  }
 
   // if CLI arguments are invalid, print usage to stderr and exit with status 1
   guard cli::parse(argv, opts) else {
@@ -361,6 +378,17 @@ fn run() {
   }
 
   opts.apply_env();
+  if opts.config_path.len == 0 {
+    var path: u8[>..] = [];
+    if env("NITPK_CONFIG", path) {
+      guard path.len < config::MAX_PATH else {
+        write_stderr("NITPK_CONFIG path too long\n");
+        exit(1);
+        return;
+      }
+      opts.config_path.append(path);
+    }
+  }
 
   log::start_clock();
   log::set_level(opts.log_level);
