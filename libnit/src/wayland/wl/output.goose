@@ -29,7 +29,7 @@ fn set_output_metadata(state: State&, make: const u8[:], model: const u8[:]) {
 }
 
 // Sends a complete logical output description. Physical size and refresh are unknown.
-fn describe_output(srv: server::Server&, output: const OutputState&, id: u32, version: u32) {
+fn describe_output(srv: server::Server&, output: const OutputState&, id: u32, version: u32, initial: bool) {
   let make = if output.make.len > 0 { output.make[..] } else { "Wayland" };
   let model = if output.model.len > 0 { output.model[..] } else { "Nested" };
 
@@ -37,6 +37,22 @@ fn describe_output(srv: server::Server&, output: const OutputState&, id: u32, ve
   wl::send_output_mode(srv.out_buf, id, wl::OUTPUT_MODE_CURRENT, output.width, output.height, 0);
 
   if version >= wl::OUTPUT_EVT_SCALE_SINCE { wl::send_output_scale(srv.out_buf, id, OUTPUT_SCALE); }
+
+  // name is immutable and must be sent exactly once per binding
+  if initial && version >= wl::OUTPUT_EVT_NAME_SINCE {
+    var name: u8[..16] = [];
+    name.append("WL-");
+    format(name, output.name - FIRST_OUTPUT + 1);
+
+    var description: u8[..MAX_OUTPUT_META * 2 + 1] = [];
+    description.append(make);
+    description.push(' ');
+    description.append(model);
+
+    wl::send_output_name(srv.out_buf, id, name);
+    wl::send_output_description(srv.out_buf, id, description);
+  }
+
   if version >= wl::OUTPUT_EVT_DONE_SINCE { wl::send_output_done(srv.out_buf, id); }
 }
 
@@ -55,7 +71,7 @@ fn bind_output(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: C
   let obj = server::Object.Output { gen: output.name };
   guard srv.bind_object(tx, call.client_slot, id, obj, version);
 
-  srv.describe_output(output, id, version);
+  srv.describe_output(output, id, version, true);
   var next = state.desktop.stack.first;
   while next.is_set() {
     let handle = next;
@@ -150,7 +166,7 @@ fn notify_client_output(
       },
       Output bound => {
         if change == OutputChange.Resized && bound.gen == output.name {
-          srv.describe_output(output, id, entry.version);
+          srv.describe_output(output, id, entry.version, false);
         }
       },
       _ => {},

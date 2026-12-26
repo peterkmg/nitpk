@@ -301,7 +301,12 @@ fn req_keyboard_release(out: u8[>..]&, obj_id: u32) -> bool {
   wire::finish_msg(out, start)
 }
 
-// wl_output client requests (up to v2)
+// wl_output client requests (up to v4)
+fn req_output_release(out: u8[>..]&, obj_id: u32) -> bool {
+  let start = wire::begin_msg(out, obj_id, wl::OUTPUT_REQ_RELEASE);
+  wire::finish_msg(out, start)
+}
+
 // wl_region client requests (up to v6)
 fn req_region_destroy(out: u8[>..]&, obj_id: u32) -> bool {
   let start = wire::begin_msg(out, obj_id, wl::REGION_REQ_DESTROY);

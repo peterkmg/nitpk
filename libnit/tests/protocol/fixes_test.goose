@@ -240,6 +240,40 @@ fn test_ack_global_remove_late_bind_and_retirement(t: goosetest::Test&) {
   harness::close_session(t, srv, rx, tx, state, a);
 }
 
+// A late binding is inert but still has its negotiated request version.
+fn test_removed_output_release_versions(t: goosetest::Test&) {
+  for i in 4 {
+    var srv = server::Server {};
+    var rx = slice_pool<u8> {};
+    var tx = slice_pool<u8> {};
+    var state = wayland::State {};
+    var s = harness::Session {};
+    harness::open_session(t, srv, rx, tx, state, s);
+    defer wayland::disconnect_client(srv, rx, tx, state, s.slot);
+
+    let name = wayland::FIRST_OUTPUT;
+    wayland::report_output(srv, tx, state, name, 800, 600);
+    wayland::report_output(srv, tx, state, name, 0, 0);
+    let id = s.alloc_id();
+    let version = (i + 1) as u32;
+    wl_req::req_registry_bind(s.req, s.registry, name, wl::OUTPUT_INTERFACE, version, id);
+    t.assert_true(harness::sync(srv, rx, tx, state, s));
+    s.clear_events();
+
+    wl_req::req_output_release(s.req, id);
+    t.assert_true(harness::flush(srv, rx, tx, state, s));
+    if version < 3 {
+      harness::assert_error(t, srv, s, id, wl::DISPLAY_ERROR_INVALID_METHOD);
+    } else {
+      t.assert_false(s.has_error);
+      t.assert_eq(1, s.deleted_ids.len);
+      t.assert_eq(id, s.deleted_ids[0]);
+      t.assert_true(srv.lookup_object(s.slot, id) == null);
+    }
+    harness::close_session(t, srv, rx, tx, state, s);
+  }
+}
+
 fn test_ack_global_remove_rejects_invalid(t: goosetest::Test&) {
   var srv = server::Server {};
   var rx = slice_pool<u8> {};

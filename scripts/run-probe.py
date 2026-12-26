@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import socket
@@ -312,6 +313,18 @@ def check_nested_frames(trace):
             raise RuntimeError(f"incomplete frame retirement: {event}")
 
 
+def check_nested_output(child, width):
+    """Check the child output through libwayland at bind and after a parent resize."""
+    info = subprocess.check_output(["wayland-info", "-i", "wl_output"], env=child, timeout=5, text=True)
+    expected = [r"interface: 'wl_output',\s+version:\s*4,", r"\bname: '?WL-1'?\s*$",
+                r"description: '?Wayland Nested'?\s*$",
+                rf"width: {width} px", r"scale: 1"]
+    for pattern in expected:
+        if not re.search(pattern, info, re.MULTILINE):
+            raise RuntimeError(f"missing {pattern!r} in nested output: {info}")
+    print(f"PASS: wayland-info wl_output v4 WL-1 Wayland Nested at {width} px", flush=True)
+
+
 def run_nested(server, client, root, parent_name="labwc"):
     """Resize a real parent, suspend its dispatch, then lose it with a queued frame."""
     log = root / "nested.log"
@@ -335,10 +348,12 @@ def run_nested(server, client, root, parent_name="labwc"):
                     time.sleep(0.02)
                 raise RuntimeError(f"no successful present at width {width}")
 
+            child = {**env, "WAYLAND_DISPLAY": "wayland-nitpk"}
             wait_present(800)
+            check_nested_output(child, 800)
             resize_parent(980, 700)
             wait_present(980)
-            child = {**env, "WAYLAND_DISPLAY": "wayland-nitpk"}
+            check_nested_output(child, 980)
             with subprocess.Popen([client, "motion", "24"], env=child) as motion:
                 try:
                     deadline = time.monotonic() + 5

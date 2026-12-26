@@ -1404,9 +1404,9 @@ fn send_keyboard_repeat_info(out: u8[>..]&, obj_id: u32, rate: i32, delay: i32) 
   wire::finish_msg(out, start)
 }
 
-// wl_output (implemented up to v2)
+// wl_output (implemented up to v4)
 const OUTPUT_INTERFACE = "wl_output";
-const OUTPUT_VERSION: u32 = 2;
+const OUTPUT_VERSION: u32 = 4;
 const OUTPUT_SUBPIXEL_UNKNOWN: u32 = 0;
 const OUTPUT_SUBPIXEL_NONE: u32 = 1;
 const OUTPUT_SUBPIXEL_HORIZONTAL_RGB: u32 = 2;
@@ -1423,6 +1423,8 @@ const OUTPUT_TRANSFORM_FLIPPED_180: u32 = 6;
 const OUTPUT_TRANSFORM_FLIPPED_270: u32 = 7;
 const OUTPUT_MODE_CURRENT: u32 = 1;
 const OUTPUT_MODE_PREFERRED: u32 = 2;
+const OUTPUT_REQ_RELEASE: u16 = 0;
+const OUTPUT_REQ_RELEASE_SINCE: u32 = 3;
 const OUTPUT_EVT_GEOMETRY: u16 = 0;
 const OUTPUT_EVT_GEOMETRY_SINCE: u32 = 1;
 const OUTPUT_EVT_MODE: u16 = 1;
@@ -1431,6 +1433,25 @@ const OUTPUT_EVT_DONE: u16 = 2;
 const OUTPUT_EVT_DONE_SINCE: u32 = 2;
 const OUTPUT_EVT_SCALE: u16 = 3;
 const OUTPUT_EVT_SCALE_SINCE: u32 = 2;
+const OUTPUT_EVT_NAME: u16 = 4;
+const OUTPUT_EVT_NAME_SINCE: u32 = 4;
+const OUTPUT_EVT_DESCRIPTION: u16 = 5;
+const OUTPUT_EVT_DESCRIPTION_SINCE: u32 = 4;
+
+fn output_request_spec(opcode: u16, version: u32) -> wire::RequestSpec {
+  match opcode {
+    OUTPUT_REQ_RELEASE => if version >= 3 {
+      wire::RequestSpec { valid: true, since: 3, fds: 0 }
+    } else {
+      wire::RequestSpec {}
+    },
+    _ => wire::RequestSpec {},
+  }
+}
+
+fn decode_output_release(r: binary::Reader&) -> bool {
+  wire::expect_empty(r)
+}
 
 fn send_output_geometry(
   out: u8[>..]&,
@@ -1473,6 +1494,18 @@ fn send_output_done(out: u8[>..]&, obj_id: u32) -> bool {
 fn send_output_scale(out: u8[>..]&, obj_id: u32, factor: i32) -> bool {
   let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_SCALE);
   binary::write_i32le(out, factor);
+  wire::finish_msg(out, start)
+}
+
+fn send_output_name(out: u8[>..]&, obj_id: u32, name: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_NAME);
+  wire::write_string(out, name);
+  wire::finish_msg(out, start)
+}
+
+fn send_output_description(out: u8[>..]&, obj_id: u32, description: const u8[:]) -> bool {
+  let start = wire::begin_msg(out, obj_id, OUTPUT_EVT_DESCRIPTION);
+  wire::write_string(out, description);
   wire::finish_msg(out, start)
 }
 

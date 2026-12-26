@@ -508,7 +508,7 @@ def generate_all(check: bool = False) -> list[Path]:
         "wl_compositor": 6,
         "wl_shm": 3,
         "wl_shm_pool": 3,
-        "wl_output": 2,
+        "wl_output": 4,
         "wl_seat": 5,
         "wl_pointer": 5,
         "wl_keyboard": 5,

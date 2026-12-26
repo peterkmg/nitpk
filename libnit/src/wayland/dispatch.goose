@@ -71,7 +71,7 @@ fn request_spec(obj: server::Object, opcode: u16, version: u32) -> wire::Request
     Pointer _ => wl::pointer_request_spec(opcode, version),
     Keyboard _ => wl::keyboard_request_spec(opcode, version),
     Fixes => wl::fixes_request_spec(opcode, version),
-    Output _ => wire::RequestSpec {},
+    Output _ => wl::output_request_spec(opcode, version),
     Callback => wire::RequestSpec {},
     Compositor => wl::compositor_request_spec(opcode, version),
     Shm => wl::shm_request_spec(opcode, version),
@@ -183,7 +183,11 @@ fn dispatch_request<OnWindow>(
       DispatchResult.Ok
     },
     Fixes => { srv.dispatch_fixes(tx, state, call, reader) },
-    Output _ => { DispatchResult.BadOpcode },
+    Output _ => {
+      guard wl::decode_output_release(reader) else { return srv.finish_dispatch(tx, call, DispatchResult.BadArgs); }
+      srv.destroy_object(tx, call.client_slot, call.obj_id, true);
+      DispatchResult.Ok
+    },
     Callback => { DispatchResult.BadOpcode },
     Compositor => { srv.dispatch_compositor(tx, state, call, reader) },
     Shm => { srv.dispatch_shm(tx, state, call, reader) },

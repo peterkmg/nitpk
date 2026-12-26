@@ -46,11 +46,15 @@ fn exchange(
 }
 
 // Stage the expected immutable metadata and current mode batch.
-fn description(out: u8[>..]&, id: u32, version: u32, width: i32, height: i32) {
+fn description(out: u8[>..]&, id: u32, version: u32, width: i32, height: i32, name: const u8[:] = "WL-1") {
   wl::send_output_geometry(out, id, 0, 0, 0, 0, 0, "Wayland", "Nested", 0);
   wl::send_output_mode(out, id, 1, width, height, 0);
   if version >= 2 {
     wl::send_output_scale(out, id, 1);
+    if version >= 4 && name.len > 0 {
+      wl::send_output_name(out, id, name);
+      wl::send_output_description(out, id, "Wayland Nested");
+    }
     wl::send_output_done(out, id);
   }
 }
@@ -101,7 +105,7 @@ fn test_surface_preferences(t: goosetest::Test&) {
 }
 
 fn test_output_membership(t: goosetest::Test&) {
-  for i in 2 {
+  for i in 4 {
     let version = (i + 1) as u32;
     var srv = server::Server {};
     srv.allow_client_fds = true;
@@ -117,7 +121,7 @@ fn test_output_membership(t: goosetest::Test&) {
     var events: u8[>..] = [];
     let name = wayland::FIRST_OUTPUT;
     wayland::report_output(srv, tx, state, name, 4, 3);
-    wl::send_registry_global(events, s.registry, name, "wl_output", 2);
+    wl::send_registry_global(events, s.registry, name, "wl_output", 4);
     t.assert_true(srv.exchange(rx, tx, state, s, events));
 
     let ids = harness::map_toplevel(t, srv, rx, tx, state, s);
@@ -139,7 +143,7 @@ fn test_output_membership(t: goosetest::Test&) {
 
     wayland::report_output(srv, tx, state, name, 5, 3);
     wayland::report_output(srv, tx, state, name, 5, 3);
-    description(events, id, version, 5, 3);
+    description(events, id, version, 5, 3, "");
     wl::send_surface_enter(events, surface, id);
     t.assert_true(srv.exchange(rx, tx, state, s, events));
 
@@ -170,15 +174,20 @@ fn test_output_generation_and_resource_retirement(t: goosetest::Test&) {
   let old = s.alloc_id();
   let removed = s.alloc_id();
   for id in [old, removed] {
-    wl_req::req_registry_bind(s.req, s.registry, name, "wl_output", 2, id);
-    description(events, id, 2, 8, 6);
+    wl_req::req_registry_bind(s.req, s.registry, name, "wl_output", 4, id);
+    description(events, id, 4, 8, 6);
     wl::send_surface_enter(events, ids.wl_id, id);
   }
   t.assert_true(srv.exchange(rx, tx, state, s, events));
 
-  // v1/v2 have no release request. Retire a server resource directly and reuse its ID.
-  srv.destroy_object(tx, s.slot, removed, true);
+  // release one binding, keep the other live through resize and removal
+  wl_req::req_output_release(s.req, removed);
   wl::send_display_delete_id(events, wire::DISPLAY_ID, removed);
+  t.assert_true(srv.exchange(rx, tx, state, s, events));
+  wayland::report_output(srv, tx, state, name, 9, 6);
+  description(events, old, 4, 9, 6, "");
+  t.assert_true(srv.exchange(rx, tx, state, s, events));
+
   wayland::report_output(srv, tx, state, name, 0, 0);
   wl::send_surface_leave(events, ids.wl_id, old);
   wl::send_registry_global_remove(events, s.registry, name);
@@ -190,14 +199,16 @@ fn test_output_generation_and_resource_retirement(t: goosetest::Test&) {
   wayland::report_output(srv, tx, state, name + 1, 12, 8);
   wayland::report_output(srv, tx, state, name, 0, 0);
   wayland::report_output(srv, tx, state, name, 1, 1);
-  wl::send_registry_global(events, s.registry, name + 1, "wl_output", 2);
-  wl_req::req_registry_bind(s.req, s.registry, name + 1, "wl_output", 1, removed);
-  description(events, removed, 1, 12, 8);
+  wl::send_registry_global(events, s.registry, name + 1, "wl_output", 4);
+  wl_req::req_registry_bind(s.req, s.registry, name + 1, "wl_output", 4, removed);
+  description(events, removed, 4, 12, 8, "WL-2");
   wl::send_surface_enter(events, ids.wl_id, removed);
   t.assert_true(srv.exchange(rx, tx, state, s, events));
 
   wayland::report_output(srv, tx, state, name + 1, 13, 9);
-  description(events, removed, 1, 13, 9);
+  description(events, removed, 4, 13, 9, "");
+  wl_req::req_output_release(s.req, old);
+  wl::send_display_delete_id(events, wire::DISPLAY_ID, old);
   t.assert_true(srv.exchange(rx, tx, state, s, events));
 
   // while tombstoned on s.registry, a late bind creates an inert output; after ack_global_remove it is rejected
