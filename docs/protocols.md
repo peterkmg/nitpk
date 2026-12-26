@@ -1,13 +1,17 @@
 # Wayland Protocol Support Matrix
 
-Protocol support status for `nitpk`, tracked against upstream definitions from [wayland-db](https://github.com/mahkoh/wayland-db). Versions are shown as `implemented / upstream`..
+Versions give the highest advertised global version followed by the upstream version in [wayland-db](https://github.com/mahkoh/wayland-db). Partial entries describe the remaining gaps. A dash means the global is absent.
+
+Headless, offscreen and nested sessions advertise the same globals except for `wl_shm` (offscreen and nested) and `wl_output` and `wl_seat` (nested only). The shell advertises decoration support in all three modes. Clipboard transfer needs the nested seat.
+
+Run `just test-globals` to compare all three registries with this table and exercise the advertised bind versions. The check requires Vulkan, headless labwc and `wayland-info`.
 
 | Protocol                                        | Type         | Version   | Status                | Comment                                                                                                                             |
 | ----------------------------------------------- | ------------ | --------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `wl_compositor`                                 | core         | 6 / 7     | partially implemented | v1-v4 attach displacement, v5 commit-time offset and v6 preferred scale and transform. v7 `get_release` remains pending.               |
+| `wl_compositor`                                 | core         | 6 / 7     | partially implemented | v1-v4 attach displacement, v5 commit-time offset and v6 preferred scale and transform. v7 compositor release and surface `get_release` remain pending.               |
 | `wl_shm`                                        | core         | 3 / 3     | implemented           | Nested and offscreen Vulkan only. ARGB8888 and XRGB8888. Tested v1 through v3, including release and pool errors.                    |
 | `wl_data_device_manager`                        | core         | 2 / 4     | partially implemented | v1-v2 lifetimes and release gating. Nested clipboard offers follow keyboard focus with serial checks and direct FD transfer. Drag-and-drop transfer and v3-v4 remain pending. |
-| `wl_output`                                     | core         | 4 / 4     | implemented           | Nested only. v1 geometry, mode and surface crossings, v2 scale and done, v3 release, v4 stable name and description.                 |
+| `wl_output`                                     | core         | 4 / 4     | implemented           | Nested only. v1 geometry, mode and surface crossings, v2 integer ceiling scale and done, v3 release, v4 stable name and description.                 |
 | `wl_seat`                                       | core         | 5 / 11    | partially implemented | Nested only. Tested v1-v5 pointer and keyboard. No touch or cursor image forwarding. Stage 4 adds v6-v9, Stage 5 adds warp.         |
 | `wl_subcompositor`                              | core         | 1 / 1     | implemented           | Advertised v1 in all modes. Tested synchronized and desynchronized trees, stacking, offsets, parent unmap/loss, role/cycle errors, hit tests and composited pixels. |
 | `wl_fixes`                                      | core         | 2 / 2     | implemented           | Advertised v2 in all modes. Tested v1-v2 `destroy`, `destroy_registry`, and `ack_global_remove` with per-registry tombstones.       |
@@ -48,7 +52,7 @@ Protocol support status for `nitpk`, tracked against upstream definitions from [
 | `xdg-toplevel-drag-v1`                          | staging      | - / 1     | not considered        |                                                                                                                                     |
 | `xdg-toplevel-icon-v1`                          | staging      | - / 1     | not considered        |                                                                                                                                     |
 | `xdg-toplevel-tag-v1`                           | staging      | - / 1     | not considered        |                                                                                                                                     |
-| `xdg-decoration-unstable-v1`                    | unstable     | 2 / 2     | implemented           | v1 initial and v2 late negotiation. Plain server frames switch on acknowledged commits.                                                                 |
+| `xdg-decoration-unstable-v1`                    | unstable     | 2 / 2     | implemented           | v1 initial and v2 late negotiation on xdg toplevels. Plain server frames switch on acknowledged commits.                                                                 |
 | `idle-inhibit-unstable-v1`                      | unstable     | - / 1     | planned               | Stage 5: prevent idle blanking for fullscreen games and media.                                                                      |
 | `keyboard-shortcuts-inhibit-unstable-v1`        | unstable     | - / 1     | planned               | Stage 5: opt-in shortcut inhibition for games and VMs with escape chord.                                                            |
 | `pointer-constraints-unstable-v1`               | unstable     | - / 1     | planned               | Stage 5: pointer lock and confinement.                                                                                              |

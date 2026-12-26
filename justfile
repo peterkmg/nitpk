@@ -45,6 +45,10 @@ test-nitpk:
 test-vulkan: _parent-protocol _shaders
     goosetest test --project libnit --target vulkan --no-coverage
 
+# Compare every shipped registry with the public matrix and check bind and request gates.
+test-globals: build
+    python3 -B scripts/check_globals.py build/nitpk
+
 # Exercise the Wayland swapchain under an isolated headless labwc output.
 test-nested:
     python3 scripts/run-probe.py nested

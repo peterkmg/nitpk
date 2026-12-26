@@ -560,11 +560,15 @@ class WaylandClient:
             self.pump(min(0.05, rem))
         return (time.monotonic() - t0) * 1000.0
 
-    def bind_core(self) -> tuple[int, int, int]:
+    def get_registry(self) -> int:
         reg = self.alloc_id()
         self._registry_ids.add(reg)
         self.send(pack_msg(WL_DISPLAY_ID, WL_DISPLAY_GET_REGISTRY, struct.pack("<I", reg)))
         self.sync()
+        return reg
+
+    def bind_core(self) -> tuple[int, int, int]:
+        reg = self.get_registry()
         comp_id = self.alloc_id()
         shm_id = self.alloc_id()
         wm_id = self.alloc_id()
@@ -683,7 +687,7 @@ class CompositorSession:
 @contextlib.contextmanager
 def open_compositor(
     bin_path: str,
-    size: str,
+    size: str | None,
     tmp: str,
     sock_name: str,
     validate: bool,
@@ -702,16 +706,12 @@ def open_compositor(
             env["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
             env["VK_KHRONOS_VALIDATION_VALIDATE_SYNC"] = "true"
             env["VK_KHRONOS_VALIDATION_REPORT_FLAGS"] = "error,warn"
+        cmd = [bin_path, "--socket", sock_name]
         if nested_parent:
-            cmd = [
-                bin_path, "--socket", sock_name, "--nested", nested_parent,
-                "--ready-fd", str(w_fd), "--trace-frames", "--log-stats",
-            ]
-        else:
-            cmd = [
-                bin_path, "--socket", sock_name, "--offscreen", size,
-                "--ready-fd", str(w_fd), "--trace-frames", "--log-stats",
-            ]
+            cmd.extend(["--nested", nested_parent])
+        elif size is not None:
+            cmd.extend(["--offscreen", size])
+        cmd.extend(["--ready-fd", str(w_fd), "--trace-frames", "--log-stats"])
         with open(out_path, "wb") as out_f, open(err_path, "wb") as err_f:
             proc = subprocess.Popen(cmd, pass_fds=(w_fd,), env=env, stdout=out_f, stderr=err_f)
         os.close(w_fd)

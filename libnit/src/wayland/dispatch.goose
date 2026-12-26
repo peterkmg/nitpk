@@ -181,7 +181,7 @@ fn dispatch_request<OnWindow>(
   };
 
   guard entry.obj.request_spec(hdr.opcode, entry.version).valid else {
-    post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interfacen");
+    post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_METHOD, "unknown opcode for interface");
     return server::FrameDispatch.Consumed;
   }
 
