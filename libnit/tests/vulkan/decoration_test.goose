@@ -43,7 +43,7 @@ fn check_frame(t: goosetest::Test&, scale: i32) {
   var out = render::Renderer {};
   t.assert_true(backend::open_offscreen(device, out, state, 1280, 960));
   defer device.close_renderer(out, -1, state);
-  out.scale120 = scale;
+  wayland::set_output_scale(srv, tx, state, scale as u32);
   var display = stack_test::Display {};
   display.device .= device;
   display.out .= out;

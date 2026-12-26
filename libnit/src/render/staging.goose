@@ -212,10 +212,7 @@ fn upload_damage(
     && next.commit - prev.commit == 1;
   guard consecutive else { return geom::Rect {}; }
 
-  let identity = next.mapping.scale == 1
-    && next.mapping.transform == 0
-    && prev.mapping.scale == 1
-    && prev.mapping.transform == 0;
+  let identity = next.mapping.identity_sampling(next.pixels) && prev.mapping.identity_sampling(prev.pixels);
   guard identity else { return geom::Rect {}; }
 
   if img.damage_area.width > 0 { return img.damage_area; }

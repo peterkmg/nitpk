@@ -13,6 +13,8 @@ import goosetest;
 import native.linux;
 import src.io.span;
 import src.proto.decoration;
+import src.proto.fractional;
+import src.proto.viewport;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 import src.server.client;
@@ -35,6 +37,7 @@ enum TrackKind {
   XdgSurface,
   Toplevel,
   Decoration,
+  FractionalScale,
   Popup,
   Seat,
   Pointer,
@@ -58,6 +61,8 @@ struct GlobalEvent {
   is_fixes: bool,
   is_subcompositor: bool,
   is_data_device_manager: bool,
+  is_viewporter: bool,
+  is_fractional: bool,
 }
 
 // Decoded `xdg_surface.configure` event fields.
@@ -105,6 +110,7 @@ root struct Session {
   done_timestamps: u32[>..] = [],
   globals: GlobalEvent[>..] = [],
   removed_globals: u32[>..] = [],
+  scales: u32[>..] = [],
   decoration_modes: u32[>..] = [],
   xdg_configures: XdgConfigureEvent[>..] = [],
   toplevel_configures: ToplevelConfigureEvent[>..] = [],
@@ -190,6 +196,7 @@ fn clear_events(session: Session&) {
   session.done_timestamps.clear();
   session.globals.clear();
   session.removed_globals.clear();
+  session.scales.clear();
   session.decoration_modes.clear();
   session.xdg_configures.clear();
   session.toplevel_configures.clear();

@@ -42,6 +42,8 @@ fn schema() {
   buf.append("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",");
   buf.append("\"type\":\"object\",\"additionalProperties\":false,\"properties\":{");
   buf.append("\"include\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"^[^/]\"}},");
+  buf.append("\"output\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"scale120\"],");
+  buf.append("\"properties\":{\"scale120\":{\"type\":\"integer\",\"minimum\":120,\"maximum\":480,\"default\":120}}},");
   buf.append("\"decoration\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"border_width\"],");
   buf.append("\"properties\":{\"border_width\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":");
   json::format_int(buf, MAX_BORDER);

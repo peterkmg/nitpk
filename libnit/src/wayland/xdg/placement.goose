@@ -73,13 +73,13 @@ fn popup_bounds(state: State&, popup: XdgPopup&) -> geom::Rect {
   let left, width = constrain_axis(x, fx, rules.width, Axis {
     parent: win.geometry.width,
     origin: win.anchor_x + surface.offset_x,
-    extent: state.output.width
+    extent: state.output.logical_extent().width
   }, flags);
 
   let top, height = constrain_axis(y, fy, rules.height, Axis {
     parent: win.geometry.height,
     origin: win.anchor_y + surface.offset_y,
-    extent: state.output.height
+    extent: state.output.logical_extent().height
   }, flags >> 1);
 
   return geom::Rect { x: left, y: top, width: width, height: height };

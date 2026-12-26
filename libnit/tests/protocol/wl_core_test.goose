@@ -28,13 +28,15 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   s.registry = s.alloc_id();
   wl_req::req_display_get_registry(s.req, wire::DISPLAY_ID, s.registry);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
-  t.assert_eq(5, s.globals.len);
+  t.assert_eq(7, s.globals.len);
 
   var saw_compositor = false;
   var saw_wm_base = false;
   var saw_fixes = false;
   var saw_subcompositor = false;
   var saw_data_device_manager = false;
+  var saw_viewporter = false;
+  var saw_fractional = false;
   for g in s.globals {
     if g.is_compositor {
       t.assert_eq(wayland::GLOBAL_COMPOSITOR, g.name);
@@ -56,6 +58,10 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
       t.assert_eq(wayland::GLOBAL_DATA_DEVICE_MANAGER, g.name);
       t.assert_eq(wl::DATA_DEVICE_MANAGER_VERSION, g.version);
       saw_data_device_manager = true;
+    } else if g.is_viewporter {
+      saw_viewporter = g.name == wayland::GLOBAL_VIEWPORTER && g.version == 1;
+    } else if g.is_fractional {
+      saw_fractional = g.name == wayland::GLOBAL_FRACTIONAL && g.version == 1;
     }
   }
   t.assert_true(saw_compositor);
@@ -63,6 +69,7 @@ fn test_display_sync_and_registry_globals(t: goosetest::Test&) {
   t.assert_true(saw_fixes);
   t.assert_true(saw_subcompositor);
   t.assert_true(saw_data_device_manager);
+  t.assert_true(saw_viewporter && saw_fractional);
   harness::close_session(t, srv, rx, tx, state, s);
 }
 

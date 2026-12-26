@@ -358,8 +358,7 @@ inline fn can_submit_dma(
     && frame.snapshot.frame.outer.width == 0
     && out.scale120 == scene::SCALE_DENOM
     && target.retained_transfer
-    && mapping.scale == 1
-    && mapping.transform == 0
+    && mapping.identity_sampling(frame.snapshot.pixels)
     && device.dma != 0
     && frame.covers_target
     && frame.direct_opaque

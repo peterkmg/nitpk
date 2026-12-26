@@ -11,6 +11,8 @@ const GLOBAL_SEAT: u32 = 5;
 const GLOBAL_SUBCOMPOSITOR: u32 = 6;
 const GLOBAL_DATA_DEVICE_MANAGER: u32 = 7;
 const GLOBAL_DECORATION: u32 = 8;
+const GLOBAL_VIEWPORTER: u32 = 9;
+const GLOBAL_FRACTIONAL: u32 = 10;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 fn can_bind_shm(srv: server::Server&, state: State&) -> bool {
@@ -26,6 +28,8 @@ inline fn global_iface(name: u32) -> const u8[:] {
     GLOBAL_FIXES => wl::FIXES_INTERFACE,
     GLOBAL_SUBCOMPOSITOR => wl::SUBCOMPOSITOR_INTERFACE,
     GLOBAL_DATA_DEVICE_MANAGER => wl::DATA_DEVICE_MANAGER_INTERFACE,
+    GLOBAL_VIEWPORTER => view::VIEWPORTER_INTERFACE,
+    GLOBAL_FRACTIONAL => frac::FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
     GLOBAL_DECORATION => decor::DECORATION_MANAGER_V1_INTERFACE,
     GLOBAL_SEAT => wl::SEAT_INTERFACE,
     _ => "",
@@ -41,6 +45,8 @@ inline fn global_version(srv: server::Server&, state: State&, name: u32) -> u32 
     GLOBAL_FIXES => wl::FIXES_VERSION,
     GLOBAL_SUBCOMPOSITOR => wl::SUBCOMPOSITOR_VERSION,
     GLOBAL_DATA_DEVICE_MANAGER => wl::DATA_DEVICE_MANAGER_VERSION,
+    GLOBAL_VIEWPORTER => view::VIEWPORTER_VERSION,
+    GLOBAL_FRACTIONAL => frac::FRACTIONAL_SCALE_MANAGER_V1_VERSION,
     GLOBAL_DECORATION => if state.frame_style.title > 0 { decor::DECORATION_MANAGER_V1_VERSION } else { 0 },
     GLOBAL_SEAT => if state.seat.enabled { wl::SEAT_VERSION } else { 0 },
     _ => 0,
@@ -65,7 +71,9 @@ fn advertise_globals(srv: server::Server&, tx: slice_pool<u8>&, client_slot: i32
     GLOBAL_SUBCOMPOSITOR,
     GLOBAL_DATA_DEVICE_MANAGER,
     GLOBAL_SEAT,
-    GLOBAL_DECORATION
+    GLOBAL_DECORATION,
+    GLOBAL_VIEWPORTER,
+    GLOBAL_FRACTIONAL
   ] {
     let version = srv.global_version(state, Name);
     if version != 0 {
@@ -190,6 +198,8 @@ fn bind_stateless_global(
     Compositor => wl::COMPOSITOR_INTERFACE,
     Fixes => wl::FIXES_INTERFACE,
     Subcompositor => wl::SUBCOMPOSITOR_INTERFACE,
+    Viewporter => view::VIEWPORTER_INTERFACE,
+    FractionalManager => frac::FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
     DecorationManager => decor::DECORATION_MANAGER_V1_INTERFACE,
     DataDeviceManager => wl::DATA_DEVICE_MANAGER_INTERFACE,
     _ => "",
@@ -216,6 +226,8 @@ inline fn global_object(name: u32) -> server::Object {
     GLOBAL_COMPOSITOR => server::Object.Compositor,
     GLOBAL_FIXES => server::Object.Fixes,
     GLOBAL_SUBCOMPOSITOR => server::Object.Subcompositor,
+    GLOBAL_VIEWPORTER => server::Object.Viewporter,
+    GLOBAL_FRACTIONAL => server::Object.FractionalManager,
     GLOBAL_DECORATION => server::Object.DecorationManager,
     _ => server::Object.DataDeviceManager,
   };
@@ -282,7 +294,9 @@ fn dispatch_registry(
       GLOBAL_FIXES,
       GLOBAL_SUBCOMPOSITOR,
       GLOBAL_DATA_DEVICE_MANAGER,
-      GLOBAL_DECORATION
+      GLOBAL_DECORATION,
+      GLOBAL_VIEWPORTER,
+      GLOBAL_FRACTIONAL
     ] {
       Name => srv.bind_stateless_global(tx, call, req, global_object(Name), srv.global_version(state, Name)),
     },

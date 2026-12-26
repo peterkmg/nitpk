@@ -40,6 +40,7 @@ fn latch_frame(
   state: wayland::State&,
   frame: Frame&,
 ) -> LatchStatus {
+  out.scale120 = state.output.scale120 as i32;
   let pending .= out.pending();
 
   if log::frame_trace_enabled() {
@@ -257,6 +258,7 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
       bounds: snap.bounds,
       clip: snap.bounds,
       frame: snap.frame,
+      sample: snap.sample_rect(),
       transform: snap.mapping.transform,
     });
   }

@@ -103,6 +103,21 @@ fn add_rule(out: Candidate&, table: const toml::Node&) -> bool {
 
 fn apply_field(loader: Loader&, out: Candidate&, field: const toml::Node&) -> bool {
   out.locate(field);
+  if field.key == "output" {
+    guard field.kind == toml::TABLE && field.count == 1 else { return out.fail("expected scale120"); }
+
+    let scale = field.child(0);
+    out.locate(scale);
+    guard scale.key == "scale120" && scale.kind == toml::INTEGER else {
+      return out.fail("expected integer scale120");
+    }
+
+    let value = toml::integer(scale.raw[0]);
+    guard value >= 120 && value <= 480 else { return out.fail("scale120 out of range"); }
+    out.settings.scale120 = value as u32;
+    return true;
+  }
+
   if field.key == "decoration" {
     guard field.kind == toml::TABLE && field.count == 1 else { return out.fail("expected border_width"); }
 

@@ -277,8 +277,8 @@ fn receive_input<OnInput>(
     parent::POINTER_ENTER,
     parent::MOTION => {
       OnInput(srv, tx, state, backend::InputEvent.PointerMotion {
-        x: binary::u32le(packet, 8) as! i32,
-        y: binary::u32le(packet, 12) as! i32,
+        x: state.output.to_logical(binary::u32le(packet, 8) as! i32),
+        y: state.output.to_logical(binary::u32le(packet, 12) as! i32),
         time: binary::u32le(packet, 4),
         enter: kind == parent::POINTER_ENTER,
       });

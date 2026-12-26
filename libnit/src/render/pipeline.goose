@@ -8,7 +8,7 @@ import src.wayland.state;
 
 namespace vk = vulkan;
 
-const QUAD_BYTES: u32 = 20;
+const QUAD_BYTES: u32 = 36;
 const SAMPLED = ImageSpec {
   format: vk::FORMAT_BGRA8_UNORM,
   usage: vk::IMAGE_SAMPLED | vk::IMAGE_TRANSFER_DST,
@@ -24,12 +24,31 @@ struct QuadPipeline {
   max_height: u32 = 0,
 }
 
+// Normalized source coordinates before undoing the buffer transform.
+struct SampleRect {
+  x: f32 = 0.0,
+  y: f32 = 0.0,
+  width: f32 = 1.0,
+  height: f32 = 1.0,
+}
+
+fn sample_rect(snap: const scene::Snapshot&) -> SampleRect {
+  let src = snap.mapping.source;
+  if src.width == 0 { return SampleRect {}; }
+
+  let size = snap.mapping.transformed_size(snap.pixels);
+  let sx: f32 = 1.0 / (256.0 * size.width);
+  let sy: f32 = 1.0 / (256.0 * size.height);
+  return SampleRect { x: src.x * sx, y: src.y * sy, width: src.width * sx, height: src.height * sy };
+}
+
 // A borrowed sampled layer with its original texture mapping and output-space clip.
 struct Quad {
   frame: wayland::DecorationSnapshot = wayland::DecorationSnapshot {},
   descriptor: vk::DescriptorSet,
   bounds: geom::Rect,
   clip: geom::Rect,
+  sample: SampleRect = SampleRect {},
   transform: i32 = 0,
 }
 
@@ -163,8 +182,9 @@ fn draw_layers(
     let bounds = quad.bounds;
     let clip = repair.intersect(bounds.intersect(quad.clip));
     if clip.width > 0 {
-      let params: f32[5] = [
-        bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy, quad.transform,
+      let params: f32[9] = [
+        bounds.x * sx - 1.0, bounds.y * sy - 1.0, bounds.width * sx, bounds.height * sy,
+        quad.sample.x, quad.sample.y, quad.sample.width, quad.sample.height, quad.transform,
       ];
 
       vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);

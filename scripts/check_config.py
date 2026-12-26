@@ -30,6 +30,11 @@ def check_config(server, root):
     module.write_text('[[binding]]\nkeys="Ctrl+Alt+F4"\naction="close"\n')
     include = b'include=["module.toml"]\n'
     valid = include + '[[window_rule]]\napp_id="🪿"\non="map"\nplacement="center"\n'.encode()
+    if schema["properties"]["output"]["properties"]["scale120"]["default"] != 120:
+        raise RuntimeError("incorrect scale default")
+    validate(b"[output]\nscale120=150", True)
+    validate(b"[output]\nscale120=119")
+    validate(b"[output]\nscale120=481")
     report = validate(valid, True)
     if (report["bindings"], report["rules"]) != (1, 1):
         raise RuntimeError(report)

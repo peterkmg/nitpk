@@ -323,7 +323,7 @@ fn finish_pipe_submit(
 }
 
 // Reports whether `target` and `frame` qualify for reusable two-queue full-frame ARGB replay.
-fn can_replay_overlap(target: const Target&, frame: const Frame&, transform: i32) -> bool {
+fn can_replay_overlap(target: const Target&, frame: const Frame&) -> bool {
   let b = frame.snapshot.bounds;
   return frame.direct_slot >= 0
     && frame.img_format == wayland::ShmFormat.Argb8888
@@ -332,7 +332,7 @@ fn can_replay_overlap(target: const Target&, frame: const Frame&, transform: i32
     && b.y == 0
     && b.width == target.width as i32
     && b.height == target.height as i32
-    && transform == 0
+    && frame.snapshot.mapping.identity_sampling(frame.snapshot.pixels)
     && target.memory != 0
     && target.layout == vk::LAYOUT_COLOR_ATTACHMENT
     && target.history.revision != 0
@@ -399,7 +399,7 @@ fn prepare_overlap_cmds(
   let target .= out.targets[frame.idx];
   cmds = OverlapCmds { dma: out.dma_cmd, gfx: out.gfx_cmd };
 
-  if !can_replay_overlap(target, frame, gfx_args.transform) {
+  if !can_replay_overlap(target, frame) {
     if frame.pipe_hit {
       let rslot = frame.direct_slot as i64;
       cmds.dma = out.pipe_cmds[rslot * wayland::PIPE_MAX_BANDS + (PIPE_BANDS - 1)];

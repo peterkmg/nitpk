@@ -50,6 +50,7 @@ struct Rule {
 }
 
 struct Settings {
+  scale120: u32 = 120,
   border_width: i32 = DEFAULT_BORDER,
   bindings: Binding[..MAX_BINDINGS] = [],
   rules: Rule[..MAX_RULES] = [],

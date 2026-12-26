@@ -78,6 +78,8 @@ fn decode_registry_event(session: Session&, op: u16, reader: binary::Reader&) ->
     is_fixes: iface == wl::FIXES_INTERFACE,
     is_subcompositor: iface == wl::SUBCOMPOSITOR_INTERFACE,
     is_data_device_manager: iface == wl::DATA_DEVICE_MANAGER_INTERFACE,
+    is_viewporter: iface == view::VIEWPORTER_INTERFACE,
+    is_fractional: iface == frac::FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
   });
 
   return true;
@@ -238,6 +240,14 @@ fn decode_event(session: Session&, hdr: wire::Header, payload: const u8[:]) -> b
     Shm => {
       let _, ok = reader.read_u32le();
       return hdr.opcode == wl::SHM_EVT_FORMAT && ok && wire::expect_empty(reader);
+    },
+    FractionalScale => {
+      let scale, ok = reader.read_u32le();
+      guard hdr.opcode == frac::FRACTIONAL_SCALE_V1_EVT_PREFERRED_SCALE && ok && wire::expect_empty(reader) else {
+        return false;
+      }
+      session.scales.push(scale);
+      return true;
     },
     Decoration => { session.decode_decoration_event(hdr.opcode, reader) },
     Buffer => {

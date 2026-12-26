@@ -313,11 +313,10 @@ fn commit_surface<OnWindow>(srv: server::Server&, tx: slice_pool<u8>&, state: St
   let kind = attachment.kind;
   let prev = initial.image;
   let pixels = state.commit_pixels(initial, kind, buffer);
-  let size = initial.pending_mapping.logical_size(pixels);
-  guard pixels.width == 0 || size.width > 0 else {
-    post_error(srv, tx, call, wl::SURFACE_ERROR_INVALID_SIZE, "buffer dimensions must be multiples of scale");
-    return;
-  }
+  let transformed = initial.pending_mapping.transformed_size(pixels);
+  guard srv.validate_mapping(tx, initial, pixels, transformed);
+
+  let size = initial.pending_mapping.viewport_size(transformed);
 
   let geometry, valid = srv.validate_commit(tx, state, call, initial, size);
   guard valid;

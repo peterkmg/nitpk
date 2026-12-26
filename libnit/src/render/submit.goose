@@ -269,6 +269,7 @@ fn submit_overlap<SubmitFn>(
   let gfx_args = GfxSceneArgs {
     frame: frame.snapshot.frame,
     bounds: frame.snapshot.bounds,
+    sample: sample_rect(frame.snapshot),
     transform: frame.snapshot.mapping.transform,
     src_buf: frame.src_buf,
     upload_area: geom::Rect {},
@@ -340,6 +341,7 @@ fn record_single(
   let gfx_args = GfxSceneArgs {
     frame: frame.snapshot.frame,
     bounds: frame.snapshot.bounds,
+    sample: sample_rect(frame.snapshot),
     transform: frame.snapshot.mapping.transform,
     src_buf: frame.src_buf,
     upload_area: upload.area,

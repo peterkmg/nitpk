@@ -37,6 +37,7 @@ import .wl.region;
 import .wl.repaint;
 import .wl.surface;
 import .wl.surface_dispatch;
+import .wl.viewport;
 import .xdg.configure;
 import .xdg.decoration;
 import .xdg.interactive;
@@ -50,6 +51,8 @@ import .xdg.toplevel_dispatch;
 import .xdg.wm;
 import src.log.log;
 import src.proto.decoration;
+import src.proto.fractional;
+import src.proto.viewport;
 import src.proto.wayland;
 import src.proto.xdg_shell;
 
@@ -85,6 +88,10 @@ fn request_spec(obj: server::Object, opcode: u16, version: u32) -> wire::Request
     Region _ => wl::region_request_spec(opcode, version),
     Subcompositor => wl::subcompositor_request_spec(opcode, version),
     Subsurface _ => wl::subsurface_request_spec(opcode, version),
+    Viewporter => view::viewporter_request_spec(opcode, version),
+    Viewport _ => view::viewport_request_spec(opcode, version),
+    FractionalManager => frac::fractional_scale_manager_v1_request_spec(opcode, version),
+    FractionalScale _ => frac::fractional_scale_v1_request_spec(opcode, version),
     DecorationManager => decor::decoration_manager_v1_request_spec(opcode, version),
     Decoration _ => decor::toplevel_decoration_v1_request_spec(opcode, version),
     DataDeviceManager => wl::data_device_manager_request_spec(opcode, version),
@@ -105,6 +112,8 @@ inline fn object_handle(obj: server::Object) -> ds::Handle {
     Registry x => ds::Handle { slot: x.slot, gen: x.gen },
     ShmPool x => ds::Handle { slot: x.slot, gen: x.gen },
     Buffer x => ds::Handle { slot: x.slot, gen: x.gen },
+    Viewport x => ds::Handle { slot: x.slot, gen: x.gen },
+    FractionalScale x => ds::Handle { slot: x.slot, gen: x.gen },
     Surface x => ds::Handle { slot: x.slot, gen: x.gen },
     Region x => ds::Handle { slot: x.slot, gen: x.gen },
     Subsurface x => ds::Handle { slot: x.slot, gen: x.gen },
@@ -206,6 +215,10 @@ fn dispatch_request<OnWindow>(
     Region _ => { srv.dispatch_region(tx, state, call, reader) },
     Subcompositor => { srv.dispatch_subcompositor(tx, state, call, reader) },
     Subsurface _ => { srv.dispatch_subsurface(tx, state, call, reader) },
+    Viewporter => { srv.dispatch_viewporter(tx, state, call, reader) },
+    Viewport _ => { srv.dispatch_viewport(tx, state, call, reader) },
+    FractionalManager => { srv.dispatch_fractional_manager(tx, state, call, reader) },
+    FractionalScale _ => { srv.dispatch_fractional_scale(tx, state, call, reader) },
     DecorationManager => { srv.dispatch_decoration_manager(tx, state, call, reader) },
     Decoration _ => { srv.dispatch_decoration(tx, state, call, reader) },
     DataDeviceManager => { srv.dispatch_data_device_manager(tx, state, call, reader) },
@@ -322,12 +335,16 @@ inline fn release_client_object(
     Keyboard _ => {},
     Output _ => {},
     Decoration _ => {},
+    Viewport _ => {},
+    FractionalScale _ => {},
     Seat,
     Display,
     Fixes,
     Callback,
     Compositor,
     Subcompositor,
+    Viewporter,
+    FractionalManager,
     DecorationManager,
     DataDeviceManager,
     Shm => {},

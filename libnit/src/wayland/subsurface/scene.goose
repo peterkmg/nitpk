@@ -370,7 +370,7 @@ fn refresh_tree_membership(
       srv.update_membership(tx, state, h, surf.window);
 
       if was_member && surf.window.member {
-        srv.send_preferences(surf.client_slot, surf.object_id);
+        srv.send_preferences(state.output, surf.client_slot, surf.object_id);
         srv.queue_events(tx, surf.client_slot);
       }
     }

@@ -19,8 +19,9 @@ struct VramPatchArgs {
 // Parameters for recording a graphics composition pass.
 struct GfxSceneArgs {
   frame: wayland::DecorationSnapshot,
-  transform: i32,
   bounds: geom::Rect,
+  sample: SampleRect,
+  transform: i32,
   src_buf: vk::Buffer,
   upload_area: geom::Rect,
   query_pool: vk::QueryPool,
@@ -363,6 +364,7 @@ fn record_gfx_scene(
       bounds: args.bounds,
       clip: args.bounds,
       frame: args.frame,
+      sample: args.sample,
       transform: args.transform,
     });
   }

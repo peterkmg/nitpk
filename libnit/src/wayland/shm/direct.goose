@@ -59,10 +59,9 @@ fn compute_direct_repair_bbox(
 
   guard slot_matches && surface && surface.commit_seq == slot.revision else { return geom::Rect {}; }
 
-  let identity_mapping = surface.pending_mapping.transform == 0
-    && surface.pending_mapping.scale == 1
-    && surface.mapping.transform == 0
-    && surface.mapping.scale == 1;
+  let pixels = geom::Size { width: buf.width, height: buf.height };
+  let identity_mapping = surface.pending_mapping.identity_sampling(pixels)
+    && surface.mapping.identity_sampling(pixels);
 
   let has_surface_damage = surface.buffer_damage.rect_count == 0 && surface.pending.damage.rect_count > 0;
   guard surface.has_aligned_origin() && identity_mapping && has_surface_damage else { return geom::Rect {}; }

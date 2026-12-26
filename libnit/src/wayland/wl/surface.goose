@@ -63,6 +63,8 @@ struct Surface {
   commit_seq: u64 = 0,
   attachment: Attachment = Attachment {},
   image: ds::Handle = ds::Handle {},
+  viewport_id: u32 = 0,
+  fractional_id: u32 = 0,
   pending_mapping: geom::BufferMapping = geom::BufferMapping {},
   mapping: geom::BufferMapping = geom::BufferMapping {},
   buffer_damage: geom::Region = geom::Region {},
@@ -182,6 +184,8 @@ fn init_surface_slot(surface: Surface&, gen: u32, client_slot: i32, object_id: u
   surface.window = Window {};
   surface.attachment = Attachment {};
   surface.image = ds::Handle {};
+  surface.viewport_id = 0;
+  surface.fractional_id = 0;
   surface.pending_mapping = geom::BufferMapping {};
   surface.mapping = geom::BufferMapping {};
   surface.buffer_damage.clear_region();

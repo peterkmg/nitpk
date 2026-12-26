@@ -10,6 +10,7 @@ import src.backend.offscreen;
 import src.geom.geom;
 import src.log.level;
 import src.platform.os;
+import src.proto.viewport;
 import src.proto.wayland;
 import src.reactor.event_loop;
 import src.render.renderer;
@@ -19,6 +20,7 @@ import src.wayland.dispatch;
 import src.wayland.state;
 import tests.common.harness.harness;
 import tests.common.os_fd;
+import tests.common.proto.viewport_client;
 import tests.common.proto.wayland_client;
 import tests.common.proto.xdg_shell_client;
 import tests.common.vulkan;
@@ -69,6 +71,12 @@ fn marked_client(
   let ids, serial = harness::create_configured_toplevel(t, srv, rx, tx, state, s);
   xdg_req::req_surface_ack_configure(s.req, ids.xdg_id, serial);
   if front {
+    // GTK and Qt also set an explicit destination at 1x. Preserve one-texel repairs.
+    let manager = s.alloc_id();
+    let vp = s.alloc_id();
+    wl_req::req_registry_bind(s.req, s.registry, wayland::GLOBAL_VIEWPORTER, view::VIEWPORTER_INTERFACE, 1, manager);
+    view_req::req_viewporter_get_viewport(s.req, manager, vp, ids.wl_id);
+    view_req::req_viewport_set_destination(s.req, vp, 864, 664);
     xdg_req::req_surface_set_window_geometry(s.req, ids.xdg_id, 32, 32, 800, 600);
     let region = s.alloc_id();
     wl_req::req_compositor_create_region(s.req, s.compositor, region);
@@ -204,7 +212,7 @@ fn test_scaled_hits_and_exposure(t: goosetest::Test&) {
   var out = render::Renderer {};
   t.assert_true(backend::open_offscreen(device, out, state, WIDTH as u32, HEIGHT as u32));
   defer device.close_renderer(out, -1, state);
-  out.scale120 = 180;
+  wayland::set_output_scale(srv, tx, state, 180);
   var display = Display {};
   display.device .= device;
   display.out .= out;

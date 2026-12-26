@@ -16,6 +16,7 @@ root struct Nitpk {
 
 // Keep the shell's plain frame dimensions independent of protocol negotiation.
 fn apply_style(nit: Nitpk&, srv: server::Server&, tx: slice_pool<u8>&, state: wayland::State&) {
+  wayland::set_output_scale(srv, tx, state, nit.active.settings.scale120);
   let style = wayland::FrameStyle { title: 32, border: nit.active.settings.border_width, rgb: 0x203040 };
   wayland::set_frame_style(srv, tx, state, style);
 }
@@ -36,8 +37,9 @@ fn place_new_window(nit: Nitpk&, state: wayland::State&, handle: ds::Handle) {
   guard geometry;
   if matched && placement == config::Placement.Center {
     guard state.output.width > 0 && state.output.height > 0 else { return; }
-    let x = (state.output.width - geometry.width) / 2;
-    let y = (state.output.height - geometry.height + title - left) / 2;
+    let size = state.output.logical_extent();
+    let x = (size.width - geometry.width) / 2;
+    let y = (size.height - geometry.height + title - left) / 2;
     let _ = state.place_toplevel(handle, x, y);
   } else {
     let _ = state.place_toplevel(handle, left, title);

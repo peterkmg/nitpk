@@ -154,8 +154,7 @@ fn surface_change(prev: const Snapshot&, next: const Snapshot&) -> SurfaceChange
   if prev.commit == next.commit { return SurfaceChange.Unchanged; }
   if next.commit < prev.commit
     || next.commit - prev.commit != 1
-    || prev.mapping.transform != next.mapping.transform
-    || prev.mapping.scale != next.mapping.scale {
+    || !prev.mapping.same_mapping(next.mapping) {
       return SurfaceChange.Full;
   }
   return SurfaceChange.Delta;

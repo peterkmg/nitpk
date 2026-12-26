@@ -48,7 +48,7 @@ fn merge_cached_fields(state: State&, dst_slot: i32, src_slot: i32) -> ds::Handl
   let dst .= state.cached_commits.items[dst_slot];
   let src .= state.cached_commits.items[src_slot];
 
-  let remapped = dst.mapping.transform != src.mapping.transform || dst.mapping.scale != src.mapping.scale;
+  let remapped = !dst.mapping.same_mapping(src.mapping);
   let dropped = dst.apply_cached_attachment(src.image_kind, src.image);
 
   if src.image_kind == AttachmentKind.Replace { src.image = ds::Handle {}; }
@@ -202,8 +202,7 @@ fn merge_pending_into_cached(
   merging: bool,
 ) -> ds::Handle {
   let old_mapping = if merging { cc.mapping } else { surf.mapping };
-  let remapped = old_mapping.transform != surf.pending_mapping.transform
-    || old_mapping.scale != surf.pending_mapping.scale;
+  let remapped = !old_mapping.same_mapping(surf.pending_mapping);
 
   let dropped = cc.apply_cached_attachment(apply.kind, apply.image);
 

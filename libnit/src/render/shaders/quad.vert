@@ -3,6 +3,8 @@
 layout(push_constant) uniform Quad {
     vec2 origin;
     vec2 extent;
+    vec2 source;
+    vec2 span;
     float transform;
 };
 
@@ -13,6 +15,7 @@ void main() {
     gl_Position = vec4(origin + pos * extent, 0.0, 1.0);
 
     // map surface coordinates to the pre-transformed client buffer
+    pos = source + pos * span;
     int t = int(transform);
     if (t >= 4) pos.x = 1.0 - pos.x;
     switch (t & 3) {

@@ -1,18 +1,53 @@
 // One nested output. Its global name outlives every resource bound to that generation.
 namespace wayland;
 
-const OUTPUT_SCALE: i32 = 1;
 const FIRST_OUTPUT: u32 = 32;
 const MAX_OUTPUT_DIM: u32 = 0x7FFFFFFF;
 const MAX_OUTPUT_META: i64 = 32;
 
 // Zero width marks a removed generation. Keep its identity to reject late reports.
 struct OutputState {
+  scale120: u32 = 120,
   name: u32 = 0,
   width: i32 = 0,
   height: i32 = 0,
   make: u8[..MAX_OUTPUT_META] = [],
   model: u8[..MAX_OUTPUT_META] = [],
+}
+
+// Converts a physical coordinate or 24.8 pointer position to the output's logical grid.
+//
+// **Parameters**
+//
+// - `output` owns the current scale.
+// - `value` is measured in physical units.
+//
+// **Returns**
+//
+// A logical coordinate rounded toward negative infinity.
+fn to_logical(output: const OutputState&, value: i32) -> i32 {
+  if output.scale120 == 120 { return value; }
+
+  let numerator = (value as i64) * 120;
+  let divisor = output.scale120 as i64;
+  return geom::clamp_i32((numerator - (if value < 0 { divisor - 1 } else { 0 })) / divisor);
+}
+
+// Returns the logical desktop extent, including a partial pixel at the far edge.
+//
+// **Parameters**
+//
+// - `output` supplies the mode dimensions and scale.
+//
+// **Returns**
+//
+// The logical dimensions available for placement and membership.
+fn logical_extent(output: const OutputState&) -> geom::Size {
+  return geom::Size { width: -output.to_logical(-output.width), height: -output.to_logical(-output.height) };
+}
+
+fn integer_scale(output: const OutputState&) -> i32 {
+  return ((output.scale120 + 119) / 120) as i32;
 }
 
 enum OutputChange {
@@ -36,7 +71,7 @@ fn describe_output(srv: server::Server&, output: const OutputState&, id: u32, ve
   wl::send_output_geometry(srv.out_buf, id, 0, 0, 0, 0, 0, make, model, wl::OUTPUT_TRANSFORM_NORMAL as i32);
   wl::send_output_mode(srv.out_buf, id, wl::OUTPUT_MODE_CURRENT, output.width, output.height, 0);
 
-  if version >= wl::OUTPUT_EVT_SCALE_SINCE { wl::send_output_scale(srv.out_buf, id, OUTPUT_SCALE); }
+  if version >= wl::OUTPUT_EVT_SCALE_SINCE { wl::send_output_scale(srv.out_buf, id, output.integer_scale()); }
 
   // name is immutable and must be sent exactly once per binding
   if initial && version >= wl::OUTPUT_EVT_NAME_SINCE {
@@ -87,12 +122,12 @@ fn bind_output(srv: server::Server&, tx: slice_pool<u8>&, state: State&, call: C
 }
 
 // Preferences belong to the surface, even if its owner never binds wl_output.
-fn send_preferences(srv: server::Server&, slot: i32, id: u32) {
+fn send_preferences(srv: server::Server&, output: const OutputState&, slot: i32, id: u32) {
   let resource = srv.lookup_object(slot, id);
   guard resource;
   guard resource.version >= wl::SURFACE_EVT_PREFERRED_BUFFER_SCALE_SINCE;
 
-  wl::send_surface_preferred_buffer_scale(srv.out_buf, id, OUTPUT_SCALE);
+  wl::send_surface_preferred_buffer_scale(srv.out_buf, id, output.integer_scale());
   wl::send_surface_preferred_buffer_transform(srv.out_buf, id, wl::OUTPUT_TRANSFORM_NORMAL);
 }
 
@@ -120,13 +155,14 @@ fn send_crossing(srv: server::Server&, tx: slice_pool<u8>&, state: State&, handl
     }
   }
 
-  if entered { srv.send_preferences(slot, surface.object_id); }
+  if entered { srv.send_preferences(state.output, slot, surface.object_id); }
   srv.queue_events(tx, slot);
 }
 
 // Report each mapped surface independently, including obscured windows.
 fn update_membership(srv: server::Server&, tx: slice_pool<u8>&, state: State&, handle: ds::Handle, win: Window&) {
-  let extent = geom::Rect { width: state.output.width, height: state.output.height };
+  let size = state.output.logical_extent();
+  let extent = geom::Rect { width: size.width, height: size.height };
   let member = win.visual.intersect(extent).width > 0;
   guard member != win.member;
 

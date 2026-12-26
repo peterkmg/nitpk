@@ -208,8 +208,9 @@ fn record_redraw(
   let quads = [render::Quad {
     descriptor: texture.descriptor,
     bounds: bounds,
+    clip: bounds,
+    sample: render::sample_rect(frame.snapshot),
     transform: frame.snapshot.mapping.transform,
-    clip: bounds
   }];
   render::composite(cmd, pipeline, slot.target, black, quads, render::CompositeOptions {
     redraw: slot.target.redraw_mode(),
