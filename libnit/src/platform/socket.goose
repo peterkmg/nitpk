@@ -21,20 +21,22 @@ fn socket_error() -> i32 {
   return if code == linux::EINTR || code == linux::EAGAIN { -1 } else { -2 };
 }
 
-// Connects a close-on-exec Unix stream socket.
+// Connects a close-on-exec Unix socket.
 //
 // **Parameters**
 //
 // - `path` — Filesystem path of the Unix socket.
+// - `packet` — Preserve packet boundaries when true.
 //
 // **Returns**
 //
 // Owned connection descriptor on success, or `-1` for an invalid path or socket failure.
-fn unix_connect(path: const u8[:]) -> i32 {
+fn unix_connect(path: const u8[:], packet: bool = false) -> i32 {
   var addr = linux::UnixAddress {};
   guard unix_address(path, addr) else { return -1; }
 
-  let fd = linux::socket(linux::AF_UNIX, linux::SOCK_STREAM | linux::SOCK_CLOEXEC, 0);
+  let kind = if packet { linux::SOCK_SEQPACKET } else { linux::SOCK_STREAM };
+  let fd = linux::socket(linux::AF_UNIX, kind | linux::SOCK_CLOEXEC, 0);
   guard fd >= 0 else { return -1; }
 
   guard linux::connect(fd, addr, (path.len + 3) as u32) == 0 else {
@@ -54,6 +56,7 @@ fn unix_connect(path: const u8[:]) -> i32 {
 // - `lock_fd` — Receives the held lock descriptor or `-1`.
 // - `owns_lock` — Receives ownership of the lock path on success.
 // - `owns_socket` — Receives ownership of the socket path on success.
+// - `packet` — Accept sequenced packets instead of a byte stream.
 //
 // **Returns**
 //
@@ -64,6 +67,7 @@ fn unix_listen(
   lock_fd: i32&,
   owns_lock: bool&,
   owns_socket: bool&,
+  packet: bool = false,
 ) -> i32 {
   lock_fd = -1;
   owns_lock = false;
@@ -85,7 +89,8 @@ fn unix_listen(
 
   guard remove_stale_socket(addr.path) else { return -1; }
 
-  let flags = linux::SOCK_STREAM | linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC;
+  let kind = if packet { linux::SOCK_SEQPACKET } else { linux::SOCK_STREAM };
+  let flags = kind | linux::SOCK_NONBLOCK | linux::SOCK_CLOEXEC;
   let listener = linux::socket(linux::AF_UNIX, flags, 0);
   guard listener >= 0 else { return -1; }
 
@@ -287,4 +292,19 @@ fn send_msg(fd: i32, buf: const u8[:], fds: const i32[:]) -> i32 {
 // Sends bytes and optional descriptors using the socket's configured blocking mode.
 fn socket_send_msg(fd: i32, buf: const u8[:], fds: const i32[:]) -> i32 {
   return send_msg_flags(fd, buf, fds, 0);
+}
+
+// Checks the kernel credentials of a connected Unix peer against the effective user.
+fn same_user(fd: i32) -> bool {
+  return linux::peer_uid(fd) == linux::geteuid();
+}
+
+// Sets a socket send buffer and returns the effective kernel limit, or -1 on failure.
+fn set_send_buffer(fd: i32, bytes: i32) -> i32 {
+  return linux::socket_send_buffer(fd, bytes);
+}
+
+// Reports kernel-accounted bytes pending on a socket, or -1 on failure.
+fn queued_bytes(fd: i32) -> i32 {
+  return linux::queued_bytes(fd);
 }

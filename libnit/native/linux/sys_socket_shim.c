@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -120,4 +120,31 @@ int64_t shim_send_rights(
   memcpy(CMSG_DATA(header), fds, size);
 
   return sendmsg(fd, &msg, flags);
+}
+
+int64_t shim_peer_uid(int32_t fd)
+{
+  struct ucred peer;
+  socklen_t len = sizeof(peer);
+
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || len != sizeof(peer)) {
+    return -1;
+  }
+
+  return peer.uid;
+}
+
+int32_t shim_socket_send_buffer(int32_t fd, int32_t bytes)
+{
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) != 0) {
+    return -1;
+  }
+
+  int actual;
+  socklen_t size = sizeof(actual);
+  if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &actual, &size) != 0 || size != sizeof(actual)) {
+    return -1;
+  }
+
+  return actual;
 }

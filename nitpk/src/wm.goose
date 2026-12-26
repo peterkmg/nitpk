@@ -11,6 +11,7 @@ root struct Nitpk {
   raise_on_click: bool = true,
   focus_on_map: bool = true,
   refocus_top: bool = true,
+  metadata: u64 = 0,
   active: config::Active = config::Active {},
 }
 
@@ -126,8 +127,7 @@ fn on_window(
     },
     MinimizeRequest _ => {},
     WindowMenuRequest _ => {},
-    TitleChanged _ => {},
-    AppIdChanged _ => {},
+    TitleChanged, AppIdChanged => { nit.metadata += 1; },
   }
 }
 

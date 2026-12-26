@@ -106,3 +106,16 @@ inline fn unset_env(name: const u8[:]) -> bool {
   guard name.len > 0 else { return false; }
   return linux::unsetenv(name[0]) == 0;
 }
+
+// Fills a small identifier with kernel randomness, retrying interrupted calls.
+fn random_bytes(out: u8[:]) -> bool {
+  var offset: i64 = 0;
+  while offset < out.len {
+    let count = linux::getrandom(out[offset], (out.len - offset) as u64, 0);
+    if count < 0 && linux::errno() == linux::EINTR { continue; }
+    guard count > 0 else { return false; }
+    offset += count;
+  }
+
+  return true;
+}

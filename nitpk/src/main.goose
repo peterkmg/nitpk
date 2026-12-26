@@ -7,6 +7,7 @@ import slice_pool;
 import .cli.parse;
 import .config.command;
 import .config.reload;
+import .control.command;
 import .wm;
 import libnit;
 
@@ -22,6 +23,7 @@ struct LoopTargets<B, R> {
   compositor: wm::Nitpk&,
   sig_fd: i32,
   reload: config::Reload&,
+  hub: control::Hub&,
 }
 
 // Duplicates the launcher-supplied readiness descriptor with close-on-exec and closes the original.
@@ -139,6 +141,8 @@ fn handle_user_fd<B, R>(
       log::info("nitpk", "received shutdown signal");
       srv.running = false;
     }
+  } else if tag >= control::LISTENER {
+    targets.hub.handle(srv, tx, state, tag, targets.compositor.metadata);
   } else {
     targets.reload.handle(targets.compositor.active, tag);
     targets.compositor.apply_style(srv, tx, state);
@@ -176,6 +180,8 @@ fn dispatch_events<B, R, OnWindow, Drain>(
     guard serviced else { return false; }
 
     reactor::flush_and_tick(srv, rx, tx, state, rt, OnWindow);
+    if targets.hub.readers > 0 { targets.hub.observe(state, compositor.metadata); }
+
     // no window or client changes between this tick and the next poll
     after_tick = true;
   }
@@ -265,6 +271,27 @@ fn serve_opened_session<B, R>(
   return served && stopped;
 }
 
+// Register the shell endpoints after opening the private Wayland runtime directory.
+fn start_controls(
+  hub: control::Hub&,
+  srv: server::Server&,
+  sig_fd: i32,
+  runtime_dir: const u8[:],
+  name: const u8[:],
+) -> bool {
+  guard reactor::add_user_fd(srv, sig_fd, platform::POLL_IN, TAG_SHUTDOWN) else {
+    log::error("nitpk", "failed to register shutdown signalfd");
+    return false;
+  }
+
+  guard hub.start(srv, runtime_dir, name) else {
+    log::error("control", "failed to open control socket");
+    return false;
+  }
+
+  return true;
+}
+
 // Lays out compositor protocol/loop state and runs nitpk's specialized session for `(b, renderer)`
 // with zero runtime backend branching.
 fn run_session<B, R>(
@@ -317,10 +344,10 @@ fn run_session<B, R>(
 
     guard srv.open_server(runtime_dir, opts.socket_name) else { return false; }
     defer srv.close_server();
-    guard reactor::add_user_fd(srv, sig_fd, platform::POLL_IN, TAG_SHUTDOWN) else {
-      log::error("nitpk", "failed to register shutdown signalfd");
-      return false;
-    }
+
+    var hub = control::Hub { stats: opts.log_stats, .. };
+    defer hub.stop();
+    guard hub.start_controls(srv, sig_fd, runtime_dir, opts.socket_name) else { return false; }
     guard reload.start(srv) else { return false; }
     guard backend::open(b, renderer, srv, state, bcfg) else { return false; }
 
@@ -330,6 +357,7 @@ fn run_session<B, R>(
       compositor: compositor,
       sig_fd: sig_fd,
       reload: reload,
+      hub: hub,
     };
 
     srv.serve_opened_session(rx, tx, state, targets, signal_ready(ready_fd, opts.socket_name))
@@ -374,6 +402,10 @@ fn run_compositor(opts: const cli::Options&) -> bool {
 fn run() {
   var opts = cli::Options {};
   let argv = args();
+  if argv.len >= 2 && argv[1] == "msg" {
+    exit(if control::command(argv) { 0 } else { 1 });
+    return;
+  }
   if argv.len >= 2 && argv[1] == "config" {
     exit(if config::command(argv) { 0 } else { 1 });
     return;

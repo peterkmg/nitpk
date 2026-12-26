@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["command", "request_id"],
+  "properties": {
+    "command": {"enum": ["capabilities", "list", "subscribe", "focus"]},
+    "request_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "instance_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "slot": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "gen": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+  },
+  "if": {"properties": {"command": {"const": "focus"}}},
+  "then": {"required": ["instance_id", "slot", "gen"]},
+  "else": {"maxProperties": 2}
+}

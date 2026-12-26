@@ -54,3 +54,7 @@ extern fn send_rights(
   count: i64,
   flags: i32,
 ) -> i64 = "shim_send_rights";
+
+extern fn peer_uid(fd: i32) -> i64 = "shim_peer_uid";
+
+extern fn socket_send_buffer(fd: i32, bytes: i32) -> i32 = "shim_socket_send_buffer";
