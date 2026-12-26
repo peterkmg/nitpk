@@ -30,8 +30,6 @@ static_assert(sizeof(VkSwapchainKHR) == sizeof(uint64_t));
 static_assert(sizeof(VkShaderModule) == sizeof(uint64_t));
 static_assert(sizeof(VkSampler) == sizeof(uint64_t));
 static_assert(sizeof(VkDescriptorSetLayout) == sizeof(uint64_t));
-static_assert(sizeof(VkDescriptorPool) == sizeof(uint64_t));
-static_assert(sizeof(VkDescriptorSet) == sizeof(uint64_t));
 static_assert(sizeof(VkPipelineLayout) == sizeof(uint64_t));
 static_assert(sizeof(VkPipeline) == sizeof(uint64_t));
 static_assert(sizeof(VkQueryPool) == sizeof(uint64_t));

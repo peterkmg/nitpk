@@ -254,7 +254,7 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
       layer.source = upload.src_buf;
     }
     out.quads.push(Quad {
-      descriptor: texture.descriptor,
+      view: texture.view,
       bounds: snap.bounds,
       clip: snap.bounds,
       frame: snap.frame,

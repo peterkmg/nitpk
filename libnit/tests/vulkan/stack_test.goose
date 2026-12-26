@@ -224,6 +224,14 @@ fn test_scaled_hits_and_exposure(t: goosetest::Test&) {
 
   exercise_stack(t, display, actual);
 
+  // rebuilding the pipeline after retirement must rebind both source views
+  t.assert_true(device.reconfigure_target_format(out, out.format));
+  t.assert_eq(0, out.layers.len);
+  out.targets[0].history.reset_history(0);
+  out.redraw = true;
+  compare_redraw(t, display, actual, 2 * BYTES);
+  t.assert_eq(11, actual[4 * (165 * WIDTH + 315)]);
+
   // B is now underneath A. Change one visible texel beyond A's right edge.
   let mark: u8[4] = [0, 0, 77, 255];
   t.assert_true(platform::pwrite_all(fd_b, mark, (42 * 864 + 732) * 4));
@@ -274,6 +282,21 @@ fn check_commit_sample<C>(t: C&, out: const render::Renderer&, layer: i64, copie
   t.assert_eq(copied, out.trace.handoff.commit.copied_bytes);
 }
 
+fn check_pending_generation<C>(
+  t: C&,
+  device: render::Device&,
+  out: render::Renderer&,
+  state: wayland::State&,
+) {
+  // a replacement generation must leave the submitted sampler and views intact
+  let next_set = render::TargetSet { generation: out.out_gen + 1, count: 3, width: 8, height: 8, format: out.format };
+  let sampler = out.pipeline.sampler;
+  let view = out.layers[0].texture.view;
+  t.assert_false(device.configure_targets(out, state, next_set));
+  t.assert_eq(sampler, out.pipeline.sampler);
+  t.assert_eq(view, out.layers[0].texture.view);
+}
+
 fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
   log::set_frame_trace(true);
   defer log::set_frame_trace(false);
@@ -307,6 +330,8 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
   t.assert_eq(32, out.upload_bytes);
   // the lower surface supplied pixels and the top surface's latest commit only requested a callback
   check_commit_sample(t, out, 0, 16);
+  check_pending_generation(t, device, out, state);
+
   let texture = out.layers[0].texture.image;
   wl_req::req_surface_attach(b.req, second.wl_id, b.released_buffers[0], 0, 0);
   let middle = b.commit_frame(second.wl_id);

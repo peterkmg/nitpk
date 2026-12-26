@@ -1,4 +1,4 @@
-// Allocate sampled images and their immutable descriptor sets.
+// Allocate sampled images and their views.
 namespace render;
 
 import .pipeline;
@@ -6,14 +6,12 @@ import src.wayland.pixels;
 
 namespace vk = vulkan;
 
-// The pool owns the texture's single immutable descriptor set.
+// Draw commands borrow the view until their submission retires.
 struct Texture {
   format: wayland::ShmFormat = wayland::ShmFormat.Xrgb8888,
   image: vk::Image = 0,
   memory: vk::Memory = 0,
   view: vk::ImageView = 0,
-  pool: vk::DescriptorPool = 0,
-  descriptor: vk::DescriptorSet = 0,
   width: u32 = 0,
   height: u32 = 0,
 }
@@ -23,7 +21,7 @@ struct Texture {
 // **Parameters**
 //
 // - `device` — Logical Vulkan device.
-// - `pipeline` — Textured quad pipeline supplying descriptor layout and sampler.
+// - `pipeline` — Textured quad pipeline supplying the sampled image limits.
 // - `width` — Texture width in pixels.
 // - `height` — Texture height in pixels.
 // - `format` — Source SHM pixel format determining alpha swizzle.
@@ -59,14 +57,6 @@ fn open_sampled_texture(
   let viewed = vk::create_color_view(handle, texture.image, SAMPLED.format, alpha, texture.view);
   guard check_result("vkCreateImageView", viewed) else { return false; }
 
-  let pooled = vk::create_sampler_pool(handle, 1, texture.pool);
-  guard check_result("vkCreateDescriptorPool", pooled) else { return false; }
-
-  let set_res = vk::allocate_set(handle, texture.pool, pipeline.bindings, texture.descriptor);
-  guard check_result("vkAllocateDescriptorSets", set_res) else { return false; }
-
-  vk::write_sampler(handle, texture.descriptor, pipeline.sampler, texture.view, vk::LAYOUT_SHADER_READ);
-
   texture.format = format;
   texture.width = width;
   texture.height = height;
@@ -82,7 +72,6 @@ fn open_sampled_texture(
 // - `device` — Allocating device.
 // - `texture` — Partial or complete owner, cleared for reuse.
 fn close_texture(device: const Device&, texture: Texture&) {
-  vk::destroy_descriptor_pool(device.handle, texture.pool);
   vk::destroy_image_view(device.handle, texture.view);
   vk::destroy_image(device.handle, texture.image);
   vk::free_memory(device.handle, texture.memory);

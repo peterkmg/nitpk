@@ -280,12 +280,24 @@ void shim_vk_set_scissor(uint64_t cmd, int32_t x, int32_t y, uint32_t width, uin
   vkCmdSetScissor(VK_DISPATCH(VkCommandBuffer, cmd), 0, 1, &rect);
 }
 
-void shim_vk_bind_graphics_set(uint64_t cmd, uint64_t layout, uint64_t descriptor)
+void shim_vk_push_sampler(uint64_t cmd, uint64_t layout, uint64_t sampler, uint64_t view)
 {
-  const VkDescriptorSet set = VK_HANDLE(VkDescriptorSet, descriptor);
-  vkCmdBindDescriptorSets(
+  const VkDescriptorImageInfo image = {
+    .sampler = VK_HANDLE(VkSampler, sampler),
+    .imageView = VK_HANDLE(VkImageView, view),
+    .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+  };
+
+  const VkWriteDescriptorSet write = {
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &image,
+  };
+
+  vkCmdPushDescriptorSet(
       VK_DISPATCH(VkCommandBuffer, cmd), VK_PIPELINE_BIND_POINT_GRAPHICS,
-      VK_HANDLE(VkPipelineLayout, layout), 0, 1, &set, 0, nullptr);
+      VK_HANDLE(VkPipelineLayout, layout), 0, 1, &write);
 }
 
 void shim_vk_image_barriers2(uint64_t cmd, const void* first_in, const void* second_in)

@@ -201,8 +201,8 @@ fn check_composite(
 ) {
   let base = geom::Rect { x: -1, y: 1, width: 4, height: 2 };
   let overlay = geom::Rect { x: 2, y: 1, width: 3, height: 3 };
-  layers.quads.push(render::Quad { descriptor: layers.back.descriptor, bounds: base, clip: base });
-  layers.quads.push(render::Quad { descriptor: layers.front.descriptor, bounds: overlay, clip: overlay });
+  layers.quads.push(render::Quad { view: layers.back.view, bounds: base, clip: base });
+  layers.quads.push(render::Quad { view: layers.front.view, bounds: overlay, clip: overlay });
 
   // independent RGBA rows, including translucent red over blue and green over cyan
   let expected: u8[80] = [

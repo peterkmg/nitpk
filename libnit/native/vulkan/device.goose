@@ -21,6 +21,7 @@ struct Features {
   timeline: u32 = 0,
   swapchain_maintenance1: u32 = 0,
   host_query_reset: u32 = 0,
+  push_descriptor: u32 = 0,
 }
 
 // Logical device creation parameters passed across the C ABI boundary.

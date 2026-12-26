@@ -62,7 +62,7 @@ fn saved_matches_prev(out: const Renderer&, frame: const Frame&) -> bool {
 
 // Reports whether `out.texture` currently holds the exact preceding commit of `frame.snapshot`'s surface.
 fn texture_matches_prev(out: const Renderer&, frame: const Frame&) -> bool {
-  return out.texture.descriptor != 0
+  return out.texture.view != 0
     && out.tex_epoch == out.epoch
     && out.tex_surface.same_handle(frame.snapshot.surface)
     && out.tex_commit + 1 == frame.snapshot.commit;
@@ -457,7 +457,7 @@ fn ensure_texture(
   height: u32,
   format: wayland::ShmFormat,
 ) -> bool, bool {
-  if out.texture.descriptor != 0
+  if out.texture.view != 0
     && out.texture.format == format
     && out.texture.width == width
     && out.texture.height == height {

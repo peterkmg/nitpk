@@ -52,8 +52,8 @@ fn prepare_layers(t: goosetest::Test&, device: const render::Device&, layers: vk
 
   let base = geom::Rect { width: 7, height: 5 };
   let overlay = geom::Rect { x: 1, y: 1, width: 2, height: 2 };
-  layers.quads.push(render::Quad { descriptor: layers.back.descriptor, bounds: base, clip: base });
-  layers.quads.push(render::Quad { descriptor: layers.front.descriptor, bounds: overlay, clip: overlay });
+  layers.quads.push(render::Quad { view: layers.back.view, bounds: base, clip: base });
+  layers.quads.push(render::Quad { view: layers.front.view, bounds: overlay, clip: overlay });
 }
 
 // Reports coverage and repair rectangles for a rotating target and its full redraw.
@@ -284,7 +284,7 @@ fn add_marker(
   width: i32,
 ) {
   layers.quads.push(render::Quad {
-    descriptor: layers.front.descriptor,
+    view: layers.front.view,
     bounds: geom::Rect { x: x, y: y, width: 2, height: 2 },
     clip: geom::Rect { x: x, y: y, width: 1, height: 1 },
   });

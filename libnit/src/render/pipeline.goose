@@ -45,7 +45,7 @@ fn sample_rect(snap: const scene::Snapshot&) -> SampleRect {
 // A borrowed sampled layer with its original texture mapping and output-space clip.
 struct Quad {
   frame: wayland::DecorationSnapshot = wayland::DecorationSnapshot {},
-  descriptor: vk::DescriptorSet,
+  view: vk::ImageView,
   bounds: geom::Rect,
   clip: geom::Rect,
   sample: SampleRect = SampleRect {},
@@ -188,7 +188,7 @@ fn draw_layers(
       ];
 
       vk::set_scissor(cmd, clip.x, clip.y, clip.width as u32, clip.height as u32);
-      vk::bind_graphics_set(cmd, pipeline.layout, quad.descriptor);
+      vk::push_sampler(cmd, pipeline.layout, pipeline.sampler, quad.view);
       vk::push_constants(cmd, pipeline.layout, vk::SHADER_STAGE_VERTEX, 0, QUAD_BYTES, params[0]);
       vk::draw(cmd, 4);
 

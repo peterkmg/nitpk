@@ -164,7 +164,7 @@ fn stage_source(
   guard img else { return false; }
 
   frame.img_format = img.format;
-  if out.texture.descriptor != 0
+  if out.texture.view != 0
     && (out.texture.format != img.format
       || out.texture.width != img.width as u32
       || out.texture.height != img.height as u32) {

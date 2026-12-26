@@ -25,9 +25,10 @@ struct shim_vk_features {
   uint32_t timeline;
   uint32_t swapchain_maintenance1;
   uint32_t host_query_reset;
+  uint32_t push_descriptor;
 };
 
-static_assert(sizeof(struct shim_vk_features) == 20);
+static_assert(sizeof(struct shim_vk_features) == 24);
 
 struct shim_vk_device_config {
   uint32_t family;
@@ -36,7 +37,7 @@ struct shim_vk_device_config {
   uint32_t transfer;
 };
 
-static_assert(sizeof(struct shim_vk_device_config) == 32);
+static_assert(sizeof(struct shim_vk_device_config) == 36);
 
 int32_t shim_vk_instance_version(void* version_out)
 {
@@ -203,9 +204,14 @@ void shim_vk_device_features(uint64_t physical, void* out)
     .pNext = &core12,
   };
 
+  VkPhysicalDeviceVulkan14Features core14 = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES,
+    .pNext = &core13,
+  };
+
   VkPhysicalDeviceFeatures2 features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    .pNext = &core13,
+    .pNext = &core14,
   };
 
   vkGetPhysicalDeviceFeatures2(VK_DISPATCH(VkPhysicalDevice, physical), &features);
@@ -215,6 +221,7 @@ void shim_vk_device_features(uint64_t physical, void* out)
     .sync = core13.synchronization2,
     .timeline = core12.timelineSemaphore,
     .host_query_reset = core12.hostQueryReset,
+    .push_descriptor = core14.pushDescriptor,
   };
 
   memcpy(out, &result, sizeof(result));
@@ -414,16 +421,22 @@ int32_t shim_vk_create_device(
     .timelineSemaphore = config.features.timeline,
   };
 
-  const VkPhysicalDeviceVulkan13Features core13 = {
+  VkPhysicalDeviceVulkan13Features core13 = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
     .pNext = &core12,
     .synchronization2 = config.features.sync,
     .dynamicRendering = config.features.rendering,
   };
 
+  const VkPhysicalDeviceVulkan14Features core14 = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES,
+    .pNext = &core13,
+    .pushDescriptor = config.features.push_descriptor,
+  };
+
   const VkDeviceCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    .pNext = &core13,
+    .pNext = &core14,
     .queueCreateInfoCount = queue_count,
     .pQueueCreateInfos = queues,
     .enabledExtensionCount = config.ext_count,

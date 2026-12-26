@@ -72,6 +72,7 @@ int32_t shim_vk_create_sampler_layout(uint64_t device, void* out)
 
   const VkDescriptorSetLayoutCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT,
     .bindingCount = 1,
     .pBindings = &binding,
   };
@@ -85,69 +86,6 @@ int32_t shim_vk_create_sampler_layout(uint64_t device, void* out)
   }
 
   return status;
-}
-
-int32_t shim_vk_create_sampler_pool(uint64_t device, uint32_t count, void* out)
-{
-  const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count };
-
-  const VkDescriptorPoolCreateInfo info = {
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    .maxSets = count,
-    .poolSizeCount = 1,
-    .pPoolSizes = &size,
-  };
-
-  VkDescriptorPool pool;
-  const VkResult status
-      = vkCreateDescriptorPool(VK_DISPATCH(VkDevice, device), &info, nullptr, &pool);
-
-  if (status == VK_SUCCESS) {
-    shim_vk_store_u64(out, VK_TOKEN(pool));
-  }
-
-  return status;
-}
-
-int32_t shim_vk_allocate_set(uint64_t device, uint64_t pool, uint64_t layout, void* out)
-{
-  const VkDescriptorSetLayout bindings = VK_HANDLE(VkDescriptorSetLayout, layout);
-
-  const VkDescriptorSetAllocateInfo info = {
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    .descriptorPool = VK_HANDLE(VkDescriptorPool, pool),
-    .descriptorSetCount = 1,
-    .pSetLayouts = &bindings,
-  };
-
-  VkDescriptorSet set;
-  const VkResult status = vkAllocateDescriptorSets(VK_DISPATCH(VkDevice, device), &info, &set);
-
-  if (status == VK_SUCCESS) {
-    shim_vk_store_u64(out, VK_TOKEN(set));
-  }
-
-  return status;
-}
-
-void shim_vk_write_sampler(
-    uint64_t device, uint64_t descriptor, uint64_t sampler, uint64_t view, int32_t layout)
-{
-  const VkDescriptorImageInfo image = {
-    .sampler = VK_HANDLE(VkSampler, sampler),
-    .imageView = VK_HANDLE(VkImageView, view),
-    .imageLayout = (VkImageLayout)layout,
-  };
-
-  const VkWriteDescriptorSet write = {
-    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-    .dstSet = VK_HANDLE(VkDescriptorSet, descriptor),
-    .descriptorCount = 1,
-    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    .pImageInfo = &image,
-  };
-
-  vkUpdateDescriptorSets(VK_DISPATCH(VkDevice, device), 1, &write, 0, nullptr);
 }
 
 int32_t shim_vk_create_pipeline_layout(

@@ -10,6 +10,7 @@ namespace vk = vulkan;
 enum DeviceReject {
   None,
   ApiVersion,
+  MissingPushDescriptor,
   MissingDynamicRendering,
   MissingSync2,
   MissingTimelineSemaphore,
@@ -37,6 +38,7 @@ fn reject_reason(reason: DeviceReject) -> const u8[:] {
   match reason {
     None => "ok",
     ApiVersion => "Vulkan 1.4 device required",
+    MissingPushDescriptor => "missing pushDescriptor core feature",
     MissingDynamicRendering => "missing dynamicRendering core feature",
     MissingSync2 => "missing synchronization2 core feature",
     MissingTimelineSemaphore => "missing timelineSemaphore core feature",
@@ -150,6 +152,7 @@ fn find_missing_wsi_instance_ext(extensions: const vk::Extension[:]) -> const u8
 // `DeviceReject.None` when core requirements are met, or the first failing requirement.
 fn evaluate_core_caps(api_version: u32, features: const vk::Features&, needs_timeline: bool) -> DeviceReject {
   guard vk::supports_1_4(api_version) else { return DeviceReject.ApiVersion; }
+  guard features.push_descriptor != 0 else { return DeviceReject.MissingPushDescriptor; }
   guard features.rendering != 0 else { return DeviceReject.MissingDynamicRendering; }
   guard features.sync != 0 else { return DeviceReject.MissingSync2; }
   guard !needs_timeline || features.timeline != 0 else { return DeviceReject.MissingTimelineSemaphore; }

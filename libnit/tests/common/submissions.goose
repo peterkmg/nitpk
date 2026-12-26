@@ -206,7 +206,7 @@ fn record_redraw(
   let black: f32[4] = [0.0, 0.0, 0.0, 1.0];
   let bounds = frame.snapshot.bounds;
   let quads = [render::Quad {
-    descriptor: texture.descriptor,
+    view: texture.view,
     bounds: bounds,
     clip: bounds,
     sample: render::sample_rect(frame.snapshot),

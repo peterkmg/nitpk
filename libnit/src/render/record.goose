@@ -358,9 +358,9 @@ fn record_gfx_scene(
   }
 
   var quads: Quad[..1] = [];
-  if texture.descriptor != 0 {
+  if texture.view != 0 {
     quads.push(Quad {
-      descriptor: texture.descriptor,
+      view: texture.view,
       bounds: args.bounds,
       clip: args.bounds,
       frame: args.frame,

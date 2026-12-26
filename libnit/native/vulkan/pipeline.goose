@@ -15,10 +15,6 @@ extern fn destroy_sampler(device: Device, sampler: Sampler, allocator: u64 = 0) 
 
 extern fn destroy_set_layout(device: Device, layout: SetLayout, allocator: u64 = 0) = "vkDestroyDescriptorSetLayout";
 
-extern fn destroy_descriptor_pool(
-  device: Device, pool: DescriptorPool, allocator: u64 = 0,
-) = "vkDestroyDescriptorPool";
-
 extern fn destroy_pipeline_layout(
   device: Device, layout: PipelineLayout, allocator: u64 = 0,
 ) = "vkDestroyPipelineLayout";
@@ -37,23 +33,6 @@ extern fn create_shader_raw(
 extern fn create_sampler(device: Device, filter: i32, address: i32, out: Sampler&) -> i32 = "shim_vk_create_sampler";
 
 extern fn create_sampler_layout(device: Device, out: SetLayout&) -> i32 = "shim_vk_create_sampler_layout";
-
-extern fn create_sampler_pool(device: Device, count: u32, out: DescriptorPool&) -> i32 = "shim_vk_create_sampler_pool";
-
-extern fn allocate_set(
-  device: Device,
-  pool: DescriptorPool,
-  layout: SetLayout,
-  out: DescriptorSet&,
-) -> i32 = "shim_vk_allocate_set";
-
-extern fn write_sampler(
-  device: Device,
-  descriptor: DescriptorSet,
-  sampler: Sampler,
-  view: ImageView,
-  layout: i32,
-) = "shim_vk_write_sampler";
 
 extern fn create_pipeline_layout(
   device: Device,

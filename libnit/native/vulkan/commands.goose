@@ -140,9 +140,12 @@ extern fn set_viewport(cmd: CommandBuffer, width: u32, height: u32) = "shim_vk_s
 
 extern fn set_scissor(cmd: CommandBuffer, x: i32, y: i32, width: u32, height: u32) = "shim_vk_set_scissor";
 
-extern fn bind_graphics_set(
-  cmd: CommandBuffer, layout: PipelineLayout, descriptor: DescriptorSet,
-) = "shim_vk_bind_graphics_set";
+extern fn push_sampler(
+  cmd: CommandBuffer,
+  layout: PipelineLayout,
+  sampler: Sampler,
+  view: ImageView,
+) = "shim_vk_push_sampler";
 
 extern fn image_barriers2(
   cmd: CommandBuffer, first: const ImageBarrier&, second: const ImageBarrier&,
