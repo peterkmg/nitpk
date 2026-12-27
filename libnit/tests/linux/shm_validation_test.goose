@@ -173,7 +173,7 @@ fn assert_bad_buffer_layout(
 
   live::assert_error(t, peer, pool_id, c.expected_code);
   t.assert_eq(0, state.shm.live_fds);
-  t.assert_eq(0, state.shm_buffers.live);
+  t.assert_eq(0, state.buffers.live);
 }
 
 // Builds a `LayoutErrorCase` value for one invalid `wl_shm_pool.create_buffer` check.

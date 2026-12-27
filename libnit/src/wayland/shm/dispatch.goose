@@ -240,7 +240,7 @@ fn create_shm_buffer(
     return;
   }
 
-  let buf_handle = state.shm_buffers.next_handle();
+  let buf_handle = state.buffers.next_handle();
 
   // wl_buffer is frozen at version 1 regardless of factory version
   guard srv.bind_object(tx, call.client_slot, req.id, server::Object.Buffer {
@@ -249,7 +249,7 @@ fn create_shm_buffer(
 
   backing.ref_count += 1;
 
-  state.shm_buffers.commit_slot(ShmBuffer {
+  state.buffers.commit_slot(ClientBuffer {
     active: true,
     gen: buf_handle.gen,
     client_slot: call.client_slot,
@@ -419,7 +419,7 @@ fn dispatch_buffer(
   guard call.opcode == wl::BUFFER_REQ_DESTROY else { return DispatchResult.BadOpcode; }
   guard wl::decode_buffer_destroy(reader) else { return DispatchResult.BadArgs; }
 
-  if state.release_shm_buffer(call.handle) {
+  if state.release_buffer(call.handle) {
     srv.destroy_object(tx, call.client_slot, call.obj_id, true);
   }
 

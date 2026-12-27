@@ -219,7 +219,7 @@ recursive fn release_cached_commit(
   state.free_cached_commit_shell(commit_h);
 
   if drop_img.is_set() {
-    let _ = state.release_shm_image(drop_img);
+    let _ = state.release_content(drop_img);
   }
 
   if surf_h.is_set() {

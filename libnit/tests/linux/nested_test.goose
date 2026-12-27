@@ -61,7 +61,7 @@ fn test_pending_target_tracks_reused_slot(t: goosetest::Test&) {
   t.assert_true(old.is_set());
   state.surfaces.items[old.slot].painted = 3;
   wayland::disconnect_client(srv, rx, tx, state, first.slot);
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
 
   var next = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, next);
@@ -147,7 +147,7 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   t.assert_false(srv.clients[peer.slot].closing);
   t.assert_false(renderer.last.surface.is_set());
   t.assert_true(lower.same_handle(wayland::hit_test(srv, state, 0, 0).surface));
-  t.assert_eq(1, state.shm_images.items[lower_image.slot].ref_count);
+  t.assert_eq(1, state.contents.items[lower_image.slot].ref_count);
   t.assert_eq(0, renderer.pending().len);
   t.assert_eq(1, renderer.painted().len);
   t.assert_true(renderer.painted()[0].image.same_handle(lower_image));
@@ -155,7 +155,7 @@ fn test_oversize_scene_rejects_only_its_client(t: goosetest::Test&) {
   wayland::disconnect_client(srv, rx, tx, state, peer.slot);
 
   wayland::disconnect_client(srv, rx, tx, state, owner.slot);
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
@@ -207,12 +207,12 @@ fn test_nested_backpressure_coalesce_unmap(t: goosetest::Test&) {
   t.assert_eq(4, frame.snapshot.commit);
   out.last = frame.snapshot;
   out.pending().clear();
-  t.assert_true(state.release_shm_image(frame.snapshot.image));
+  t.assert_true(state.release_content(frame.snapshot.image));
 
   wl_req::req_surface_attach(s.req, ids.wl_id, 0, 0, 0);
   wl_req::req_surface_commit(s.req, ids.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
 
   t.assert_true(link.service(out, srv, tx, state, rt));
   var clear = render::Frame {};

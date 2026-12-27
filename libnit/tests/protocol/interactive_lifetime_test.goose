@@ -129,7 +129,7 @@ fn test_dismissed_popup_discards_resumed_copy(t: goosetest::Test&) {
   t.assert_true(harness::map_menu(srv, rx, tx, state, a, item));
   let surface = state.desktop.stack.last;
   let image = state.surfaces.items[surface.slot].image;
-  t.assert_true(state.retain_shm_image(image));
+  t.assert_true(state.retain_content(image));
   wl_req::req_surface_attach(a.req, item.ids.wl_id, item.buf, 0, 0);
   t.assert_true(harness::flush(srv, rx, tx, state, a));
 
@@ -149,7 +149,7 @@ fn test_dismissed_popup_discards_resumed_copy(t: goosetest::Test&) {
   t.assert_eq(1, a.released_buffers.len);
   t.assert_eq(item.buf, a.released_buffers[0]);
   t.assert_false(state.shm_workers.ready[a.slot].done);
-  t.assert_false(state.shm_images.is_live(image));
+  t.assert_false(state.contents.is_live(image));
   t.assert_true(parent.same_handle(state.desktop.stack.last));
   t.assert_false(state.surfaces.items[surface.slot].window.toplevel.is_set());
   t.assert_eq(0, wayland::deliver_repaint_batches(srv, tx, state, 110));

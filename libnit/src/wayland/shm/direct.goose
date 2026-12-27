@@ -48,7 +48,7 @@ fn compute_direct_repair_bbox(
   slot: const DirectSlot&,
   surface_handle: ds::Handle,
   surface: const Surface&?,
-  prev: const ShmImage?,
+  prev: const Content?,
   plan: const ShmCopyPlan&,
 ) -> geom::Rect {
   let buf = plan.buf;
@@ -392,7 +392,7 @@ fn try_direct_shm_copy(
         return DirectCopyOutcome.Fallback, ds::Handle {}, ShmCopyStatus.Ok;
   }
 
-  let prev: ShmImage? = if surface { state.shm_images.live_slot(surface.image) } else { null };
+  let prev: Content? = if surface { state.contents.live_slot(surface.image) } else { null };
   let revision = if surface { surface.commit_seq } else { 0 };
   let slot_idx = state.select_direct_slot(surface_handle, revision, prev && prev.ref_count == 1, plan.copy_bytes);
   if slot_idx < 0 { return DirectCopyOutcome.Fallback, ds::Handle {}, ShmCopyStatus.Ok; }

@@ -114,7 +114,7 @@ recursive fn sync_tree_geometry(
 
       let child = state.surfaces.live_slot(child_h);
       if child {
-        let img = state.shm_images.live_slot(child.image);
+        let img = state.contents.live_slot(child.image);
         if added && img {
           let size = child.mapping.logical_size(geom::Size { width: img.width, height: img.height });
           let vx = geom::clamp_i32(origin_x + off_x);

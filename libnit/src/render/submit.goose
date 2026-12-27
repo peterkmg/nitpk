@@ -98,6 +98,7 @@ fn finish_submit(
     var fd: i32 = -1;
     let res = vk::get_semaphore_fd(device.handle, device.sem_fd_fn, out.ep_sem, fd);
     if res == vk::SUCCESS && fd >= 0 {
+      if out.readers.len > 0 { out.publish_readers(fd); }
       if epfd >= 0 && platform::poll_add(epfd, fd, platform::POLL_IN, server::TAG_GPU_FENCE) {
         out.sync_fd = fd;
         return;
@@ -375,7 +376,7 @@ fn submit_single_queue(
   guard out.begin_gfx_cmd() else { return false; }
 
   if out.layers.len > 0 {
-    out.record_layers(target, result);
+    out.record_layers(target, result, device.family);
   } else {
     out.record_single(target, frame, upload, result);
   }

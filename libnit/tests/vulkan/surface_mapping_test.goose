@@ -308,7 +308,7 @@ fn test_retired_upload_reuse(t: goosetest::Test&) {
 fn commit_seeded_direct_image(state: wayland::State&, mapped: u64, fill: u8) -> ds::Handle {
   let seed: u8[64] = [fill; 64];
   vk::write_mapped_bytes(mapped, 0, seed[0], 64);
-  let direct_src = wayland::ShmBuffer { width: 4, height: 4, stride: 16, format: wayland::ShmFormat.Xrgb8888, .. };
+  let direct_src = wayland::ClientBuffer { width: 4, height: 4, stride: 16, format: wayland::ShmFormat.Xrgb8888, .. };
   let direct_desc = wayland::DirectImageDesc {
     owner: ds::Handle {},
     buf: direct_src,
@@ -344,7 +344,7 @@ fn test_direct_slot_downsize_shrinks(t: goosetest::Test&) {
 
   let direct_img = state.commit_seeded_direct_image(out.direct[0].mapped, 0x5a);
   defer {
-    let _ = state.release_shm_image(direct_img);
+    let _ = state.release_content(direct_img);
   }
   let changed, ok = device.ensure_texture(out, 8, 8, wayland::ShmFormat.Xrgb8888);
   t.assert_true(changed && ok);
@@ -354,7 +354,7 @@ fn test_direct_slot_downsize_shrinks(t: goosetest::Test&) {
   t.assert_eq(8 * 8 * 4, out.direct[0].capacity);
   t.assert_eq(8 * 8 * 4, state.direct_slots.slots[0].capacity);
   t.assert_eq(9, out.tex_commit);
-  let detached = state.shm_images.live_slot(direct_img);
+  let detached = state.contents.live_slot(direct_img);
   if detached {
     t.assert_eq(-1, detached.direct_slot);
     t.assert_eq(0, detached.mmap_addr);
@@ -366,9 +366,9 @@ fn test_direct_slot_downsize_shrinks(t: goosetest::Test&) {
   t.assert_eq(0x5a, view.bytes[0]);
 }
 
-fn pool_shm_image(width: i32, height: i32, pixel_off: i64) -> wayland::ShmImage {
+fn pool_shm_image(width: i32, height: i32, pixel_off: i64) -> wayland::Content {
   let stride = width * 4;
-  return wayland::ShmImage {
+  return wayland::Content {
     active: true,
     width: width,
     height: height,

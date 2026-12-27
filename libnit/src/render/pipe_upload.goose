@@ -133,11 +133,12 @@ fn prepare_pipe_upload(
   let can_keep = !frame.is_clear
     && out.layers.len == 0
     && out.pending().len == 1
+    && !frame.snapshot.imported.is_set()
     && frame.snapshot.frame.caption == 0
     && frame.snapshot.surface.same_handle(pipe.surface);
 
   if can_keep {
-    let img = state.shm_images.live_slot(frame.snapshot.image);
+    let img = state.contents.live_slot(frame.snapshot.image);
     if img
       && img.direct_slot >= 0
       && img.direct_slot == pipe.slot_idx

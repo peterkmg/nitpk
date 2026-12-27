@@ -2,9 +2,9 @@
 
 Versions give the highest advertised global version followed by the upstream version in [wayland-db](https://github.com/mahkoh/wayland-db). Partial entries describe the remaining gaps. A dash means the global is absent.
 
-Headless, offscreen and nested sessions advertise the same globals except for `wl_shm` (offscreen and nested) and `wl_output` and `wl_seat` (nested only). The shell advertises decoration support in all three modes. Clipboard transfer needs the nested seat.
+Headless, offscreen and nested sessions advertise the same globals except for `wl_shm` (offscreen and nested) `wl_output` and `wl_seat` (nested only), and `zwp_linux_dmabuf_v1` (capable offscreen devices only). The shell advertises decoration support in all three modes. Clipboard transfer needs the nested seat.
 
-Run `just test-globals` to compare all three registries with this table and exercise the advertised bind versions. The check requires Vulkan, headless labwc and `wayland-info`.
+Run `just test-globals` to compare all three registries with this table and exercise the advertised bind versions. The check requires Vulkan, headless labwc and `wayland-info`. Run `just test-dmabuf` with a Vulkan producer supporting linear ARGB8888 and sync file export to verify import, synchronization and pixels.
 
 | Protocol                                        | Type         | Version   | Status                | Comment                                                                                                                             |
 | ----------------------------------------------- | ------------ | --------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,7 +18,7 @@ Run `just test-globals` to compare all three registries with this table and exer
 | `wl_shell`                                      | core         | - / 1     | rejected              | Deprecated in `wayland.xml`; superseded by `xdg-shell`.                                                                             |
 | `xdg-shell`                                     | stable       | 1 / 7     | partially implemented | Tested v1 in all modes. Stacking, title, app_id, close and popups. Nested move, resize and popup grabs. Minimize is a no-op.       |
 | `viewporter`                                    | stable       | 1 / 1     | implemented           | Double-buffered 24.8 source crop and integer destination after transform and scale. Bounds checked at commit. |
-| `linux-dmabuf-v1`                               | stable       | - / 6     | planned               | Stage 4-5: format/modifier negotiation, GPU import, and composition fallback.                                                       |
+| `linux-dmabuf-v1`                               | stable       | 4 / 6     | partially implemented | Capable offscreen devices only. Linear ARGB8888, implicit sync and composition feedback. No scanout.                                |
 | `presentation-time`                             | stable       | - / 3     | planned               | Stage 4: native output feedback only; withheld where presentation clock is unavailable.                                             |
 | `tablet-v2`                                     | stable       | - / 2     | not considered        |                                                                                                                                     |
 | `fractional-scale-v1`                           | staging      | 1 / 1     | implemented           | Per-surface preferences and live scale changes on one output. Tested at 120, 150 and 180 with nested input and offscreen rendering. |

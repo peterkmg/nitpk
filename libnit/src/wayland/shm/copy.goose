@@ -21,7 +21,7 @@ const MAX_SHM_STRIP_STRIDE: i32 = 256;
 
 // Validated backing descriptor, layout extents, and owner handle for one SHM copy attempt.
 struct ShmCopyPlan {
-  buf: ShmBuffer = ShmBuffer {},
+  buf: ClientBuffer = ClientBuffer {},
   owner: ds::Handle = ds::Handle {},
   backing_fd: i32 = -1,
   shrink_sealed: bool = false,
@@ -132,7 +132,7 @@ fn read_shm_strips_with<ReadAt, WriteRow>(
 //
 // `Ok` after copying every visible byte, `BackingTruncated` on EOF, or `ReadError`
 // for a failed read or invalid strip bounds.
-fn read_shm_strips<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) -> ShmCopyStatus {
+fn read_shm_strips<ReadAt>(fd: i32, dst: u8[:], buf: ClientBuffer, row_bytes: i64) -> ShmCopyStatus {
   var packed = dst;
   return read_shm_strips_with(fd, buf.offset as i64, buf.stride as i64, row_bytes, buf.height as i64, ReadAt) {
     row => {
@@ -162,7 +162,7 @@ fn read_shm_strips<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) 
 // **Returns**
 //
 // `ShmCopyStatus.Ok`, `BackingTruncated`, or `ReadError`.
-checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ShmBuffer, row_bytes: i64) -> ShmCopyStatus {
+checkfree fn copy_shm_pixels_with<ReadAt>(fd: i32, dst: u8[:], buf: ClientBuffer, row_bytes: i64) -> ShmCopyStatus {
   if buf.stride == row_bytes {
     return read_exact_at(fd, dst, buf.offset, ReadAt);
   }
@@ -228,7 +228,7 @@ fn verify_shm_backing_size(
 }
 
 // Validates the buffer, backing file, layout, and copy-byte quota before pixel allocation.
-fn plan_shm_copy(state: State&, buf: const ShmBuffer&, owner: ds::Handle, out: ShmCopyPlan&) -> ShmCopyStatus {
+fn plan_shm_copy(state: State&, buf: const ClientBuffer&, owner: ds::Handle, out: ShmCopyPlan&) -> ShmCopyStatus {
   let backing = state.shm_backings.live_slot(buf.backing);
   guard backing && backing.fd >= 0 else { return ShmCopyStatus.InvalidBuffer; }
 
@@ -252,13 +252,13 @@ fn plan_shm_copy(state: State&, buf: const ShmBuffer&, owner: ds::Handle, out: S
   return ShmCopyStatus.Ok;
 }
 
-// Copies `buffer_handle` into a tightly packed compositor-owned `ShmImage` using `ReadAt`.
+// Copies `buffer_handle` into a tightly packed compositor-owned `Content` using `ReadAt`.
 // Rolls back the temporary pixel slice on any failure so a partial image is never exposed.
 //
 // **Parameters**
 //
 // - `state` — Core state owning SHM buffers, backings, images, and accounting.
-// - `buffer_handle` — Generation-checked `ShmBuffer` handle to copy from.
+// - `buffer_handle` — Generation-checked `ClientBuffer` handle to copy from.
 // - `client_gen` — Live generation counter of the owning client (`0` if unattributed).
 // - `ReadAt` — Positional reader invoked for each contiguous, strip or per-row read.
 //
@@ -269,7 +269,7 @@ fn plan_shm_copy(state: State&, buf: const ShmBuffer&, owner: ds::Handle, out: S
 fn copy_shm_buffer_with<ReadAt>(
   state: State&, buffer_handle: ds::Handle, client_gen: u32,
 ) -> ds::Handle, ShmCopyStatus {
-  let buf = state.shm_buffers.live_slot(buffer_handle);
+  let buf = state.buffers.live_slot(buffer_handle);
   guard buf else { return ds::Handle {}, ShmCopyStatus.InvalidBuffer; }
 
   let owner = if buf.client_slot >= 0 && client_gen != 0 {
@@ -302,7 +302,7 @@ fn copy_planned_shm_with<ReadAt>(state: State&, plan: const ShmCopyPlan&) -> ds:
   var committed = false;
   defer if !committed {
     pixels.free_slice(pixels.items[pixel_off..pixel_off + plan.copy_bytes]);
-    if state.shm_images.live == 0 { let _ = pixels.trim(); }
+    if state.contents.live == 0 { let _ = pixels.trim(); }
   }
 
   let pread_start = if tracing { clock_ns() } else { 0 };
@@ -336,7 +336,7 @@ fn copy_planned_shm_with<ReadAt>(state: State&, plan: const ShmCopyPlan&) -> ds:
 // **Parameters**
 //
 // - `state` — Core state owning SHM buffers, backings, images, and accounting.
-// - `buffer_handle` — Generation-checked `ShmBuffer` handle to copy from.
+// - `buffer_handle` — Generation-checked `ClientBuffer` handle to copy from.
 // - `client_gen` — Live generation counter of the owning client (`0` if unattributed).
 //
 // **Returns**
@@ -372,7 +372,7 @@ fn post_shm_copy_error(
 ) {
   guard status != ShmCopyStatus.Ok;
 
-  let buf = state.shm_buffers.live_slot(buffer_handle);
+  let buf = state.buffers.live_slot(buffer_handle);
   guard buf;
 
   let client_slot = buf.client_slot;
@@ -434,7 +434,7 @@ fn post_shm_copy_error(
 // - `srv` — Wire server owning client slots and object table.
 // - `tx` — Shared transmit byte pool.
 // - `state` — Core state owning SHM buffers.
-// - `buffer_handle` — Generation-checked `ShmBuffer` handle to release on the wire.
+// - `buffer_handle` — Generation-checked `ClientBuffer` handle to release on the wire.
 //
 // **Returns**
 //
@@ -446,9 +446,11 @@ fn send_shm_buffer_release(
   state: State&,
   buffer_handle: ds::Handle,
 ) -> bool {
-  let buf = state.shm_buffers.live_slot(buffer_handle);
+  let buf = state.buffers.live_slot(buffer_handle);
   guard buf else { return false; }
 
+  // imported buffers stay busy until the last current and submitted use retires
+  if buf.imported.is_set() { return false; }
   let client_slot = buf.client_slot;
   let object_id = buf.object_id;
   guard client_slot >= 0 && client_slot < srv.clients.len else { return false; }

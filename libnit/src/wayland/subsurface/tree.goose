@@ -113,7 +113,7 @@ fn is_tree_visible(state: State&, surface_h: ds::Handle, require_mapping: bool =
     let surf = state.surfaces.live_slot(cur);
     if !surf || !surf.visible { return false; }
 
-    if mapping && (depth > MAX_SUBSURFACE_DEPTH || !state.shm_images.is_live(surf.image)) { return false; }
+    if mapping && (depth > MAX_SUBSURFACE_DEPTH || !state.contents.is_live(surf.image)) { return false; }
 
     if surf.subsurface.is_set() {
       let sub = state.subsurfaces.live_slot(surf.subsurface);
@@ -162,7 +162,7 @@ fn prospective_surface_size(state: State&, surf: const Surface&, cc: const Cache
     }
   }
 
-  let img = state.shm_images.live_slot(img_h);
+  let img = state.contents.live_slot(img_h);
   guard img else { return geom::Size {}; }
 
   return mapping.logical_size(geom::Size { width: img.width, height: img.height });

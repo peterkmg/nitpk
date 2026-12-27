@@ -254,7 +254,7 @@ fn test_two_level_sync_and_unrelated_tree(t: goosetest::Test&) {
   let peer_ids = harness::map_toplevel(t, srv, rx, tx, state, peer);
   t.assert_true(state.is_effectively_sync(tree.grand_h));
   t.assert_eq(0, state.surfaces.items[tree.grand_h.slot].commit_seq);
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
 
   // unrelated peer advances while grand stays cached, and root commit alone leaves grand cached
   let cb_peer = peer.commit_frame(peer_ids.wl_id);
@@ -276,7 +276,7 @@ fn test_two_level_sync_and_unrelated_tree(t: goosetest::Test&) {
   wl_req::req_subsurface_set_position(s.req, tree.sub_g, 99, 99);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(0, state.surfaces.items[tree.child_h.slot].commit_seq);
-  t.assert_eq(4, state.shm_images.live);
+  t.assert_eq(4, state.contents.live);
 
   // root commits: both child and grand apply atomically at (10,20) and (25,45), not (99,99)
   wl_req::req_surface_commit(s.req, tree.root_wl);
@@ -332,12 +332,12 @@ fn test_inherited_desync_and_flush_on_set_desync(t: goosetest::Test&) {
   let cb_g3 = s.commit_frame(tree.grand);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(2, state.surfaces.items[tree.grand_h.slot].commit_seq);
-  t.assert_eq(4, state.shm_images.live);
+  t.assert_eq(4, state.contents.live);
 
   wl_req::req_subsurface_set_desync(s.req, tree.sub_c);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_eq(3, state.surfaces.items[tree.grand_h.slot].commit_seq);
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
   t.assert_eq(1, wayland::deliver_repaint_batches(srv, tx, state, 30));
   t.assert_true(harness::drain_outbound(srv, tx, s));
   t.assert_true(s.has_done_callback(cb_g3));
@@ -367,35 +367,35 @@ fn test_cached_replacements_content_and_callbacks(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   let child_h = harness::resolve_surface(t, srv, state, s.slot, child);
   let img0 = state.surfaces.items[child_h.slot].image;
-  t.assert_eq(2, state.shm_images.live);
+  t.assert_eq(2, state.contents.live);
 
   // cached replace C1 + cb1, overwrite C2 + cb2 (releases C1), detach + cb3 (releases C2), re-attach C3 + cb4
   wl_req::req_surface_attach(s.req, child, buf, 0, 0);
   let cb1 = s.commit_frame(child);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
 
   wl_req::req_surface_attach(s.req, child, buf, 0, 0);
   let cb2 = s.commit_frame(child);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
   t.assert_true(img0.same_handle(state.surfaces.items[child_h.slot].image));
 
   wl_req::req_surface_attach(s.req, child, 0, 0, 0);
   let cb3 = s.commit_frame(child);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(2, state.shm_images.live);
+  t.assert_eq(2, state.contents.live);
 
   wl_req::req_surface_attach(s.req, child, buf, 0, 0);
   let cb4 = s.commit_frame(child);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
   t.assert_eq(0, wayland::deliver_repaint_batches(srv, tx, state, 10));
 
   wl_req::req_surface_commit(s.req, root.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(2, state.shm_images.live);
-  t.assert_false(state.shm_images.is_live(img0));
+  t.assert_eq(2, state.contents.live);
+  t.assert_false(state.contents.is_live(img0));
   t.assert_eq(2, state.surfaces.items[child_h.slot].commit_seq);
 
   let expected: u32[4] = [cb1, cb2, cb3, cb4];

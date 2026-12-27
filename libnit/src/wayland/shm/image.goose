@@ -1,35 +1,14 @@
-// Compositor-owned ShmImage lifetimes, reference counting, pixel views, and copy accounting.
+// Compositor-owned Content lifetimes, reference counting, pixel views, and copy accounting.
 namespace wayland;
 
 import ffi;
 
 import src.geom.geom;
 
-// Compositor-owned private pixel copy stored either in `state.pixels`, an owned anonymous mmap,
-// or a renderer-owned direct staging slot (`direct_slot >= 0`).
-struct ShmImage {
-  active: bool = false,
-  gen: u32 = 0,
-  next_free: i32 = -1,
-  client: ds::Handle = ds::Handle {},
-  format: ShmFormat = ShmFormat.Xrgb8888,
-  width: i32 = 0,
-  height: i32 = 0,
-  stride: i32 = 0,
-  pixel_off: i64 = 0,
-  mmap_addr: u64 = 0,
-  byte_len: i64 = 0,
-  ref_count: i32 = 0,
-  direct_slot: i32 = -1,
-  direct_opaque: bool = false,
-  repaired_bytes: i64 = 0,
-  damage_area: geom::Rect = geom::Rect {},
-}
-
-// Parameters describing a newly copied direct-staging `ShmImage`.
+// Parameters describing a newly copied direct-staging `Content`.
 struct DirectImageDesc {
   owner: ds::Handle = ds::Handle {},
-  buf: ShmBuffer = ShmBuffer {},
+  buf: ClientBuffer = ClientBuffer {},
   row_bytes: i64 = 0,
   copy_bytes: i64 = 0,
   slot_idx: i32 = -1,
@@ -55,7 +34,7 @@ fn can_reserve_copy(state: State&, client: ds::Handle, copy_bytes: i64) -> bool 
   let lim = state.shm.limits;
 
   guard copy_bytes > 0 else { return false; }
-  guard state.shm_images.live + state.shm_workers.inflight < lim.max_images else { return false; }
+  guard state.contents.live + state.shm_workers.inflight < lim.max_images else { return false; }
   guard copy_bytes <= lim.max_server_copy_bytes - state.shm.total_copy_bytes else { return false; }
 
   if client.is_set() && client.slot < server::MAX_CLIENTS {
@@ -96,17 +75,6 @@ fn release_shm_copy_quota(state: State&, owner: ds::Handle, copy_bytes: i64) {
   }
 }
 
-// Allocates the next `ShmImage` slot, initializes its live header fields, and returns its handle.
-fn insert_shm_image(state: State&, image: ShmImage) -> ds::Handle {
-  let img_handle = state.shm_images.next_handle();
-  var entry = image;
-  entry.active = true;
-  entry.gen = img_handle.gen;
-  entry.ref_count = 1;
-  state.shm_images.commit_slot(entry);
-  return img_handle;
-}
-
 // Reserves copy-byte quota for `owner` and increments global copied-byte accounting.
 inline fn charge_shm_copy(state: State&, owner: ds::Handle, copy_bytes: i64) {
   state.reserve_shm_copy_quota(owner, copy_bytes);
@@ -120,7 +88,7 @@ inline fn release_direct_slot_ref(state: State&, slot: i32) {
   }
 }
 
-// Commits a completed synchronous `ShmImage` slot backed by `state.pixels` and updates accounting.
+// Commits a completed synchronous `Content` slot backed by `state.pixels` and updates accounting.
 //
 // **Parameters**
 //
@@ -133,16 +101,16 @@ inline fn release_direct_slot_ref(state: State&, slot: i32) {
 //
 // **Returns**
 //
-// Generation-checked `Handle` to the newly committed `ShmImage`.
+// Generation-checked `Handle` to the newly committed `Content`.
 fn commit_shm_image(
   state: State&,
   owner: ds::Handle,
-  buf: ShmBuffer,
+  buf: ClientBuffer,
   row_bytes: i64,
   pixel_off: i64,
   copy_bytes: i64,
 ) -> ds::Handle {
-  let img_handle = state.insert_shm_image(ShmImage {
+  let img_handle = state.insert_content(Content {
     client: owner,
     format: buf.format,
     width: buf.width,
@@ -158,7 +126,7 @@ fn commit_shm_image(
   return img_handle;
 }
 
-// Commits a worker-copied `ShmImage` backed by an owned anonymous `mmap` whose quota was already reserved.
+// Commits a worker-copied `Content` backed by an owned anonymous `mmap` whose quota was already reserved.
 //
 // **Parameters**
 //
@@ -168,9 +136,9 @@ fn commit_shm_image(
 //
 // **Returns**
 //
-// Generation-checked `Handle` to the newly committed `ShmImage`.
+// Generation-checked `Handle` to the newly committed `Content`.
 fn commit_mapped_shm_image(state: State&, job: const ShmInflightJob&, mmap_addr: u64) -> ds::Handle {
-  return state.insert_shm_image(ShmImage {
+  return state.insert_content(Content {
     client: job.owner,
     format: job.format,
     width: job.width,
@@ -182,7 +150,7 @@ fn commit_mapped_shm_image(state: State&, job: const ShmInflightJob&, mmap_addr:
   });
 }
 
-// Commits an in-thread `ShmImage` backed by a renderer-owned direct staging slot.
+// Commits an in-thread `Content` backed by a renderer-owned direct staging slot.
 //
 // **Parameters**
 //
@@ -191,9 +159,9 @@ fn commit_mapped_shm_image(state: State&, job: const ShmInflightJob&, mmap_addr:
 //
 // **Returns**
 //
-// Generation-checked `Handle` to the newly committed `ShmImage`.
+// Generation-checked `Handle` to the newly committed `Content`.
 fn commit_direct_shm_image(state: State&, desc: const DirectImageDesc&) -> ds::Handle {
-  let img_handle = state.insert_shm_image(ShmImage {
+  let img_handle = state.insert_content(Content {
     client: desc.owner,
     format: desc.buf.format,
     width: desc.buf.width,
@@ -217,20 +185,20 @@ fn commit_direct_shm_image(state: State&, desc: const DirectImageDesc&) -> ds::H
   return img_handle;
 }
 
-// Appends all tightly packed bytes of a live `ShmImage` into `out` without extra intermediate copies.
+// Appends all tightly packed bytes of a live `Content` into `out` without extra intermediate copies.
 //
 // **Parameters**
 //
 // - `state` — Core state owning SHM images and pixel pool.
-// - `handle` — Generation-checked `ShmImage` handle.
+// - `handle` — Generation-checked `Content` handle.
 // - `out` — Destination byte builder receiving packed pixels.
 //
 // **Returns**
 //
 // `true` if the image was live and its bytes were appended, `false` otherwise.
 fn append_shm_image_bytes(state: State&, handle: ds::Handle, out: u8[>..]&) -> bool {
-  let img = state.shm_images.live_slot(handle);
-  guard img else { return false; }
+  let img = state.contents.live_slot(handle);
+  guard img && !img.imported.is_set() else { return false; }
 
   if img.mmap_addr != 0 {
     return ffi::bytes(img.mmap_addr, img.byte_len, out);
@@ -244,20 +212,20 @@ fn append_shm_image_bytes(state: State&, handle: ds::Handle, out: u8[>..]&) -> b
   return true;
 }
 
-// Returns a read-only `PixelView` borrowing the tightly packed bytes of a live `ShmImage`.
+// Returns a read-only `PixelView` borrowing the tightly packed bytes of a live `Content`.
 // Materializes an `mmap`-backed image into `state.pixels` on demand if a borrowed slice view is requested.
 //
 // **Parameters**
 //
 // - `state` — Core state owning SHM images.
-// - `handle` — Generation-checked `ShmImage` handle.
+// - `handle` — Generation-checked `Content` handle.
 //
 // **Returns**
 //
 // Valid `PixelView` with dimensions, format, stride, and bytes, or an empty invalid `PixelView` if stale.
 fn view_shm_image(state: State&, handle: ds::Handle) -> PixelView {
-  let img = state.shm_images.live_slot(handle);
-  guard img else { return PixelView {}; }
+  let img = state.contents.live_slot(handle);
+  guard img && !img.imported.is_set() else { return PixelView {}; }
 
   let pixels = state.pixels;
   guard pixels else { return PixelView {}; }
@@ -293,104 +261,25 @@ fn view_shm_image(state: State&, handle: ds::Handle) -> PixelView {
   };
 }
 
-// Increments the reference count of a live compositor-owned `ShmImage`.
-//
-// **Parameters**
-//
-// - `state` — Core state owning SHM images.
-// - `handle` — Generation-checked `ShmImage` handle.
-//
-// **Returns**
-//
-// `true` if retained, `false` if `handle` is stale.
-fn retain_shm_image(state: State&, handle: ds::Handle) -> bool {
-  let img = state.shm_images.live_slot(handle);
-  guard img else { return false; }
-
-  img.ref_count += 1;
-  return true;
-}
-
-// Decrements the reference count of a `ShmImage`, freeing its pixel storage and accounting on last use.
-//
-// **Parameters**
-//
-// - `state` — Core state owning SHM images and accounting.
-// - `handle` — Generation-checked `ShmImage` handle.
-// - `unpin` clears the direct slot in-flight flag when the renderer releases its pin.
-//
-// **Returns**
-//
-// `true` if a live reference was released, `false` if `handle` was stale.
-fn release_shm_image(state: State&, handle: ds::Handle, unpin: bool = false) -> bool {
-  let img = state.shm_images.live_slot(handle);
-  guard img else { return false; }
-
-  if unpin && img.direct_slot >= 0 {
-    state.direct_slots.slots[img.direct_slot].in_flight = false;
-  }
-
-  let pixels = state.pixels;
-  guard pixels else { return false; }
-
-  if img.ref_count > 1 {
-    img.ref_count -= 1;
-    return true;
-  }
-
-  let pixel_off = img.pixel_off;
-  let mmap_addr = img.mmap_addr;
-  let direct_slot = img.direct_slot;
-  let byte_len = img.byte_len;
-  let owner = img.client;
-
-  img.pixel_off = 0;
-  img.mmap_addr = 0;
-  img.direct_slot = -1;
-  img.direct_opaque = false;
-  img.repaired_bytes = 0;
-  img.damage_area = geom::Rect {};
-  img.byte_len = 0;
-  img.ref_count = 0;
-
-  if direct_slot >= 0 {
-    // renderer owns the underlying staging allocation
-    state.release_direct_slot_ref(direct_slot);
-  } else if mmap_addr != 0 {
-    let _ = platform::munmap_anon(mmap_addr, byte_len as u64);
-  } else if byte_len > 0 {
-    pixels.free_slice(pixels.items[pixel_off..pixel_off + byte_len]);
-  }
-
-  state.release_shm_copy_quota(owner, byte_len);
-
-  state.shm_images.release_slot(handle);
-  if state.shm_images.live == 0 {
-    let _ = pixels.trim();
-  }
-
-  return true;
-}
-
-// Materializes any surviving live `ShmImage` referencing a renderer-owned direct staging slot
+// Materializes any surviving live `Content` referencing a renderer-owned direct staging slot
 // before the renderer unmaps those staging buffers.
 //
 // **Parameters**
 //
 // - `state` — Core state owning live SHM images and direct slot descriptors.
 fn detach_direct_shm_images(state: State&) {
-  for i in state.shm_images.items.len {
-    if !state.shm_images.items[i].active || state.shm_images.items[i].direct_slot < 0 { continue; }
+  for i in state.contents.items.len {
+    if !state.contents.items[i].active || state.contents.items[i].direct_slot < 0 { continue; }
 
-    let handle = ds::Handle { slot: i as i32, gen: state.shm_images.items[i].gen };
+    let handle = ds::Handle { slot: i as i32, gen: state.contents.items[i].gen };
 
     if state.pixels {
       let _ = state.view_shm_image(handle);
     } else {
-      state.shm_images.items[i].mmap_addr = 0;
-      state.shm_images.items[i].direct_slot = -1;
-      state.shm_images.items[i].direct_opaque = false;
-      state.shm_images.items[i].damage_area = geom::Rect {};
+      state.contents.items[i].mmap_addr = 0;
+      state.contents.items[i].direct_slot = -1;
+      state.contents.items[i].direct_opaque = false;
+      state.contents.items[i].damage_area = geom::Rect {};
     }
   }
 }

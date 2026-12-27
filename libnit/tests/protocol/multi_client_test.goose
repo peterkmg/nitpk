@@ -97,7 +97,7 @@ fn test_multi_client_object_and_error_isolation(t: goosetest::Test&) {
 
   // client B's image bytes, opaque region, and committed frame callback remain intact
   t.assert_eq(1, srv.live_clients);
-  t.assert_eq(1, state.shm_images.live);
+  t.assert_eq(1, state.contents.live);
   t.assert_eq(1, state.frame_batches.live);
   t.assert_eq(1, state.regions.live);
 

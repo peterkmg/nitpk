@@ -113,25 +113,10 @@ struct ShmPool {
   backing: ds::Handle = ds::Handle {},
 }
 
-// Core wl_buffer protocol resource retaining a reference to its ShmBacking and validated layout.
-struct ShmBuffer {
-  active: bool = false,
-  gen: u32 = 0,
-  next_free: i32 = -1,
-  client_slot: i32 = -1,
-  object_id: u32 = 0,
-  backing: ds::Handle = ds::Handle {},
-  offset: i32 = 0,
-  width: i32 = 0,
-  height: i32 = 0,
-  stride: i32 = 0,
-  format: ShmFormat = ShmFormat.Xrgb8888,
-}
-
 // Enables SHM buffer imports and binds `pixels` as the compositor-owned pixel backing pool.
 // One-time setup: returns `false` if SHM is already bound, pools/images are live, or workers are running.
 fn enable_shm(srv: server::Server&, state: State&, pixels: slice_pool<u8>&) -> bool {
-  guard !state.pixels && state.shm_images.live == 0 && state.shm_pools.live == 0 && !state.shm_workers.started else {
+  guard !state.pixels && state.contents.live == 0 && state.shm_pools.live == 0 && !state.shm_workers.started else {
     return false;
   }
   state.pixels .= pixels;
@@ -335,30 +320,6 @@ fn release_shm_pool(state: State&, handle: ds::Handle) -> bool {
   pool.backing = ds::Handle {};
 
   state.shm_pools.release_slot(handle);
-  state.release_shm_backing(backing);
-
-  return true;
-}
-
-// Releases a `ShmBuffer` slot and drops its reference to its underlying `ShmBacking`.
-//
-// **Parameters**
-//
-// - `state` — Core state owning SHM buffers and backings.
-// - `handle` — Generation-checked `ShmBuffer` handle.
-//
-// **Returns**
-//
-// `true` if the live buffer slot was released.
-// `false` if `handle` was stale.
-fn release_shm_buffer(state: State&, handle: ds::Handle) -> bool {
-  let buffer = state.shm_buffers.live_slot(handle);
-  guard buffer else { return false; }
-
-  let backing = buffer.backing;
-  buffer.backing = ds::Handle {};
-
-  state.shm_buffers.release_slot(handle);
   state.release_shm_backing(backing);
 
   return true;

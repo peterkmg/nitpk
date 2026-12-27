@@ -98,7 +98,12 @@ fn log_stats(srv: server::Server&, state: wayland::State&) {
       .uint("direct_repairs", state.direct_slots.direct_repairs)
       .uint("repair_bytes", state.direct_slots.repair_bytes)
       .int("live_fds", state.shm.live_fds)
-      .int("backing", state.shm.total_backing_bytes);
+      .int("backing", state.shm.total_backing_bytes)
+      .uint("dma_imports", state.dma_imports)
+      .uint("dma_failures", state.dma_failures)
+      .int("dma_peak", state.dma_peak)
+      .int("dma_bytes", state.dma_bytes)
+      .int("dma_planes", state.dma_pending_fds);
   };
 }
 

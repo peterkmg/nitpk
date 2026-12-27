@@ -94,10 +94,10 @@ fn test_shm_worker_selection(t: goosetest::Test&) {
   let shmem = wayland::ShmBacking { is_shmem: true, .. };
   let external = wayland::ShmBacking { is_shmem: false, .. };
 
-  let small_packed = wayland::ShmBuffer { width: 64, height: 64, stride: 256, .. };
-  let strip_buf = wayland::ShmBuffer { width: 1, height: 65536, stride: 8, .. };
-  let wide_720 = wayland::ShmBuffer { width: 1280, height: 720, stride: 5124, .. };
-  let sparse_tall = wayland::ShmBuffer { width: 1, height: 4096, stride: 4096, .. };
+  let small_packed = wayland::ClientBuffer { width: 64, height: 64, stride: 256, .. };
+  let strip_buf = wayland::ClientBuffer { width: 1, height: 65536, stride: 8, .. };
+  let wide_720 = wayland::ClientBuffer { width: 1280, height: 720, stride: 5124, .. };
+  let sparse_tall = wayland::ClientBuffer { width: 1, height: 4096, stride: 4096, .. };
 
   t.assert_eq(1, small_packed.estimate_shm_reads(256));
   t.assert_eq(64, strip_buf.estimate_shm_reads(4));

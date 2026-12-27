@@ -53,7 +53,7 @@ fn test_reject_buffer_before_configure_ack(t: goosetest::Test&) {
     wl_req::req_surface_attach(s.req, top.wl_id, buffer, 0, 0);
     t.assert_true(harness::flush(srv, rx, tx, state, s));
     harness::assert_error(t, srv, s, top.xdg_id, xdg::SURFACE_ERROR_UNCONFIGURED_BUFFER);
-    t.assert_eq(0, state.shm_images.live);
+    t.assert_eq(0, state.contents.live);
     t.assert_eq(0, s.released_buffers.len);
     harness::close_session(t, srv, rx, tx, state, s);
   }
@@ -148,7 +148,7 @@ fn test_failed_replacement_preserves_revision(t: goosetest::Test&) {
     t.assert_eq(2, state.xdg_surfaces.items[0].current_geometry.width);
     t.assert_ne(serial, state.xdg_surfaces.items[0].current_configure.serial);
     t.assert_eq(0, state.frame_batches.live);
-    t.assert_eq(1, state.shm_images.live);
+    t.assert_eq(1, state.contents.live);
     t.assert_eq(16, state.shm.total_copy_bytes);
     harness::close_session(t, srv, rx, tx, state, s);
     t.assert_eq(0, state.shm.live_fds);
@@ -198,7 +198,7 @@ fn test_delayed_reader_after_surface_destroy(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_false(state.surfaces.items[0].image.is_set());
   t.assert_false(wayland::has_repaint_batches(srv, state));
-  t.assert_eq(1, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(1, state.contents.items[image.slot].ref_count);
   xdg_req::req_surface_destroy(s.req, top.xdg_id);
   wl_req::req_surface_destroy(s.req, top.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
@@ -211,7 +211,7 @@ fn test_delayed_reader_after_surface_destroy(t: goosetest::Test&) {
   t.assert_eq(0, s.done_callbacks.len);
   t.assert_eq(0, s.released_buffers.len);
   t.assert_true(state.view_shm_image(image).valid);
-  t.assert_true(state.release_shm_image(image));
+  t.assert_true(state.release_content(image));
   t.assert_eq(0, state.shm.total_copy_bytes);
   harness::close_session(t, srv, rx, tx, state, s);
 }
@@ -249,7 +249,7 @@ fn test_callback_limit_rolls_back_private_copy(t: goosetest::Test&) {
   t.assert_true(image.same_handle(state.surfaces.items[0].image));
   t.assert_eq(wayland::MAX_SURFACE_FRAME_BATCHES, state.frame_batches.live);
   t.assert_eq(0, s.released_buffers.len);
-  t.assert_eq(1, state.shm_images.live);
+  t.assert_eq(1, state.contents.live);
   t.assert_eq(32, state.shm.total_copied_bytes);
   t.assert_eq(16, state.shm.total_copy_bytes);
   harness::close_session(t, srv, rx, tx, state, s);

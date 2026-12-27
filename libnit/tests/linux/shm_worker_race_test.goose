@@ -241,7 +241,7 @@ fn assert_worker_shrink_error(
   live::assert_error(t, peer, f_buf, wl::SHM_ERROR_INVALID_FD);
   t.assert_eq(0, peer.released_buffers.len);
   t.assert_eq(0, state.shm.total_copy_bytes);
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
 }
 
 // Exercises disconnect + slot/gen reuse before late completion, worker shrink error, and cleanup.

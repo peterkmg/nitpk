@@ -75,7 +75,7 @@ struct ShmWorkerPool {
 // **Returns**
 //
 // Positive read operation count for packed, strip-grouped, or per-row copies.
-fn estimate_shm_reads(buf: ShmBuffer, row_bytes: i64) -> i64 {
+fn estimate_shm_reads(buf: ClientBuffer, row_bytes: i64) -> i64 {
   if buf.stride == row_bytes { return 1; }
 
   if use_shm_strips(buf.stride, row_bytes, buf.height) {
@@ -103,7 +103,7 @@ fn estimate_shm_reads(buf: ShmBuffer, row_bytes: i64) -> i64 {
 fn should_offload_shm_copy(
   state: State&,
   backing: const ShmBacking&,
-  buf: const ShmBuffer&,
+  buf: const ClientBuffer&,
   row_bytes: i64,
   copy_bytes: i64,
 ) -> bool {
@@ -187,12 +187,12 @@ fn take_inflight_shm_job(workers: ShmWorkerPool&, job_id: u64, out: ShmInflightJ
   return false;
 }
 
-// Clears `ready[slot]` and releases any unconsumed completed `ShmImage`.
+// Clears `ready[slot]` and releases any unconsumed completed `Content`.
 fn release_ready_shm_copy(state: State&, slot: i32) {
   let ready = state.shm_workers.ready[slot];
   state.shm_workers.ready[slot] = ShmReadyCopy {};
   if ready.image.is_set() {
-    let _ = state.release_shm_image(ready.image);
+    let _ = state.release_content(ready.image);
   }
 }
 
@@ -218,7 +218,7 @@ fn take_ready_shm_copy(
   }
 
   if ready.status == ShmCopyStatus.Ok {
-    let img = state.shm_images.live_slot(ready.image);
+    let img = state.contents.live_slot(ready.image);
     if img {
       state.shm.total_copied_bytes += img.byte_len as u64;
     }
@@ -229,7 +229,7 @@ fn take_ready_shm_copy(
   }
 
   if ready.image.is_set() {
-    let _ = state.release_shm_image(ready.image);
+    let _ = state.release_content(ready.image);
   }
 
   image = ds::Handle {};
@@ -242,7 +242,7 @@ fn discard_ready_shm_copy(srv: const server::Server&, state: State&, slot: i32) 
   let ready = state.shm_workers.ready[slot];
   if ready.done && ready.gen == srv.clients[slot].gen {
     state.shm_workers.ready[slot] = ShmReadyCopy {};
-    state.release_shm_image(ready.image);
+    state.release_content(ready.image);
   }
 }
 

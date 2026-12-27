@@ -1,9 +1,13 @@
 // Wire request router and O(client objects) client teardown.
 namespace wayland;
 
+import .content;
 import .decoration;
 import .desktop;
 import .desktop_ops;
+import .dmabuf.feedback;
+import .dmabuf.params;
+import .dmabuf.storage;
 import .pixels;
 import .seat.dispatch;
 import .seat.keyboard;
@@ -51,6 +55,7 @@ import .xdg.toplevel_dispatch;
 import .xdg.wm;
 import src.log.log;
 import src.proto.decoration;
+import src.proto.dmabuf;
 import src.proto.fractional;
 import src.proto.viewport;
 import src.proto.wayland;
@@ -81,6 +86,9 @@ fn request_spec(obj: server::Object, opcode: u16, version: u32) -> wire::Request
     Output _ => wl::output_request_spec(opcode, version),
     Callback => wire::RequestSpec {},
     Compositor => wl::compositor_request_spec(opcode, version),
+    Dmabuf => dma::dmabuf_v1_request_spec(opcode, version),
+    DmaParams _ => dma::buffer_params_v1_request_spec(opcode, version),
+    DmaFeedback => dma::dmabuf_feedback_v1_request_spec(opcode, version),
     Shm => wl::shm_request_spec(opcode, version),
     ShmPool _ => wl::shm_pool_request_spec(opcode, version),
     Buffer _ => wl::buffer_request_spec(opcode, version),
@@ -111,6 +119,7 @@ inline fn object_handle(obj: server::Object) -> ds::Handle {
   return match obj {
     Registry x => ds::Handle { slot: x.slot, gen: x.gen },
     ShmPool x => ds::Handle { slot: x.slot, gen: x.gen },
+    DmaParams x => ds::Handle { slot: x.slot, gen: x.gen },
     Buffer x => ds::Handle { slot: x.slot, gen: x.gen },
     Viewport x => ds::Handle { slot: x.slot, gen: x.gen },
     FractionalScale x => ds::Handle { slot: x.slot, gen: x.gen },
@@ -157,6 +166,13 @@ fn finish_dispatch(
   };
 }
 
+// Stateless destructors still require an exact payload before removing the binding.
+fn release_binding(srv: server::Server&, tx: slice_pool<u8>&, call: Call, valid: bool) -> DispatchResult {
+  guard valid else { return DispatchResult.BadArgs; }
+  srv.destroy_object(tx, call.client_slot, call.obj_id, true);
+  return DispatchResult.Ok;
+}
+
 // Validates one incoming wire frame and routes it to its bound interface dispatcher.
 fn dispatch_request<OnWindow>(
   srv: server::Server&,
@@ -195,19 +211,14 @@ fn dispatch_request<OnWindow>(
     Registry _ => { srv.dispatch_registry(tx, state, call, reader) },
     Seat => { srv.dispatch_seat(tx, state, call, reader) },
     Pointer device => { srv.dispatch_pointer(tx, state, call, reader, device.gen) },
-    Keyboard _ => {
-      guard wl::decode_keyboard_release(reader) else { return srv.finish_dispatch(tx, call, DispatchResult.BadArgs); }
-      srv.destroy_object(tx, call.client_slot, call.obj_id, true);
-      DispatchResult.Ok
-    },
+    Keyboard _ => { srv.release_binding(tx, call, wl::decode_keyboard_release(reader)) },
     Fixes => { srv.dispatch_fixes(tx, state, call, reader) },
-    Output _ => {
-      guard wl::decode_output_release(reader) else { return srv.finish_dispatch(tx, call, DispatchResult.BadArgs); }
-      srv.destroy_object(tx, call.client_slot, call.obj_id, true);
-      DispatchResult.Ok
-    },
+    Output _ => { srv.release_binding(tx, call, wl::decode_output_release(reader)) },
     Callback => { DispatchResult.BadOpcode },
     Compositor => { srv.dispatch_compositor(tx, state, call, reader) },
+    Dmabuf => { srv.dispatch_dmabuf(tx, state, call, reader) },
+    DmaParams _ => { srv.dispatch_dma_params(tx, state, call, reader) },
+    DmaFeedback => { srv.release_binding(tx, call, dma::decode_dmabuf_feedback_v1_destroy(reader)) },
     Shm => { srv.dispatch_shm(tx, state, call, reader) },
     ShmPool _ => { srv.dispatch_shm_pool(tx, state, call, reader) },
     Buffer _ => { srv.dispatch_buffer(tx, state, call, reader) },
@@ -323,8 +334,10 @@ inline fn release_client_object(
     DataOffer _ => {},
     DataDevice _ => { state.data_devices.release_slot(handle); },
     DataSource _ => { srv.drop_data_source(tx, state, handle, true); },
+    DmaParams _ => { state.drop_dma_params(handle); },
+    Dmabuf, DmaFeedback => {},
     ShmPool _ => { let _ = state.release_shm_pool(handle); },
-    Buffer _ => { let _ = state.release_shm_buffer(handle); },
+    Buffer _ => { let _ = state.release_buffer(handle); },
     XdgWmBase _ => { state.wm_bases.release_slot(handle); },
     XdgPositioner _ => { state.positioners.release_slot(handle); },
     XdgSurface _ => { state.xdg_surfaces.release_slot(handle); },
@@ -390,6 +403,7 @@ fn disconnect_client<OnWindow>(
     }
   }
 
+  state.cancel_dma_wait(client_slot);
   state.cancel_client_shm_work(client_slot);
   state.disconnect_shm_client(client_slot);
   srv.close_client(rx, tx, client_slot);

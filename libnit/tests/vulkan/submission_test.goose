@@ -80,7 +80,7 @@ fn test_rejected_submission_keeps_content(t: goosetest::Test&) {
   t.assert_eq(1, out.latched);
   t.assert_eq(0, out.submitted);
   t.assert_eq(0, out.last.commit);
-  t.assert_eq(1, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(1, state.contents.items[image.slot].ref_count);
   for &sample in out.samples {
     t.assert_eq(0, sample.readers);
     t.assert_eq(0, sample.texture.image);
@@ -90,9 +90,9 @@ fn test_rejected_submission_keeps_content(t: goosetest::Test&) {
   t.assert_eq(2, out.slots[0].pending.latch);
   t.assert_eq(1, out.slots[0].pending.id);
   t.assert_eq(vk_fixture::Redraw.Unchanged, vk_fixture::redraw(device, state, out, surface, vk::submit));
-  t.assert_eq(2, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(2, state.contents.items[image.slot].ref_count);
   t.assert_true(vk_fixture::close_offscreen(device, state, out));
-  t.assert_eq(1, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(1, state.contents.items[image.slot].ref_count);
   t.assert_eq(1, out.retired);
   t.assert_eq(0, out.slots[0].target.image);
 }
@@ -135,7 +135,7 @@ fn test_shared_readers_and_late_completion(t: goosetest::Test&) {
   t.assert_eq(sample, out.slots[1].pending.sample);
   t.assert_eq(0, out.slots[1].pending.upload.buffer);
   t.assert_eq(2, out.samples[sample].readers);
-  t.assert_eq(3, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(3, state.contents.items[image.slot].ref_count);
 
   let first = vk_fixture::retire_submission(device, state, out, 1, vk::WAIT_FOREVER);
   t.assert_eq(vk_fixture::Retirement.Retired, first);
@@ -148,14 +148,14 @@ fn test_shared_readers_and_late_completion(t: goosetest::Test&) {
   t.assert_eq(vk_fixture::Retirement.Stale, vk_fixture::retire_submission(device, state, out, 1, 0));
   t.assert_eq(3, out.slots[0].pending.id);
   t.assert_eq(2, out.samples[sample].readers);
-  t.assert_eq(3, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(3, state.contents.items[image.slot].ref_count);
   let third = vk_fixture::retire_submission(device, state, out, 3, vk::WAIT_FOREVER);
   t.assert_eq(vk_fixture::Retirement.Retired, third);
   t.assert_eq(vk_fixture::Retirement.Stale, vk_fixture::retire_submission(device, state, out, 3, 0));
   t.assert_eq(1, out.samples[sample].readers);
-  t.assert_eq(2, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(2, state.contents.items[image.slot].ref_count);
   t.assert_true(vk_fixture::close_offscreen(device, state, out));
-  t.assert_eq(1, state.shm_images.items[image.slot].ref_count);
+  t.assert_eq(1, state.contents.items[image.slot].ref_count);
   t.assert_eq(3, out.retired);
 }
 

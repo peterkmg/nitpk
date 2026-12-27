@@ -247,7 +247,7 @@ fn test_destroy_intermediate_sync_flushes(t: goosetest::Test&) {
   t.assert_eq(1, state.surfaces.items[grand_h.slot].commit_seq);
   t.assert_eq(0, state.cached_commits.live);
   let img_after = state.surfaces.items[grand_h.slot].image;
-  t.assert_true(state.shm_images.is_live(img_after));
+  t.assert_true(state.contents.is_live(img_after));
 
   // subsequent state-only commit on grand stays consistent with the flushed image (no stale resurrection)
   wl_req::req_surface_commit(s.req, grand);

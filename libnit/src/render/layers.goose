@@ -112,7 +112,7 @@ fn damage_stack(out: Renderer&, state: wayland::State&) {
 
 fn release_pins(state: wayland::State&, snapshots: const scene::Snapshot[:], retired: bool) {
   for snap in snapshots {
-    let _ = state.release_shm_image(snap.image, true);
+    let _ = state.release_content(snap.image, true);
 
     if retired {
       let surface = state.surfaces.live_slot(snap.surface);
@@ -142,7 +142,7 @@ fn collapse_single_layer(device: const Device&, out: Renderer&) {
 
   let pending .= out.pending();
   for &layer in out.layers {
-    if pending.len == 1 && layer.surface.same_handle(pending[0].surface) {
+    if pending.len == 1 && layer.texture.image != 0 && layer.surface.same_handle(pending[0].surface) {
       out.texture = layer.texture;
       layer.texture = Texture {};
       out.tex_surface = layer.surface;
@@ -225,9 +225,47 @@ fn align_layer(device: const Device&, out: Renderer&, surface: ds::Handle, i: i6
   }
 }
 
+fn stage_layer(
+  device: const Device&,
+  out: Renderer&,
+  state: wayland::State&,
+  layer: Layer&,
+  snap: const scene::Snapshot&,
+  img: wayland::Content&,
+) -> bool {
+  let w = img.width as u32;
+  let h = img.height as u32;
+  let texture .= layer.texture;
+
+  if texture.width != w || texture.height != h || texture.format != img.format {
+    device.close_texture(texture);
+    guard device.open_sampled_texture(out.pipeline, w, h, img.format, texture) else { return false; }
+
+    layer.previous = scene::Snapshot {};
+  }
+
+  layer.source = 0;
+  layer.restore = 0;
+  if out.saved != 0
+    && out.saved_epoch == out.epoch
+    && out.saved_image.same_handle(snap.image)
+    && out.saved_surface.same_handle(snap.surface) {
+      layer.restore = out.saved;
+  } else if !layer.previous.image.same_handle(snap.image) {
+    layer.area = state.upload_damage(img, layer.previous, snap);
+
+    var upload = Frame {};
+    guard device.stage_pixels(out, state, img, layer.staging, upload) else { return false; }
+
+    layer.source = upload.src_buf;
+  }
+  return true;
+}
+
 fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&) -> bool {
   let pending .= out.pending();
   out.quads.clear();
+  out.read_attempt += 1;
 
   // prune before allocating for a changed stack, skipping a separate scan on steady frames
   var pruned = out.layers.len != pending.len;
@@ -236,37 +274,23 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
   for snap, i in pending {
     device.align_layer(out, snap.surface, i, pruned);
     let layer .= out.layers[i];
-    let img = state.shm_images.live_slot(snap.image);
+    let img = state.contents.live_slot(snap.image);
     guard img else { return false; }
 
-    let w = img.width as u32;
-    let h = img.height as u32;
-    let texture .= layer.texture;
-
-    if texture.width != w || texture.height != h || texture.format != img.format {
-      device.close_texture(texture);
-      guard device.open_sampled_texture(out.pipeline, w, h, img.format, texture) else { return false; }
-
-      layer.previous = scene::Snapshot {};
+    var view: vk::ImageView = 0;
+    if snap.imported.is_set() {
+      view = out.read_import(state, snap.imported);
+      guard view != 0 else { return false; }
+      if layer.texture.image != 0 { device.close_texture(layer.texture); }
+      layer.source = 0;
+      layer.restore = 0;
+    } else {
+      guard device.stage_layer(out, state, layer, snap, img) else { return false; }
+      view = layer.texture.view;
     }
 
-    layer.source = 0;
-    layer.restore = 0;
-    if out.saved != 0
-      && out.saved_epoch == out.epoch
-      && out.saved_image.same_handle(snap.image)
-      && out.saved_surface.same_handle(snap.surface) {
-        layer.restore = out.saved;
-    } else if !layer.previous.image.same_handle(snap.image) {
-      layer.area = state.upload_damage(img, layer.previous, snap);
-
-      var upload = Frame {};
-      guard device.stage_pixels(out, state, img, layer.staging, upload) else { return false; }
-
-      layer.source = upload.src_buf;
-    }
     out.quads.push(Quad {
-      view: texture.view,
+      view: view,
       bounds: snap.bounds,
       clip: snap.bounds,
       frame: snap.frame,
@@ -286,11 +310,13 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
   return true;
 }
 
-fn record_layers(out: Renderer&, target: const Target&, result: SubmitOutcome&) {
+fn record_layers(out: Renderer&, target: const Target&, result: SubmitOutcome&, family: u32) {
   let cmd = out.gfx_cmd;
   if out.query_pool != 0 {
     vk::write_timestamp(cmd, vk::STAGE_TOP_OF_PIPE, out.query_pool, 0);
   }
+
+  for reader in out.readers { vk::dma_acquire(cmd, reader.image, family); }
 
   for &layer in out.layers {
     if layer.caption.upload {
@@ -330,6 +356,8 @@ fn record_layers(out: Renderer&, target: const Target&, result: SubmitOutcome&) 
   } else {
     result.coverage = finish_composite(cmd, out.pipeline, target, out.clear_color, out.quads, opts);
   }
+
+  for reader in out.readers { vk::dma_release(cmd, reader.image, family); }
 
   if out.query_pool != 0 {
     vk::write_timestamp(cmd, vk::STAGE_ALL_COMMANDS, out.query_pool, 2);

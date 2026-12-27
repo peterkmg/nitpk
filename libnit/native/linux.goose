@@ -1,6 +1,7 @@
 // Raw Linux and POSIX C ABI bindings (constants, ABI structs, and extern declarations only).
 namespace linux;
 
+import .linux.dma_buf;
 import .linux.errno;
 import .linux.fcntl;
 import .linux.signal;

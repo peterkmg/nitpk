@@ -157,7 +157,7 @@ fn create_xdg_surface(
     return;
   }
 
-  guard !surface.image.is_set() && !state.shm_buffers.is_live(surface.attachment.buffer) else {
+  guard !surface.image.is_set() && !state.buffers.is_live(surface.attachment.buffer) else {
     post_error(srv, tx, call, xdg::WM_BASE_ERROR_INVALID_SURFACE_STATE, "surface already has a buffer");
     return;
   }

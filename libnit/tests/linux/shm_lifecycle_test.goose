@@ -203,7 +203,7 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
   t.assert_eq(36, state.shm.total_copy_bytes);
   t.assert_eq(36, state.shm.total_copied_bytes);
 
-  t.assert_true(state.retain_shm_image(img_handle));
+  t.assert_true(state.retain_content(img_handle));
   var destroy_req: u8[>..] = [];
   t.assert_true(wl_req::req_buffer_destroy(destroy_req, buf_id));
   t.assert_true(platform::socket_write(peer.peer_fd, destroy_req));
@@ -212,9 +212,9 @@ fn run_resize_and_rewrite_flow(t: goosetest::Test&) {
   t.assert_eq(0, state.shm.live_fds);
   t.assert_eq(0, state.shm.total_backing_bytes);
   t.assert_true(state.view_shm_image(img_handle).valid);
-  t.assert_true(state.release_shm_image(img_handle));
-  t.assert_true(state.release_shm_image(img_handle));
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_true(state.release_content(img_handle));
+  t.assert_true(state.release_content(img_handle));
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
@@ -303,8 +303,8 @@ fn run_forced_short_read_flow(t: goosetest::Test&) {
   assert_padded_xrgb_view(t, state.view_shm_image(img_x));
   t.assert_eq(68, state.shm.total_copied_bytes);
 
-  t.assert_true(state.release_shm_image(img_a));
-  t.assert_true(state.release_shm_image(img_x));
+  t.assert_true(state.release_content(img_a));
+  t.assert_true(state.release_content(img_x));
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
@@ -364,9 +364,9 @@ fn run_disconnect_and_slot_reuse_flow(t: goosetest::Test&) {
   t.assert_eq(128, state.shm.total_copy_bytes);
   t.assert_eq(64, state.shm.client_copy_bytes[slot]);
 
-  t.assert_true(state.release_shm_image(img1));
+  t.assert_true(state.release_content(img1));
   t.assert_eq(64, state.shm.client_copy_bytes[slot]);
-  t.assert_true(state.release_shm_image(img2));
+  t.assert_true(state.release_content(img2));
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 

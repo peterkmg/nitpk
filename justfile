@@ -45,6 +45,10 @@ test-nitpk:
 test-vulkan: _parent-protocol _shaders
     goosetest test --project libnit --target vulkan --no-coverage
 
+# Exercise the optional linear DMA-BUF importer with an independent Vulkan producer.
+test-dmabuf: build
+    python3 -B scripts/check_dmabuf.py
+
 # Exercise control subscriptions with healthy, stalled and reconnected clients.
 test-control: build
     python3 -B scripts/check_control.py build/nitpk

@@ -248,7 +248,7 @@ fn test_parent_loss_and_child_destroy_order(t: goosetest::Test&) {
   wl_req::req_surface_attach(s.req, child, buf, 0, 0);
   let cb_cached = s.commit_frame(child);
   t.assert_true(harness::flush(srv, rx, tx, state, s));
-  t.assert_eq(4, state.shm_images.live);
+  t.assert_eq(4, state.contents.live);
 
   // destroy parent toplevel, xdg_surface, and parent wl_surface while child and grand remain alive
   s.clear_events();
@@ -260,7 +260,7 @@ fn test_parent_loss_and_child_destroy_order(t: goosetest::Test&) {
 
   wayland::collect_paint_order(srv, state, order);
   t.assert_eq(0, order.len);
-  t.assert_eq(2, state.shm_images.live);
+  t.assert_eq(2, state.contents.live);
   t.assert_eq(0, state.frame_batches.live);
   t.assert_eq(0, s.done_callbacks.len);
   var deleted_cached = false;
@@ -278,7 +278,7 @@ fn test_parent_loss_and_child_destroy_order(t: goosetest::Test&) {
   t.assert_true(harness::flush(srv, rx, tx, state, s));
   t.assert_false(s.has_error);
   t.assert_eq(0, state.subsurfaces.live);
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   harness::close_session(t, srv, rx, tx, state, s);
 }
 

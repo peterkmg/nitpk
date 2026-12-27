@@ -15,6 +15,7 @@ struct Snapshot {
   surface: ds::Handle = ds::Handle {},
   commit: u64 = 0,
   image: ds::Handle = ds::Handle {},
+  imported: ds::Handle = ds::Handle {},
   pixels: geom::Size = geom::Size {},
   frame: wayland::DecorationSnapshot = wayland::DecorationSnapshot {},
   mapping: geom::BufferMapping = geom::BufferMapping {},
@@ -94,10 +95,10 @@ fn latch(
   let mapping = current.mapping;
   let window = current.window;
 
-  guard state.retain_shm_image(image_handle) else { return Snapshot {}; }
+  guard state.retain_content(image_handle) else { return Snapshot {}; }
 
   // retaining the image validated this slot and pins it until release
-  let image .= state.shm_images.items[image_handle.slot];
+  let image .= state.contents.items[image_handle.slot];
 
   let pixels = geom::Size { width: image.width, height: image.height };
   let logical = mapping.logical_size(pixels);
@@ -122,6 +123,7 @@ fn latch(
     surface: surface,
     commit: commit,
     image: image_handle,
+    imported: image.imported,
     bounds: visual.physical_bounds(scale120),
   };
 }

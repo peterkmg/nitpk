@@ -43,6 +43,8 @@ fn open_offscreen(
     }
   }
 
+  if out.ep_sem != 0 { state.dma_device = device.drm_device; }
+
   log::info("render", "offscreen") {
     it.uint("width", width)
       .uint("height", height)

@@ -179,7 +179,7 @@ fn test_sparse_padded_fanout_and_truncation(t: goosetest::Test&) {
 fn test_padded_strip_bounds(t: goosetest::Test&) {
   let strides: i32[2] = [8, 4096];
   for stride in strides {
-    let buf = wayland::ShmBuffer { offset: 7, width: 1, height: 1025, stride: stride, .. };
+    let buf = wayland::ClientBuffer { offset: 7, width: 1, height: 1025, stride: stride, .. };
     var pixels = default<u8[4100]>();
     var calls: i64 = 0;
     var bytes: i64 = 0;

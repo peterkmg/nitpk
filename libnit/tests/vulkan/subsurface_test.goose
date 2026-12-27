@@ -312,11 +312,11 @@ fn test_subsurface_inflight_loss_and_reuse(t: goosetest::Test&) {
   t.assert_true(device.submit_frame(out, state, frame, -1));
   t.assert_eq(2, out.painted().len);
   let child_img = out.painted()[1].image;
-  t.assert_eq(2, state.shm_images.items[child_img.slot].ref_count);
+  t.assert_eq(2, state.contents.items[child_img.slot].ref_count);
 
   // disconnect client A while GPU frame is in flight; pinned child image stays alive at ref_count=1
   wayland::disconnect_client(srv, rx, tx, state, a.slot);
-  t.assert_eq(1, state.shm_images.items[child_img.slot].ref_count);
+  t.assert_eq(1, state.contents.items[child_img.slot].ref_count);
 
   // connect client B reusing A's surface slots, then retire A's GPU frame
   var b = harness::Session {};
@@ -330,7 +330,7 @@ fn test_subsurface_inflight_loss_and_reuse(t: goosetest::Test&) {
   rt.repaint.restricted = true;
   t.assert_eq(vk::SUCCESS, vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER));
   t.assert_true(device.retire_frame(out, -1, state, rt));
-  t.assert_false(state.shm_images.is_live(child_img));
+  t.assert_false(state.contents.is_live(child_img));
   t.assert_eq(0, state.surfaces.items[b_root_h.slot].painted);
   t.assert_eq(0, state.surfaces.items[b_child_h.slot].painted);
   t.assert_eq(0, wayland::deliver_repaint_batches(srv, tx, state, 10, rt.repaint));

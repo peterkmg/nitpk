@@ -91,7 +91,7 @@ fn verify_shm_layout<C>(t: C&, r: binary::Reader&) {
   }
 }
 
-// Attempts to reserve and commit one synthetic `ShmImage` under `owner` and checks copy caps.
+// Attempts to reserve and commit one synthetic `Content` under `owner` and checks copy caps.
 //
 // **Parameters**
 //
@@ -118,7 +118,7 @@ fn try_commit_image<C>(
 
   let dst = pixels.alloc_slice(copy_bytes);
   let pixel_off = pixels.items.range_index(dst);
-  let buf = wayland::ShmBuffer {
+  let buf = wayland::ClientBuffer {
     active: true,
     width: w,
     height: h,
@@ -132,7 +132,7 @@ fn try_commit_image<C>(
   t.assert_eq(copy_bytes, view.bytes.len);
   live_images.push(img);
 
-  t.assert_true(state.shm_images.live <= state.shm.limits.max_images);
+  t.assert_true(state.contents.live <= state.shm.limits.max_images);
   t.assert_true(state.shm.total_copy_bytes <= state.shm.limits.max_server_copy_bytes);
   t.assert_true(state.shm.client_copy_bytes[owner.slot] <= state.shm.limits.max_client_copy_bytes);
 }
@@ -176,15 +176,15 @@ fn step_shm_accounting<C>(
     2 => {
       if live_images.len > 0 {
         let idx = (op as i64) % live_images.len;
-        t.assert_true(state.retain_shm_image(live_images[idx]));
-        t.assert_true(state.release_shm_image(live_images[idx]));
+        t.assert_true(state.retain_content(live_images[idx]));
+        t.assert_true(state.release_content(live_images[idx]));
       }
     },
     _ => {
       if (op & 4) != 0 && live_images.len > 0 {
         let last = live_images[live_images.len - 1];
         live_images.pop();
-        t.assert_true(state.release_shm_image(last));
+        t.assert_true(state.release_content(last));
         t.assert_false(state.view_shm_image(last).valid);
       } else {
         state.disconnect_shm_client(slot);
@@ -228,10 +228,10 @@ fn fuzz_shm_layout_and_limits(t: goosetest::Test&, data: const u8[:]) {
   }
 
   for img in live_images {
-    t.assert_true(state.release_shm_image(img));
+    t.assert_true(state.release_content(img));
   }
 
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 }
 
@@ -248,7 +248,7 @@ fn assert_pixels_match<C>(
   t: C&,
   backing: const u8[:],
   dst: const u8[:],
-  buf: wayland::ShmBuffer,
+  buf: wayland::ClientBuffer,
   row_bytes: i64,
 ) {
   for y in buf.height as i64 {
@@ -338,7 +338,7 @@ fn fuzz_shm_copy_pixels(t: goosetest::Test&, data: const u8[:]) {
       backing.len
     },
   };
-  let buf = wayland::ShmBuffer {
+  let buf = wayland::ClientBuffer {
     active: true,
     offset: offset,
     width: width,

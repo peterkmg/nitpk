@@ -28,7 +28,7 @@ fn apply_cached_surface_fields(state: State&, surf: Surface&, cc: CachedCommit&)
   if full_damage {
     surf.current.damage.clear_region();
 
-    let img = state.shm_images.live_slot(surf.image);
+    let img = state.contents.live_slot(surf.image);
     if img {
       let sz = surf.mapping.logical_size(geom::Size { width: img.width, height: img.height });
       let _ = surf.current.damage.apply_region_rect(geom::RegionOp.Add, geom::Rect {
@@ -76,7 +76,7 @@ recursive fn apply_cached_commit(
   state.free_cached_commit_shell(commit_h);
 
   if image_kind != AttachmentKind.Unchanged {
-    let _ = state.release_shm_image(prev_image);
+    let _ = state.release_content(prev_image);
   }
 
   state.promote_cached_callbacks(surf_h, seq, commit_h);

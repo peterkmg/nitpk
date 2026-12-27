@@ -101,7 +101,7 @@ fn stage_fallback_image(
   device: const Device&,
   staging: DirectStaging&,
   state: wayland::State&,
-  img: const wayland::ShmImage&,
+  img: const wayland::Content&,
   bytes: i64,
 ) -> bool {
   if staging.buffer != 0
@@ -134,7 +134,7 @@ fn stage_pixels(
   device: const Device&,
   out: Renderer&,
   state: wayland::State&,
-  img: const wayland::ShmImage&,
+  img: const wayland::Content&,
   staging: DirectStaging&,
   frame: Frame&,
 ) -> bool {
@@ -165,7 +165,7 @@ fn stage_source(
   state: wayland::State&,
   frame: Frame&,
 ) -> bool {
-  let img = state.shm_images.live_slot(frame.snapshot.image);
+  let img = state.contents.live_slot(frame.snapshot.image);
   guard img else { return false; }
 
   frame.img_format = img.format;
@@ -208,7 +208,7 @@ fn stage_source(
 // Partial uploads require adjacent, identity-mapped source pixels in compatible storage.
 fn upload_damage(
   state: wayland::State&,
-  img: const wayland::ShmImage&,
+  img: const wayland::Content&,
   prev: const scene::Snapshot&,
   next: const scene::Snapshot&,
 ) -> geom::Rect {

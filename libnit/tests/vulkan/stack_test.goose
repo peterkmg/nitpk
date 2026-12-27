@@ -338,7 +338,7 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
   let third = b.commit_frame(second.wl_id);
   t.assert_true(harness::flush(srv, rx, tx, state, b));
   t.assert_eq(0, wayland::deliver_repaint_batches(srv, tx, state, 1, rt.repaint));
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
 
   for i in 2 {
     if i == 1 {
@@ -350,7 +350,7 @@ fn test_stalled_peer_and_skipped_commits(t: goosetest::Test&) {
     t.assert_eq(vk::SUCCESS, vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER));
     t.assert_true(device.retire_frame(out, -1, state, rt));
     t.assert_eq(i + 1, wayland::deliver_repaint_batches(srv, tx, state, 2, rt.repaint));
-    t.assert_eq(2, state.shm_images.live);
+    t.assert_eq(2, state.contents.live);
     t.assert_eq(texture, out.layers[0].texture.image);
   }
   t.assert_true(harness::drain_outbound(srv, tx, b));
@@ -399,7 +399,7 @@ fn test_inflight_disconnect_and_reuse(t: goosetest::Test&) {
   t.assert_eq(32, out.upload_bytes);
   let retained = out.painted()[0].image;
   wayland::disconnect_client(srv, rx, tx, state, a.slot);
-  t.assert_eq(1, state.shm_images.items[retained.slot].ref_count);
+  t.assert_eq(1, state.contents.items[retained.slot].ref_count);
   var c = harness::Session {};
   harness::open_session(t, srv, rx, tx, state, c);
   defer wayland::disconnect_client(srv, rx, tx, state, c.slot);
@@ -418,7 +418,7 @@ fn test_inflight_disconnect_and_reuse(t: goosetest::Test&) {
   rt.repaint.restricted = true;
   t.assert_eq(vk::SUCCESS, vk::wait_fence(device.handle, out.rendered, vk::WAIT_FOREVER));
   t.assert_true(device.retire_frame(out, -1, state, rt));
-  t.assert_false(state.shm_images.is_live(retained));
+  t.assert_false(state.contents.is_live(retained));
   t.assert_eq(0, wayland::deliver_repaint_batches(srv, tx, state, 3, rt.repaint));
   submit_stack(t, device, out, state, srv, tx);
   t.assert_eq(16, out.upload_bytes);

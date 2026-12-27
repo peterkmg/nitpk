@@ -92,7 +92,7 @@ fn record_commit_trace(
 // - `tx` - Shared transmit byte pool.
 // - `state` - Core state owning surfaces and SHM images.
 // - `call` - Commit request targeting the surface.
-// - `buffer` - Replaced `ShmBuffer` handle to release on the wire, or empty for non-replacement commits.
+// - `buffer` - Replaced `ClientBuffer` handle to release on the wire, or empty for non-replacement commits.
 // - `arrival_ns` - Monotonic socket-arrival timestamp (`0` when tracing is off).
 fn finish_commit_release(
   srv: server::Server&,
@@ -120,9 +120,13 @@ fn finish_commit_release(
   let surface = state.surfaces.live_slot(call.handle);
   guard surface;
 
-  let copied_img = state.shm_images.live_slot(surface.image);
+  let copied_img = state.contents.live_slot(surface.image);
   guard copied_img;
 
+  if copied_img.imported.is_set() {
+    if tracing { state.record_commit_trace(surface, arrival_ns, 0, 0); }
+    return;
+  }
   if tracing {
     let repaired = copied_img.repaired_bytes;
     let read_bytes = if repaired > 0 { repaired } else { copied_img.byte_len };
@@ -138,8 +142,7 @@ fn finish_commit_release(
   };
 }
 
-// Acquires a private pixel image for a replacement commit, either from a completed worker copy,
-// by offloading to a bounded worker (pausing the client), or synchronously for small shmem copies.
+// Pin an imported image after the writer signals or acquire a private SHM copy.
 //
 // **Parameters**
 //
@@ -158,13 +161,15 @@ fn acquire_commit_image(
   srv: server::Server&,
   state: State&,
   call: Call,
-  buffer: const ShmBuffer&,
+  buffer: const ClientBuffer&,
   synchronized: bool,
   arrival_ns: i64&,
 ) -> ds::Handle, ShmCopyStatus {
   let slot = call.client_slot;
   let gen = srv.clients[slot].gen;
   let owner = ds::Handle { slot: slot, gen: gen };
+
+  if buffer.imported.is_set() { return srv.acquire_dma(state, owner, buffer.imported); }
 
   var ready_img = ds::Handle {};
   var ready_status = ShmCopyStatus.Ok;
@@ -221,7 +226,7 @@ fn publish_desync_commit<OnWindow>(
   surface.commit_seq += 1;
 
   if apply.kind != AttachmentKind.Unchanged {
-    state.release_shm_image(apply.prev);
+    state.release_content(apply.prev);
   }
 
   let unmap = apply.kind == AttachmentKind.Detach && apply.prev.is_set();
@@ -280,7 +285,7 @@ fn stage_sync_commit(
 
   guard state.can_commit_frame_callbacks(cur) else {
     if apply.kind == AttachmentKind.Replace {
-      state.release_shm_image(apply.image);
+      state.release_content(apply.image);
     }
 
     post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "too many committed frame callbacks");
@@ -292,6 +297,12 @@ fn stage_sync_commit(
   let _ = srv.commit_frame_callbacks(tx, state, call, commit_h);
 
   return true;
+}
+
+// A buffered request keeps its original socket timestamp across an asynchronous wait.
+fn commit_arrival(srv: const server::Server&, slot: i32) -> i64 {
+  let arrival = srv.clients[slot].last_read_ns;
+  return if arrival != 0 { arrival } else { clock_ns() };
 }
 
 // Publishes a complete revision and releases the client source after the last read.
@@ -330,10 +341,7 @@ fn commit_surface<OnWindow>(srv: server::Server&, tx: slice_pool<u8>&, state: St
   }
 
   let tracing = log::frame_trace_enabled();
-  var arrival_ns = if tracing { srv.clients[call.client_slot].last_read_ns } else { 0 };
-  if tracing && arrival_ns == 0 {
-    arrival_ns = clock_ns();
-  }
+  var arrival_ns = if tracing { srv.commit_arrival(call.client_slot) } else { 0 };
 
   let synchronized = initial.subsurface.is_set() && state.is_effectively_sync(call.handle);
   let replace = kind == AttachmentKind.Replace;
@@ -343,7 +351,11 @@ fn commit_surface<OnWindow>(srv: server::Server&, tx: slice_pool<u8>&, state: St
     if srv.clients[call.client_slot].paused { return; }
 
     guard status == ShmCopyStatus.Ok else {
-      srv.post_shm_copy_error(tx, state, attachment.buffer, status);
+      if buffer.imported.is_set() {
+        post_error(srv, tx, call, wl::DISPLAY_ERROR_NO_MEMORY, "cannot acquire DMA-BUF content");
+      } else {
+        srv.post_shm_copy_error(tx, state, attachment.buffer, status);
+      }
       return;
     }
 
@@ -360,7 +372,7 @@ fn commit_surface<OnWindow>(srv: server::Server&, tx: slice_pool<u8>&, state: St
   }
 
   guard srv.commit_frame_callbacks(tx, state, call, ds::Handle {}) else {
-    if replace { state.release_shm_image(image); }
+    if replace { state.release_content(image); }
     return;
   }
 

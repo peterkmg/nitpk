@@ -1,4 +1,5 @@
 c_sources_linux = [
+  "native/linux/dma_buf_shim.c",
   "native/linux/errno_shim.c",
   "native/linux/fcntl_shim.c",
   "native/linux/signal_shim.c",
@@ -19,6 +20,7 @@ c_sources_linux = [
   "../build/xdg-shell.c",
   "native/vulkan/commands_shim.c",
   "native/vulkan/device_shim.c",
+  "native/vulkan/dmabuf_shim.c",
   "native/vulkan/pipeline_shim.c",
   "native/vulkan/query_shim.c",
   "native/vulkan/resources_shim.c",

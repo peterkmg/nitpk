@@ -88,6 +88,8 @@ fn dispatch_poll_event<DrainRequests, OnWindow, OnUserFd>(
         return server::slot_bit(slot);
       } else if server::is_user_tag(ev.tag) {
         OnUserFd(ev.tag, ev.events);
+      } else {
+        wayland::ready_dma_wait(srv, state, ev.tag);
       }
     },
   }

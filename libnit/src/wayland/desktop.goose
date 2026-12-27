@@ -126,7 +126,7 @@ fn publish_window(state: State&, handle: ds::Handle, top: ds::Handle, geometry: 
   let surface = state.surfaces.live_slot(handle);
   guard surface else { return false; }
 
-  let image = state.shm_images.live_slot(surface.image);
+  let image = state.contents.live_slot(surface.image);
   guard image else { return false; }
 
   let size = surface.mapping.logical_size(geom::Size { width: image.width, height: image.height });

@@ -123,7 +123,7 @@ fn is_non_toplevel_visible(state: State&, surface: ds::Handle, target: const Sur
 
   return state.is_tree_visible(surface)
     && state.xdg_surfaces.is_live(target.xdg_surface)
-    && state.shm_images.is_live(target.image);
+    && state.contents.is_live(target.image);
 }
 
 // Reports whether a live surface is currently eligible to receive repaint frame callbacks.
@@ -158,7 +158,7 @@ inline fn is_surface_visible(state: State&, surface: ds::Handle, target: const S
   if target.role == SurfaceRole.XdgToplevel {
     return target.visible
       && state.xdg_surfaces.is_live(target.xdg_surface)
-      && state.shm_images.is_live(target.image);
+      && state.contents.is_live(target.image);
   }
 
   return state.is_non_toplevel_visible(surface, target);
@@ -253,7 +253,7 @@ fn clear_surface_content(state: State&, handle: ds::Handle) {
   surface.offset_x = 0;
   surface.offset_y = 0;
 
-  state.release_shm_image(image);
+  state.release_content(image);
 }
 
 // Releases pending and committed values before a surface slot can be reused.

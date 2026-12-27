@@ -39,7 +39,7 @@ fn assert_healthy_peer_progress(
 
   let img_h, status = live::copy_buffer(t, srv, state, peer, buf_id);
   t.assert_eq(wayland::ShmCopyStatus.Ok, status);
-  t.assert_true(state.release_shm_image(img_h));
+  t.assert_true(state.release_content(img_h));
 
   var cleanup: u8[>..] = [];
   t.assert_true(wl_req::req_buffer_destroy(cleanup, buf_id));
@@ -78,7 +78,7 @@ fn run_shrink_before_copy(
   let img_h, st = state.copy_shm_buffer(buf_h, srv.clients[bad_peer.slot].gen);
   t.assert_eq(wayland::ShmCopyStatus.BackingTruncated, st);
   t.assert_false(img_h.is_set());
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 
   wayland::post_shm_copy_error(srv, tx, state, buf_h, st);
@@ -134,7 +134,7 @@ fn run_shrink_during_copy(
   t.assert_eq(wayland::ShmCopyStatus.BackingTruncated, st);
   t.assert_false(img_h.is_set());
   t.assert_eq(2, chunks);
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 
   wayland::post_shm_copy_error(srv, tx, state, buf_h, st);
@@ -227,7 +227,7 @@ fn assert_padded_short_and_err_reads(
   // one strip includes the interior gaps but ends at the last pixel
   t.assert_eq((rows * 8 - 4) / 2, short_calls);
   assert_tall_padded_view(t, state.view_shm_image(img_ok), rows);
-  t.assert_true(state.release_shm_image(img_ok));
+  t.assert_true(state.release_content(img_ok));
 
   // injected ReadError (-1) mid-row rolls back cleanly without leaking images or bytes
   var fail_calls: i64 = 0;
@@ -245,7 +245,7 @@ fn assert_padded_short_and_err_reads(
   };
   t.assert_eq(wayland::ShmCopyStatus.ReadError, st_err);
   t.assert_false(img_err.is_set());
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 
   // injected bogus oversized return (> dst.len) also fails cleanly as ReadError
@@ -307,7 +307,7 @@ fn run_padded_fault_cases(
   };
   t.assert_eq(wayland::ShmCopyStatus.BackingTruncated, st_tr);
   t.assert_false(img_tr.is_set());
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, state.shm.total_copy_bytes);
 
   wayland::post_shm_copy_error(srv, tx, state, buf_h, st_tr);

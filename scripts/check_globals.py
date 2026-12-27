@@ -14,6 +14,7 @@ from bench import WaylandClient, open_compositor, open_headless_labwc, pack_msg,
 
 
 ALIASES = {
+    "linux-dmabuf-v1": "zwp_linux_dmabuf_v1",
     "xdg-shell": "xdg_wm_base",
     "xdg-decoration-unstable-v1": "zxdg_decoration_manager_v1",
     "viewporter": "wp_viewporter",
@@ -29,6 +30,7 @@ def interfaces():
     ).strip())
     paths = [
         Path("/usr/share/wayland/wayland.xml"),
+        protocols / "stable/linux-dmabuf/linux-dmabuf-v1.xml",
         protocols / "stable/xdg-shell/xdg-shell.xml",
         protocols / "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
         protocols / "stable/viewporter/viewporter.xml",
@@ -79,6 +81,7 @@ def check_bind_events(client, obj, version, spec):
     expected = {
         "wl_output": {"geometry", "mode", "done", "scale", "name", "description"},
         "wl_shm": {"format"},
+        "zwp_linux_dmabuf_v1": {"format", "modifier"} if version < 4 else set(),
         "wl_seat": {"capabilities", "name"},
     }.get(name, set())
     required = {e.attrib["name"] for e in events
@@ -104,6 +107,8 @@ def check_bind_events(client, obj, version, spec):
                 continue
             if target != obj or opcode >= len(events) or int(events[opcode].get("since", "1")) > version:
                 raise RuntimeError(f"{name} v{version} unexpected event {target}.{opcode}")
+            if name == "zwp_linux_dmabuf_v1" and version >= 4:
+                raise RuntimeError("legacy DMA-BUF event on a feedback binding")
             seen.add(events[opcode].attrib["name"])
     finally:
         client.sock.setblocking(False)
@@ -159,6 +164,9 @@ def audit(mode, session, env, xml, versions):
         time.sleep(.05)
 
     print(f"\n{mode}\n{listing}", flush=True)
+    # The offscreen backend advertises imports only on a capable device.
+    if mode != "offscreen" or "zwp_linux_dmabuf_v1" not in found:
+        expected.pop("zwp_linux_dmabuf_v1", None)
     if len(found) != len(pairs) or found != expected:
         raise RuntimeError(f"{mode} expected {expected}, received {pairs}")
 

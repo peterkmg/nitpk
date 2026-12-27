@@ -226,6 +226,7 @@ fn close_renderer_with<WaitFence, WaitIdle>(
       };
     }
 
+    if state.dma_device != 0 { device.close_imports(out, state); }
     device.destroy_renderer_vulkan(out);
   }
 

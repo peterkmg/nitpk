@@ -13,6 +13,7 @@ const GLOBAL_DATA_DEVICE_MANAGER: u32 = 7;
 const GLOBAL_DECORATION: u32 = 8;
 const GLOBAL_VIEWPORTER: u32 = 9;
 const GLOBAL_FRACTIONAL: u32 = 10;
+const GLOBAL_DMABUF: u32 = 11;
 
 // Checks both prerequisites for advertising and binding the SHM global.
 fn can_bind_shm(srv: server::Server&, state: State&) -> bool {
@@ -24,6 +25,7 @@ inline fn global_iface(name: u32) -> const u8[:] {
   return match name {
     GLOBAL_COMPOSITOR => wl::COMPOSITOR_INTERFACE,
     GLOBAL_XDG_WM_BASE => xdg::WM_BASE_INTERFACE,
+    GLOBAL_DMABUF => dma::DMABUF_V1_INTERFACE,
     GLOBAL_SHM => wl::SHM_INTERFACE,
     GLOBAL_FIXES => wl::FIXES_INTERFACE,
     GLOBAL_SUBCOMPOSITOR => wl::SUBCOMPOSITOR_INTERFACE,
@@ -41,6 +43,7 @@ inline fn global_version(srv: server::Server&, state: State&, name: u32) -> u32 
   return match name {
     GLOBAL_COMPOSITOR => ADVERTISED_COMPOSITOR_VERSION,
     GLOBAL_XDG_WM_BASE => xdg::WM_BASE_VERSION,
+    GLOBAL_DMABUF => if state.dma_device != 0 { dma::DMABUF_V1_VERSION } else { 0 },
     GLOBAL_SHM => if srv.can_bind_shm(state) { wl::SHM_VERSION } else { 0 },
     GLOBAL_FIXES => wl::FIXES_VERSION,
     GLOBAL_SUBCOMPOSITOR => wl::SUBCOMPOSITOR_VERSION,
@@ -67,6 +70,7 @@ fn advertise_globals(srv: server::Server&, tx: slice_pool<u8>&, client_slot: i32
     GLOBAL_COMPOSITOR,
     GLOBAL_XDG_WM_BASE,
     GLOBAL_SHM,
+    GLOBAL_DMABUF,
     GLOBAL_FIXES,
     GLOBAL_SUBCOMPOSITOR,
     GLOBAL_DATA_DEVICE_MANAGER,
@@ -273,6 +277,7 @@ fn dispatch_registry(
       srv.create_wm_base(tx, state, call.client_slot, req.id, req.version);
       log_global_bound(call.client_slot, req);
     },
+    GLOBAL_DMABUF => { srv.bind_dma(tx, state, call, req); },
     GLOBAL_SHM => {
       guard srv.can_bind_shm(state) else {
         post_error(srv, tx, call, wl::DISPLAY_ERROR_INVALID_OBJECT, "unknown global binding");

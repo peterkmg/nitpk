@@ -172,7 +172,7 @@ fn release_submission(device: const render::Device&, state: wayland::State&, sam
     }
   }
 
-  state.release_shm_image(frame.snapshot.image);
+  state.release_content(frame.snapshot.image);
   frame = Submission {};
 }
 

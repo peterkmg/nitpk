@@ -3,6 +3,7 @@ namespace render;
 
 import .device_probe;
 import .frame_trace;
+import .imports;
 import .surface;
 import native.vulkan;
 import src.log.log;
@@ -38,6 +39,7 @@ struct Device {
   family: u32 = 0,
   sem_fd_fn: u64 = 0,
   sync_fd_supported: bool = false,
+  drm_device: u64 = 0,
   host_query_reset: bool = false,
   buffer_address: bool = false,
   max_width: u32 = 0,
@@ -322,38 +324,6 @@ fn finish_open_physical(
   };
 }
 
-// Probes optional timestamp calibration, dedicated transfer queue, and sync_fd extensions.
-fn probe_optional_extensions(
-  instance: vk::Instance,
-  probe: const OptionalProbe&,
-  extensions: const vk::Extension[:],
-  dev_ext_bytes: u8[>..]&,
-  dev_ext_count: u32&,
-) -> OptionalDeviceCaps {
-  var caps = OptionalDeviceCaps {};
-  let _ = vk::queue_timestamp_bits(probe.physical, probe.family, caps.valid_bits);
-
-  let want_cal = probe.calibrate && caps.valid_bits > 0 && probe.timestamp_period > 0.0;
-  caps.use_calibrated = want_cal
-    && probe_calibrated_timestamps(instance, probe.physical, extensions, caps.cal_is_khr);
-  if caps.use_calibrated {
-    let cal_ext = if caps.cal_is_khr {
-      vk::EXT_KHR_CALIBRATED_TIMESTAMPS
-    } else {
-      vk::EXT_EXT_CALIBRATED_TIMESTAMPS
-    };
-    vk::append_extension(dev_ext_bytes, cal_ext);
-    dev_ext_count += 1;
-  }
-
-  if probe.want_dma && probe.family == 0 && caps.valid_bits == TIMESTAMP_MAX_BITS {
-    caps.transfer = probe_transfer_family(probe.physical);
-  }
-  caps.use_sync_fd = probe.enable_sync_fd
-    && probe_sync_fd_ext(probe.physical, extensions, dev_ext_bytes, dev_ext_count);
-  return caps;
-}
-
 // Opens one candidate physical device if it meets Vulkan 1.4, optional WSI, and queue requirements.
 fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const DeviceRequests&) -> DeviceReject {
   var props = vk::Properties {};
@@ -403,15 +373,15 @@ fn try_open_physical(device: Device&, physical: vk::PhysicalDevice, req: const D
   };
   let opt = probe_optional_extensions(device.instance, opt_probe, extensions, dev_ext_bytes, dev_ext_count);
 
-  let cfg = vk::DeviceConfig {
+  var cfg = vk::DeviceConfig {
     family: family as u32,
     features: features,
     ext_count: dev_ext_count,
     transfer: opt.transfer,
   };
-
-  let result = vk::create_device_with(physical, cfg, dev_ext_bytes, device.handle);
-  guard check_result("vkCreateDevice", result) else { return props.skip_device(DeviceReject.DeviceCreateFailed); }
+  guard device.open_logical(physical, extensions, dev_ext_bytes, cfg, opt.use_sync_fd) else {
+    return props.skip_device(DeviceReject.DeviceCreateFailed);
+  }
 
   device.max_width = min(width, props.framebuffer_width);
   device.max_height = min(height, props.framebuffer_height);

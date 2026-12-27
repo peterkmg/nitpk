@@ -71,14 +71,25 @@ root struct State {
   unmapped_scratch: UnmapRecord[>..] = [],
   // bound once for the lifetime of an SHM-capable server
   pixels: slice_pool<u8>&? = null,
+  dma_device: u64 = 0,
+  dma_params: ds::HandlePool<DmaParams> = ds::HandlePool<DmaParams> {},
+  dma_storage: ds::HandlePool<DmaStorage> = ds::HandlePool<DmaStorage> {},
+  dma_jobs: ds::Handle[>..] = [],
+  dma_finished: ds::Handle[>..] = [],
+  dma_waits: DmaWait[server::MAX_CLIENTS] = default<DmaWait[server::MAX_CLIENTS]>(),
+  dma_bytes: i64 = 0,
+  dma_peak: i64 = 0,
+  dma_imports: u64 = 0,
+  dma_failures: u64 = 0,
+  dma_pending_fds: i32 = 0,
   shm: ShmAccounting = ShmAccounting {},
   direct_slots: DirectSlotPool = DirectSlotPool {},
   shm_workers: ShmWorkerPool = ShmWorkerPool {},
   shm_meta: ShmMetaPool = ShmMetaPool {},
   shm_backings: ds::HandlePool<ShmBacking> = ds::HandlePool<ShmBacking> {},
   shm_pools: ds::HandlePool<ShmPool> = ds::HandlePool<ShmPool> {},
-  shm_buffers: ds::HandlePool<ShmBuffer> = ds::HandlePool<ShmBuffer> {},
-  shm_images: ds::HandlePool<ShmImage> = ds::HandlePool<ShmImage> {},
+  buffers: ds::HandlePool<ClientBuffer> = ds::HandlePool<ClientBuffer> {},
+  contents: ds::HandlePool<Content> = ds::HandlePool<Content> {},
 }
 
 // Pure-value metadata identifying the client, wire object, opcode, version, and entity handle
@@ -143,8 +154,10 @@ fn object_count(state: State&) -> i64 {
     + state.frame_batches.live
     + state.shm_backings.live
     + state.shm_pools.live
-    + state.shm_buffers.live
-    + state.shm_images.live
+    + state.buffers.live
+    + state.dma_params.live
+    + state.dma_storage.live
+    + state.contents.live
 }
 
 // Constructs a handle from `(slot, gen)` and checks liveness in `pool`.
@@ -194,7 +207,7 @@ fn resolve_object(
       _ => { return ds::Handle {}, false; },
     },
     Buffer => match entry.obj {
-      Buffer buffer => { return state.shm_buffers.live_handle(buffer.slot, buffer.gen); },
+      Buffer buffer => { return state.buffers.live_handle(buffer.slot, buffer.gen); },
       _ => { return ds::Handle {}, false; },
     },
     DataDevice => match entry.obj {

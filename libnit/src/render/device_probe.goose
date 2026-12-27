@@ -331,3 +331,35 @@ fn probe_sync_fd_ext(
 
   return true;
 }
+
+// Probes optional timestamp calibration, dedicated transfer queue, and sync_fd extensions.
+fn probe_optional_extensions(
+  instance: vk::Instance,
+  probe: const OptionalProbe&,
+  extensions: const vk::Extension[:],
+  dev_ext_bytes: u8[>..]&,
+  dev_ext_count: u32&,
+) -> OptionalDeviceCaps {
+  var caps = OptionalDeviceCaps {};
+  let _ = vk::queue_timestamp_bits(probe.physical, probe.family, caps.valid_bits);
+
+  let want_cal = probe.calibrate && caps.valid_bits > 0 && probe.timestamp_period > 0.0;
+  caps.use_calibrated = want_cal
+    && probe_calibrated_timestamps(instance, probe.physical, extensions, caps.cal_is_khr);
+  if caps.use_calibrated {
+    let cal_ext = if caps.cal_is_khr {
+      vk::EXT_KHR_CALIBRATED_TIMESTAMPS
+    } else {
+      vk::EXT_EXT_CALIBRATED_TIMESTAMPS
+    };
+    vk::append_extension(dev_ext_bytes, cal_ext);
+    dev_ext_count += 1;
+  }
+
+  if probe.want_dma && probe.family == 0 && caps.valid_bits == TIMESTAMP_MAX_BITS {
+    caps.transfer = probe_transfer_family(probe.physical);
+  }
+  caps.use_sync_fd = probe.enable_sync_fd
+    && probe_sync_fd_ext(probe.physical, extensions, dev_ext_bytes, dev_ext_count);
+  return caps;
+}

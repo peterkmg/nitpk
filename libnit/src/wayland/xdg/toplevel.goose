@@ -119,7 +119,7 @@ fn is_toplevel_mapped(state: State&, handle: ds::Handle) -> bool {
   let surface = state.surfaces.live_slot(shell.surface);
   guard surface else { return false; }
 
-  return state.shm_images.is_live(surface.image);
+  return state.contents.is_live(surface.image);
 }
 
 // Discards role attributes and moves direct children to their next ancestor.

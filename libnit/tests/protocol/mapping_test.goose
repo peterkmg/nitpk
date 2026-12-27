@@ -43,7 +43,7 @@ fn test_replace_pending_and_committed_content(t: goosetest::Test&) {
   wl_req::req_surface_attach(s.req, top.wl_id, argb, 5, 6);
   wl_req::req_surface_attach(s.req, top.wl_id, xrgb, -1, 2);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
-  t.assert_eq(0, state.shm_images.live);
+  t.assert_eq(0, state.contents.live);
   t.assert_eq(0, s.released_buffers.len);
 
   var source: u8[16] = [0x55; 16];
@@ -100,7 +100,7 @@ fn assert_role_reset(t: goosetest::Test&, state: wayland::State&) {
   t.assert_eq(0, state.xdg_surfaces.items[1].acked_configure.serial);
   t.assert_eq(0, state.xdg_surfaces.items[1].pending_configures.len);
   t.assert_eq(0, state.xdg_surfaces.items[1].current_geometry.width);
-  t.assert_eq(2, state.shm_images.live);
+  t.assert_eq(2, state.contents.live);
 }
 
 fn test_unmap_resets_role_and_reparents_children(t: goosetest::Test&) {
@@ -159,7 +159,7 @@ fn test_unmap_resets_role_and_reparents_children(t: goosetest::Test&) {
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   t.assert_true(state.is_toplevel_mapped(role));
   t.assert_false(state.toplevels.items[2].parent.is_set());
-  t.assert_eq(3, state.shm_images.live);
+  t.assert_eq(3, state.contents.live);
 
   xdg_req::req_surface_ack_configure(s.req, parent.xdg_id, stale);
   t.assert_true(harness::flush(srv, rx, tx, state, s));

@@ -41,7 +41,7 @@ fn test_repeated_mapped_disconnect(t: goosetest::Test&) {
     let _ = peer.drain();
     t.assert_false(peer.has_error);
     t.assert_ne(0, peer.configure_serial);
-    t.assert_eq(0, state.shm_images.live);
+    t.assert_eq(0, state.contents.live);
 
     var source: u8[64] = [turn as u8; 64];
     t.assert_true(platform::pwrite_all(fd, source, 0));
@@ -58,7 +58,7 @@ fn test_repeated_mapped_disconnect(t: goosetest::Test&) {
     t.assert_false(peer.has_error);
     t.assert_eq(1, peer.released_buffers.len);
     t.assert_eq(buffer, peer.released_buffers[0]);
-    t.assert_eq(1, state.shm_images.live);
+    t.assert_eq(1, state.contents.live);
     t.assert_eq(1, state.shm.live_fds);
     t.assert_eq(64, state.shm.total_copy_bytes);
     t.assert_eq(64, state.shm.total_backing_bytes);
@@ -79,7 +79,7 @@ fn test_repeated_mapped_disconnect(t: goosetest::Test&) {
   }
 
   t.assert_eq(2048, state.shm.total_copied_bytes);
-  t.assert_eq(1, state.shm_images.items.len);
+  t.assert_eq(1, state.contents.items.len);
 }
 
 // Verifies padded-stride boundaries, truncation, and single-row copies on SHM rect shims.

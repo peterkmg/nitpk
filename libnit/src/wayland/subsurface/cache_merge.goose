@@ -126,7 +126,7 @@ recursive fn merge_cached_commit(
   let surf_h = state.cached_commits.items[dst_h.slot].surface;
   let dropped = state.merge_cached_fields(dst_h.slot, src_h.slot);
   if dropped.is_set() {
-    let _ = state.release_shm_image(dropped);
+    let _ = state.release_content(dropped);
   }
 
   state.rebind_cached_callbacks(surf_h, src_h, dst_h);
@@ -266,7 +266,7 @@ fn stage_cached_commit(
 
   let dropped = surf.merge_pending_into_cached(cc, apply, damage, merging);
   if dropped.is_set() {
-    let _ = state.release_shm_image(dropped);
+    let _ = state.release_content(dropped);
   }
 
   srv.snapshot_cached_children(tx, state, surface_h, commit_h, merging);

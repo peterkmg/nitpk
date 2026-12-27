@@ -104,10 +104,10 @@ fn run_two_peer_cap_checks(t: goosetest::Test&) {
   let _, st2_over = live::copy_buffer(t, srv, state, p2, p2_buf);
   t.assert_eq(wayland::ShmCopyStatus.LimitExceeded, st2_over);
 
-  t.assert_true(state.release_shm_image(img1));
+  t.assert_true(state.release_content(img1));
   let img2, st2_ok = live::copy_buffer(t, srv, state, p2, p2_buf);
   t.assert_eq(wayland::ShmCopyStatus.Ok, st2_ok);
-  t.assert_true(state.release_shm_image(img2));
+  t.assert_true(state.release_content(img2));
 
   var bad_resize: u8[>..] = [];
   t.assert_true(wl_req::req_shm_pool_resize(bad_resize, p2_pool, 128));

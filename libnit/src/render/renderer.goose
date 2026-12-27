@@ -68,6 +68,9 @@ root struct Renderer {
   painted_b: bool = false,
   surfaces: ds::Handle[>..] = [],
   layers: Layer[>..] = [],
+  imports: ImportedImage[>..] = [],
+  read_attempt: u64 = 0,
+  readers: Reader[>..] = [],
   quads: Quad[>..] = [],
   upload_bytes: i64 = 0,
   last: scene::Snapshot = scene::Snapshot {},
@@ -249,7 +252,7 @@ fn record_prepare_trace(out: Renderer&, state: wayland::State&, is_clear: bool, 
 // A caption adds a sampled quad even for a single surface.
 inline fn needs_layers(out: Renderer&) -> bool {
   let stack .= out.pending();
-  return stack.len > 1 || (stack.len == 1 && stack[0].frame.caption != 0);
+  return stack.len > 1 || (stack.len == 1 && (stack[0].frame.caption != 0 || stack[0].imported.is_set()));
 }
 
 // Stage a single source for the specialized transfer path or prepare the ordered quad list.
@@ -263,6 +266,7 @@ fn prepare_frame(
   let stage0 = if tracing { clock_ns() } else { 0 };
 
   out.effects.pipeline.parameters = 0;
+  if out.readers.len > 0 { out.readers.clear(); }
   guard device.prepare_pipe_upload(out, state, frame) else { return false; }
 
   if out.layers.len > 0 || out.needs_layers() {
@@ -306,6 +310,9 @@ fn service_frame<Acquire>(
   state: wayland::State&,
   rt: reactor::Loop&,
 ) -> bool {
+  if state.dma_jobs.len > 0 { device.service_imports(out, srv, state); }
+  defer if state.dma_finished.len > 0 { device.collect_imports(out, srv, tx, state); }
+
   if out.submitted && (rt.gpu_fence_ready || out.sync_fd < 0) {
     rt.gpu_fence_ready = false;
     guard device.retire_frame(out, srv.epfd, state, rt) else { return false; }
@@ -395,7 +402,7 @@ inline fn commit_submitted_state(
 
   for snap, i in out.painted() {
     if out.layers.len > 0 { out.layers[i].previous = snap; }
-    let img = state.shm_images.live_slot(snap.image);
+    let img = state.contents.live_slot(snap.image);
     if img && img.direct_slot >= 0 { state.direct_slots.slots[img.direct_slot].in_flight = true; }
   }
 

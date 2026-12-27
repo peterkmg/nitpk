@@ -161,7 +161,7 @@ fn test_direct_shm_copy_lazy_mmap_and_repair(t: goosetest::Test&) {
   t.assert_eq(1, state.direct_slots.direct_copies);
   t.assert_eq(0, state.shm_backings.items[0].map_addr);
 
-  let img0 = state.shm_images.live_slot(state.surfaces.items[0].image);
+  let img0 = state.contents.live_slot(state.surfaces.items[0].image);
   guard img0 else {
     t.assert_true(false);
     return;
@@ -279,8 +279,8 @@ fn stress_parallel_commits<C>(
   t.assert_false(peer.has_error);
 
   let img0_h = state.surfaces.items[0].image;
-  t.assert_true(state.retain_shm_image(img0_h));
-  let slot0 = state.shm_images.items[img0_h.slot].direct_slot;
+  t.assert_true(state.retain_content(img0_h));
+  let slot0 = state.contents.items[img0_h.slot].direct_slot;
   t.assert_eq(1, state.direct_slots.slots[slot0].live_refs);
 
   src.fill_rect(w * 4, geom::Rect { width: w, height: h }, [44, 55, 66, 2]);
@@ -290,13 +290,13 @@ fn stress_parallel_commits<C>(
   let _ = peer.drain();
 
   let img1_h = state.surfaces.items[0].image;
-  t.assert_ne(slot0, state.shm_images.items[img1_h.slot].direct_slot);
+  t.assert_ne(slot0, state.contents.items[img1_h.slot].direct_slot);
 
   let view0 = state.view_shm_image(img0_h);
   t.assert_true(view0.valid);
   assert_pixel(t, view0.bytes, 0, [11, 22, 33, 255]);
   t.assert_eq(0, state.direct_slots.slots[slot0].live_refs);
-  t.assert_true(state.release_shm_image(img0_h));
+  t.assert_true(state.release_content(img0_h));
 
   for iter in 6 {
     let val = (70 + iter * 10) as! u8;

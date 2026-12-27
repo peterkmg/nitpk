@@ -67,7 +67,7 @@ fn dismiss_popup_surface(
   guard surface;
 
   // a replacement commit may still be paused on a private SHM copy
-  state.release_shm_image(surface.image);
+  state.release_content(surface.image);
   surface.image = ds::Handle {};
   srv.retire_surface_callbacks(tx, state, surf_h, client_slot, true);
 }
@@ -230,9 +230,15 @@ fn discard_dismissed(srv: server::Server&, tx: slice_pool<u8>&, state: State&, c
 
   let slot = call.client_slot;
   srv.discard_ready_shm_copy(state, slot);
+  state.cancel_dma_wait(slot);
 
   if surface.attachment.kind == AttachmentKind.Replace {
-    srv.send_shm_buffer_release(tx, state, surface.attachment.buffer);
+    let buffer = state.buffers.live_slot(surface.attachment.buffer);
+    if buffer && buffer.imported.is_set() {
+      state.queue_idle(buffer.imported);
+    } else {
+      srv.send_shm_buffer_release(tx, state, surface.attachment.buffer);
+    }
   }
 
   state.clear_surface_content(call.handle);

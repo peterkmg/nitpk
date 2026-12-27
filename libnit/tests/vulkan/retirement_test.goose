@@ -258,7 +258,7 @@ fn exercise_peers(
   vk_harness::step_offscreen(t, srv, rx, tx, state, loop_state);
   t.assert_eq(1, srv.live_clients);
   t.assert_eq(0, state.shm.live_fds);
-  t.assert_eq(2, state.shm_images.live);
+  t.assert_eq(2, state.contents.live);
 
   t.assert_true(live::attach(srv, owner));
   t.assert_eq(slot, owner.slot);

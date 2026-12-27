@@ -2,22 +2,22 @@
 namespace wayland;
 
 // A buffer destroyed after attach leaves the previous content in place.
-fn resolve_attachment(state: State&, attachment: Attachment&) -> ShmBuffer? {
+fn resolve_attachment(state: State&, attachment: Attachment&) -> ClientBuffer? {
   guard attachment.kind == AttachmentKind.Replace else { return null; }
 
-  let buffer = state.shm_buffers.live_slot(attachment.buffer);
+  let buffer = state.buffers.live_slot(attachment.buffer);
   if !buffer { attachment.kind = AttachmentKind.Unchanged; }
   return buffer;
 }
 
 // A state-only commit can reinterpret the existing private image.
-fn commit_pixels(state: State&, surface: Surface&, kind: AttachmentKind, buffer: const ShmBuffer?) -> geom::Size {
+fn commit_pixels(state: State&, surface: Surface&, kind: AttachmentKind, buffer: const ClientBuffer?) -> geom::Size {
   if buffer {
     return geom::Size { width: buffer.width, height: buffer.height };
   }
 
   if kind == AttachmentKind.Unchanged {
-    let image = state.shm_images.live_slot(state.effective_prev_image(surface));
+    let image = state.contents.live_slot(state.effective_prev_image(surface));
     if image {
       return geom::Size { width: image.width, height: image.height };
     }
