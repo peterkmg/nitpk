@@ -3,6 +3,7 @@ namespace render;
 
 import os;
 
+import .caption;
 import .staging;
 import native.vulkan;
 import src.ds.handle;
@@ -24,6 +25,7 @@ struct Layer {
   restore: vk::Image = 0,
   texture: Texture = Texture {},
   staging: DirectStaging = DirectStaging {},
+  caption: CaptionTexture = CaptionTexture {},
 }
 
 // Result of latching the committed paint stack for a single frame submission.
@@ -80,6 +82,14 @@ fn damage_stack(out: Renderer&, state: wayland::State&) {
     let change = scene::surface_change(prev, next);
     if change == scene::SurfaceChange.Unchanged { continue; }
 
+    if change == scene::SurfaceChange.Caption {
+      for &target in out.targets {
+        let extent = geom::Rect { width: target.width as i32, height: target.height as i32 };
+        target.history.damage_rect(extent, scene::title_bounds(next.frame), geom::apply_region_rect);
+      }
+      continue;
+    }
+
     let current: wayland::Surface? = if change != scene::SurfaceChange.Move && out.scale120 == scene::SCALE_DENOM {
       state.surfaces.live_slot(next.surface)
     } else {
@@ -115,6 +125,7 @@ fn release_pins(state: wayland::State&, snapshots: const scene::Snapshot[:], ret
 
 fn close_layers(device: const Device&, out: Renderer&) {
   for &layer in out.layers {
+    device.close_caption(layer.caption);
     device.close_texture(layer.texture);
     device.close_direct_staging(layer.staging);
   }
@@ -161,6 +172,7 @@ fn prune_stale_layers(device: const Device&, out: Renderer&) {
       if kept != i { out.layers[kept] = out.layers[i]; }
       kept += 1;
     } else {
+      device.close_caption(out.layers[i].caption);
       device.close_texture(out.layers[i].texture);
       device.close_direct_staging(out.layers[i].staging);
     }
@@ -171,7 +183,7 @@ fn prune_stale_layers(device: const Device&, out: Renderer&) {
 
 // Transfer ownership across single-window and multi-window frames after the previous fence.
 fn reconcile_layers(device: const Device&, out: Renderer&) {
-  if out.pending().len <= 1 {
+  if !out.needs_layers() {
     device.collapse_single_layer(out);
     return;
   }
@@ -261,6 +273,10 @@ fn prepare_layers(device: const Device&, out: Renderer&, state: wayland::State&)
       sample: snap.sample_rect(),
       transform: snap.mapping.transform,
     });
+
+    if snap.frame.caption != 0 || layer.caption.texture.image != 0 {
+      guard device.prepare_caption(out, state, layer, snap) else { return false; }
+    }
   }
 
   if out.tex_surface.is_set() || out.saved != 0 {
@@ -277,6 +293,13 @@ fn record_layers(out: Renderer&, target: const Target&, result: SubmitOutcome&) 
   }
 
   for &layer in out.layers {
+    if layer.caption.upload {
+      let strip .= layer.caption.texture;
+      record_upload(cmd, strip, layer.caption.staging.buffer, geom::Rect {});
+      let _ = finish_texture_upload_barrier(cmd, strip, target, Redraw.Skip);
+      result.upload_bytes += (strip.width as i64) * strip.height * 4;
+    }
+
     if layer.restore != 0 {
       restore_texture_from_saved(cmd, layer.restore, layer.texture);
       out.restores += 1;

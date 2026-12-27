@@ -133,6 +133,7 @@ fn prepare_pipe_upload(
   let can_keep = !frame.is_clear
     && out.layers.len == 0
     && out.pending().len == 1
+    && frame.snapshot.frame.caption == 0
     && frame.snapshot.surface.same_handle(pipe.surface);
 
   if can_keep {

@@ -44,8 +44,9 @@ fn schema() {
   buf.append("\"include\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"^[^/]\"}},");
   buf.append("\"output\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"scale120\"],");
   buf.append("\"properties\":{\"scale120\":{\"type\":\"integer\",\"minimum\":120,\"maximum\":480,\"default\":120}}},");
-  buf.append("\"decoration\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"border_width\"],");
-  buf.append("\"properties\":{\"border_width\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":");
+  buf.append("\"decoration\":{\"type\":\"object\",\"additionalProperties\":false,\"minProperties\":1,");
+  buf.append("\"properties\":{\"icon\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"^[^/]\"},");
+  buf.append("\"border_width\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":");
   json::format_int(buf, MAX_BORDER);
   buf.append(",\"default\":");
   json::format_int(buf, DEFAULT_BORDER);

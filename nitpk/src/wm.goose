@@ -5,6 +5,7 @@ import slice_pool;
 
 import libnit;
 import src.config.model;
+import src.titles.cache;
 
 // Runtime compositor state (ready for live-reloaded TOML bindings, rules, workspaces, and IPC).
 root struct Nitpk {
@@ -12,6 +13,7 @@ root struct Nitpk {
   focus_on_map: bool = true,
   refocus_top: bool = true,
   metadata: u64 = 0,
+  titles: titles::Cache = titles::Cache {},
   active: config::Active = config::Active {},
 }
 

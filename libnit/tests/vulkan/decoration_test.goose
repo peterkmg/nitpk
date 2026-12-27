@@ -60,6 +60,7 @@ fn check_frame(t: goosetest::Test&, scale: i32) {
 
   let title = verify_frame(t, display, actual, scale);
   let top = state.surfaces.items[0].window.toplevel;
+  check_caption(t, display, actual, title, scale);
   t.assert_true(wayland::configure_toplevel_size(srv, tx, state, top, 750, 550));
   decor_req::req_toplevel_decoration_v1_set_mode(s.req, decoration, 1);
   t.assert_true(harness::sync(srv, rx, tx, state, s));
@@ -78,6 +79,8 @@ fn check_frame(t: goosetest::Test&, scale: i32) {
   t.assert_true(harness::sync(srv, rx, tx, state, s));
   stack_test::compare_redraw(t, display, actual, 750 * 550 * 4);
   t.assert_eq(3, state.frame_rebuilds);
+  t.assert_eq(0, state.caption_bytes);
+  t.assert_eq(0, out.layers.len);
   t.assert_eq(0, actual[title]);
   t.assert_eq(0, out.last.frame.outer.width);
   t.assert_eq((750 * scale + 119) / 120, out.last.bounds.width);
@@ -142,5 +145,46 @@ fn change_border(t: goosetest::Test&, display: stack_test::Display&, actual: u8[
   t.assert_eq(2, state.frame_rebuilds);
   t.assert_true(wayland::hit_test(srv, state, 35, 60).frame);
   stack_test::compare_redraw(t, display, actual, 0);
-  t.assert_ne(0, actual[title]);
+  t.assert_eq(255, actual[title + 1]);
+}
+
+// Replacing a strip leaves the client texture intact. Every second draw forces a full redraw.
+fn check_caption(t: goosetest::Test&, display: stack_test::Display&, actual: u8[>..]&, title: i32, scale: i32) {
+  let state = display.state;
+  let out = display.out;
+  guard state && out else {
+    t.assert_true(false);
+    return;
+  }
+
+  let top = state.surfaces.items[0].window.toplevel;
+  let width = 64 * scale / 120;
+  let height = 24 * scale / 120;
+  var bytes: u8[>..] = [];
+  bytes.resize((width as i64) * height * 4, 255);
+  t.assert_true(state.set_caption(top, width, height, bytes));
+  t.assert_eq(bytes.len, state.caption_bytes);
+  stack_test::compare_redraw(t, display, actual, bytes.len);
+  t.assert_eq(255, actual[title]);
+
+  let view = out.layers[0].caption.texture.view;
+  let revision = state.desktop.revision;
+  t.assert_false(state.set_caption(top, width, height, bytes[1..]));
+  t.assert_eq(revision, state.desktop.revision);
+
+  for i in bytes.len / 4 { bytes[4 * i] = 0; }
+  t.assert_true(state.set_caption(top, width, height, bytes));
+  stack_test::compare_redraw(t, display, actual, bytes.len);
+  t.assert_eq(view, out.layers[0].caption.texture.view);
+  t.assert_eq(0, actual[title + 2]);
+  t.assert_eq(255, actual[title + 1]);
+
+  t.assert_true(state.set_caption(top, 0, 0, []));
+  stack_test::compare_redraw(t, display, actual, 0);
+  t.assert_eq(0, out.layers.len);
+  t.assert_eq(0, state.caption_bytes);
+
+  t.assert_true(state.set_caption(top, width, height, bytes));
+  stack_test::compare_redraw(t, display, actual, bytes.len);
+  t.assert_eq(bytes.len, state.caption_bytes);
 }

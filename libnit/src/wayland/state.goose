@@ -46,6 +46,7 @@ root struct State {
   keyboard_devices: FocusDevices = FocusDevices {},
   desktop: Desktop = Desktop {},
   frame_style: FrameStyle = FrameStyle {},
+  caption_bytes: i64 = 0,
   frame_rebuilds: u64 = 0,
   output: OutputState = OutputState {},
   next_serial: u32 = 1,

@@ -8,6 +8,7 @@ import .cli.parse;
 import .config.command;
 import .config.reload;
 import .control.command;
+import .titles.cache;
 import .wm;
 import libnit;
 
@@ -141,6 +142,8 @@ fn handle_user_fd<B, R>(
       log::info("nitpk", "received shutdown signal");
       srv.running = false;
     }
+  } else if tag == titles::TAG_TITLE {
+    targets.compositor.titles.receive(state, targets.compositor.active);
   } else if tag >= control::LISTENER {
     targets.hub.handle(srv, tx, state, tag, targets.compositor.metadata);
   } else {
@@ -169,6 +172,10 @@ fn dispatch_events<B, R, OnWindow, Drain>(
 
     guard polled else { return false; }
     if !srv.running { break; }
+
+    const if !same<B, backend::Headless> {
+      compositor.titles.schedule(srv, state, compositor.active, compositor.metadata);
+    }
 
     let serviced = targets.b.service(targets.renderer, srv, tx, state, rt) {
       s,
@@ -302,6 +309,7 @@ fn run_session<B, R>(
   renderer: R&,
 ) -> bool {
   var compositor = wm::Nitpk {};
+  defer compositor.titles.stop();
   var srv = server::Server {};
   var rx = slice_pool<u8> {};
   var tx = slice_pool<u8> {};

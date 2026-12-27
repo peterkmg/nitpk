@@ -129,6 +129,7 @@ fn latch(
 // Classify a pair once before applying its damage to each target history.
 enum SurfaceChange {
   Unchanged,
+  Caption,
   Move,
   Full,
   Delta
@@ -150,6 +151,10 @@ fn surface_change(prev: const Snapshot&, next: const Snapshot&) -> SurfaceChange
         return SurfaceChange.Move;
     }
   }
+  if prev.frame.caption != next.frame.caption {
+    if prev.surface.same_handle(next.surface) && prev.commit == next.commit { return SurfaceChange.Caption; }
+    return SurfaceChange.Move;
+  }
   if !prev.surface.same_handle(next.surface) { return SurfaceChange.Full; }
   if prev.commit == next.commit { return SurfaceChange.Unchanged; }
   if next.commit < prev.commit
@@ -158,6 +163,16 @@ fn surface_change(prev: const Snapshot&, next: const Snapshot&) -> SurfaceChange
       return SurfaceChange.Full;
   }
   return SurfaceChange.Delta;
+}
+
+// Only the area between the top edges can contain title pixels.
+fn title_bounds(frame: const wayland::DecorationSnapshot&) -> geom::Rect {
+  return geom::Rect {
+    x: frame.inner.x,
+    y: frame.outer.y,
+    width: frame.inner.width,
+    height: frame.inner.y - frame.outer.y,
+  };
 }
 
 // Applies a consecutive commit's damage or covers the entire change across a gap.
@@ -177,6 +192,10 @@ fn damage_surface(
   damage: const geom::Region&,
 ) {
   let change = surface_change(prev, next);
+  if change == SurfaceChange.Caption {
+    history.damage_rect(extent, title_bounds(next.frame), geom::apply_region_rect);
+    return;
+  }
   if change == SurfaceChange.Move {
     history.damage_move(extent, prev.footprint(), next.footprint());
     return;

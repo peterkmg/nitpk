@@ -374,7 +374,7 @@ fn submit_single_queue(
   let target .= out.targets[frame.idx];
   guard out.begin_gfx_cmd() else { return false; }
 
-  if out.pending().len > 1 {
+  if out.layers.len > 0 {
     out.record_layers(target, result);
   } else {
     out.record_single(target, frame, upload, result);
@@ -401,7 +401,7 @@ fn submit_gfx(
   result: SubmitOutcome&,
 ) -> bool {
   let upload = out.resolve_gfx_upload(frame);
-  let stacked = out.pending().len > 1;
+  let stacked = out.layers.len > 0;
   let use_overlap = !stacked
     && device.dma != 0
     && !frame.is_clear

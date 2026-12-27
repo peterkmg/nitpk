@@ -3,6 +3,7 @@ namespace config;
 
 import std;
 
+import .icon;
 import libnit;
 import src.utils.ascii;
 
@@ -50,6 +51,7 @@ struct Rule {
 }
 
 struct Settings {
+  icon: Icon = Icon {},
   scale120: u32 = 120,
   border_width: i32 = DEFAULT_BORDER,
   bindings: Binding[..MAX_BINDINGS] = [],
@@ -71,6 +73,7 @@ struct Candidate {
 }
 
 struct Active {
+  icon_revision: u64 = 0,
   latest: u64 = 0,
   generation: u64 = 0,
   settings: Settings = Settings {},
@@ -81,6 +84,7 @@ fn publish(active: Active&, candidate: const Candidate&) -> bool {
   guard candidate.sequence == active.latest
     && candidate.sequence > active.generation
     && candidate.error.len == 0 else { return false; }
+  if active.settings.icon.bytes != candidate.settings.icon.bytes { active.icon_revision += 1; }
   active.settings = candidate.settings;
   active.generation = candidate.sequence;
   return true;

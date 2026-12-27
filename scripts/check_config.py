@@ -4,8 +4,20 @@ import os
 from pathlib import Path
 import sys
 import signal
+import struct
 import subprocess
+import zlib
 import time
+
+
+def icon_png(side=16):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
+    rows = (b"\x00" + bytes([12, 35, 67, 128]) * side) * side
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 def check_config(server, root):
@@ -52,6 +64,19 @@ def check_config(server, root):
     error = validate(b'[decoration]\nborder_width = [1 2]')
     if error["at"]["line"] != 2:
         raise RuntimeError(error)
+    theme = root / "theme"
+    theme.mkdir()
+    icon = theme / "icon.png"
+    (theme / "style.toml").write_text('[decoration]\nicon="icon.png"')
+    themed = b'include=["theme/style.toml"]'
+    for invalid in (b"not a PNG" * 10, icon_png()[:40], icon_png(17), icon_png() + bytes(65536)):
+        icon.write_bytes(invalid)
+        validate(themed)
+    icon.write_bytes(icon_png())
+    validate(themed, True)
+    validate(b'[decoration]\nicon="theme/icon.png"\nborder_width=0', True)
+    validate(b'[decoration]\nicon=1')
+    validate(b'[decoration]\nicon="/icon.png"')
     config.write_bytes(valid)
 
     log = root / "config.log"

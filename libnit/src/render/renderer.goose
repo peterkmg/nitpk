@@ -246,6 +246,12 @@ fn record_prepare_trace(out: Renderer&, state: wayland::State&, is_clear: bool, 
   }
 }
 
+// A caption adds a sampled quad even for a single surface.
+inline fn needs_layers(out: Renderer&) -> bool {
+  let stack .= out.pending();
+  return stack.len > 1 || (stack.len == 1 && stack[0].frame.caption != 0);
+}
+
 // Stage a single source for the specialized transfer path or prepare the ordered quad list.
 fn prepare_frame(
   device: const Device&,
@@ -259,14 +265,14 @@ fn prepare_frame(
   out.effects.pipeline.parameters = 0;
   guard device.prepare_pipe_upload(out, state, frame) else { return false; }
 
-  if out.layers.len > 0 || out.pending().len > 1 {
+  if out.layers.len > 0 || out.needs_layers() {
     device.reconcile_layers(out);
   }
 
   if frame.is_clear {
     out.invalidate_replays();
     device.close_texture(out.texture);
-  } else if out.pending().len > 1 {
+  } else if out.needs_layers() {
     if !device.prepare_layers(out, state) { return false; }
   } else if !device.stage_source(out, state, frame) {
     return false;

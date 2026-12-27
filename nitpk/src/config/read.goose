@@ -119,17 +119,25 @@ fn apply_field(loader: Loader&, out: Candidate&, field: const toml::Node&) -> bo
   }
 
   if field.key == "decoration" {
-    guard field.kind == toml::TABLE && field.count == 1 else { return out.fail("expected border_width"); }
-
-    let border = field.child(0);
-    out.locate(border);
-    guard border.key == "border_width" && border.kind == toml::INTEGER else {
-      return out.fail("expected integer border_width");
+    guard field.kind == toml::TABLE && field.count > 0 else { return out.fail("expected decoration options"); }
+    for i in field.count {
+      let option = field.child(i);
+      out.locate(option);
+      if option.key == "icon" {
+        var path = default<u8[MAX_PATH]>();
+        let n = option.text(path);
+        guard n > 0 && read_icon(out.at.path, path[..n], out.settings.icon) else {
+          return out.fail("expected a relative 16x16 PNG icon of at most 64 KiB");
+        }
+      } else {
+        guard option.key == "border_width" && option.kind == toml::INTEGER else {
+          return out.fail("expected integer border_width or icon");
+        }
+        let width = toml::integer(option.raw[0]);
+        guard width >= 0 && width <= MAX_BORDER else { return out.fail("border_width out of range"); }
+        out.settings.border_width = width as i32;
+      }
     }
-
-    let width = toml::integer(border.raw[0]);
-    guard width >= 0 && width <= MAX_BORDER else { return out.fail("border_width out of range"); }
-    out.settings.border_width = width as i32;
     return true;
   }
 

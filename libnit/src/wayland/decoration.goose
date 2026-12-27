@@ -1,6 +1,8 @@
 // A plain frame is the area between two rectangles. Paint and hit testing use the same edges.
 namespace wayland;
 
+import .caption;
+
 struct FrameStyle {
   title: i32 = 0,
   border: i32 = 0,
@@ -8,6 +10,7 @@ struct FrameStyle {
 }
 
 struct DecorationSnapshot {
+  caption: u64 = 0,
   rgb: u32 = 0,
   outer: geom::Rect = geom::Rect {},
   inner: geom::Rect = geom::Rect {},
@@ -18,6 +21,7 @@ fn refresh_frame(state: State&, win: Window&, decorated: bool) {
   let prev = win.frame;
   if !decorated {
     if prev.outer.width > 0 {
+      state.release_caption(win);
       win.frame = DecorationSnapshot {};
       state.frame_rebuilds += 1;
     }
@@ -44,7 +48,7 @@ fn refresh_frame(state: State&, win: Window&, decorated: bool) {
     width: geom::clamp_i32((inner.width as i64) + border + border),
     height: geom::clamp_i32((inner.height as i64) + title + border),
   };
-  win.frame = DecorationSnapshot { outer: outer, inner: inner, rgb: state.frame_style.rgb };
+  win.frame = DecorationSnapshot { caption: prev.caption, outer: outer, inner: inner, rgb: state.frame_style.rgb };
   state.frame_rebuilds += 1;
 }
 

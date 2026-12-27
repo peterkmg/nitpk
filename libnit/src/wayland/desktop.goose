@@ -12,6 +12,7 @@ struct Window {
   geometry: geom::Rect = geom::Rect {},
   visual: geom::Rect = geom::Rect {},
   member: bool = false,
+  caption: Caption = Caption {},
   frame: DecorationSnapshot = DecorationSnapshot {},
 }
 
@@ -179,6 +180,7 @@ fn unlink_mapped_window(
 
   let _ = srv.unmap_subtree_children(tx, state, handle, notify, 0);
   state.desktop.stack.list_unlink(state.surfaces, handle, surface);
+  state.release_caption(surface.window);
   surface.window = Window {};
   state.desktop.revision += 1;
 

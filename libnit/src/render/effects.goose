@@ -66,7 +66,10 @@ fn reserve_effects(device: const Device&, effects: Effects&, format: i32, count:
 //
 // True when the current frame can draw the effect, false for invalid input or setup failure.
 fn stage_effects(device: const Device&, out: Renderer&, styles: const Effect[:]) -> bool {
-  guard !out.submitted && out.pending().len > 1 && out.pending().len == out.quads.len else { return false; }
+  guard !out.submitted
+    && out.pending().len > 1
+    && out.pending().len == out.layers.len
+    && out.quads.len >= out.pending().len else { return false; }
   guard styles.len == out.quads.len && out.effects.pipeline.parameters == 0 else { return false; }
 
   for style in styles {
@@ -98,14 +101,17 @@ fn stage_effects(device: const Device&, out: Renderer&, styles: const Effect[:])
 
 // Scene damage already accounts for motion, restacking and removal.
 fn damage_effects(out: Renderer&, styles: const Effect[:]) {
-  for snap, i in out.pending() {
+  let stacked = out.layers.len > 0;
+  let count = if stacked { out.quads.len } else { out.pending().len };
+  for i in count {
     let prev = if i < out.styles.len { out.styles[i] } else { Effect {} };
     let next = if i < styles.len { styles[i] } else { Effect {} };
     if prev.opacity == next.opacity && prev.radius == next.radius { continue; }
 
+    let bounds = if stacked { out.quads[i].bounds } else { out.pending()[i].bounds };
     for &target in out.targets {
       let extent = geom::Rect { width: target.width as i32, height: target.height as i32 };
-      target.history.damage_rect(extent, snap.bounds, geom::apply_region_rect);
+      target.history.damage_rect(extent, bounds, geom::apply_region_rect);
     }
   }
 
