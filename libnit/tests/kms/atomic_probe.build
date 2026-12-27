@@ -1,0 +1,7 @@
+c_sources_linux = [
+  "../../native/seat/libseat_shim.c",
+  "../../native/drm/xf86drm_mode_shim.c",
+];
+c_libs_linux = ["seat", "drm"];
+c_include_linux = ["/usr/include/libdrm"];
+c_flags_cc = ["-std=c23", "-Wall", "-Wextra"];

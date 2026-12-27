@@ -14,7 +14,7 @@ lint:
     goosefmt lint nitpk/nitpk.goose nitpk/src/ nitpk/native/
 
 lint-tests:
-    goosefmt lint libnit/tests/unit/ libnit/tests/protocol/ libnit/tests/linux/ libnit/tests/common/os_fd.goose libnit/tests/common/vulkan.goose libnit/tests/common/submissions.goose libnit/tests/common/upload.goose libnit/tests/common/default_wayland.goose libnit/tests/common/default_reactor.goose libnit/tests/common/default_nested.goose libnit/tests/common/harness/ libnit/tests/common/live/ libnit/tests/probe_client/ libnit/tests/probe/ libnit/tests/vulkan/ libnit/tests/fuzz/
+    goosefmt lint libnit/tests/unit/ libnit/tests/protocol/ libnit/tests/linux/ libnit/tests/common/os_fd.goose libnit/tests/common/vulkan.goose libnit/tests/common/submissions.goose libnit/tests/common/upload.goose libnit/tests/common/default_wayland.goose libnit/tests/common/default_reactor.goose libnit/tests/common/default_nested.goose libnit/tests/common/harness/ libnit/tests/common/live/ libnit/tests/probe_client/ libnit/tests/probe/ libnit/tests/kms/ libnit/tests/vulkan/ libnit/tests/fuzz/
     goosefmt lint nitpk/tests/
 
 # Run all Goose linters across libnit, native bindings, nitpk, and tests.
@@ -30,6 +30,13 @@ check: test-suites
     goose check libnit/libnit.goose
     goose check nitpk/nitpk.goose
     goose check libnit/tests/probe/probe.goose
+    goose check libnit/tests/kms/atomic_probe.goose
+
+# Build only. Running the probe changes the selected output and requires a dedicated session.
+build-kms-probe:
+    pkg-config --exists libseat libdrm
+    mkdir -p build
+    goose build libnit/tests/kms/atomic_probe.goose -o build/kms
 
 # Build the nitpk compositor binary.
 build: (_build-nitpk "build")
