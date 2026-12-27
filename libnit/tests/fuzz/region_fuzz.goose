@@ -39,6 +39,9 @@ fn fuzz_region_ops(t: goosetest::Test&, data: const u8[:]) {
   defer region.clear_region();
   defer snapshot.clear_region();
 
+  // track a small independent coverage map, including the negative quadrant
+  var covered = default<bool[64]>();
+
   var offset: i64 = 0;
   var steps: i64 = 0;
   while offset + 5 <= data.len && steps < MAX_OPS {
@@ -53,7 +56,20 @@ fn fuzz_region_ops(t: goosetest::Test&, data: const u8[:]) {
       width: decode_coord(data[offset + 3]),
       height: decode_coord(data[offset + 4]),
     };
-    let _ = region.apply_region_rect(op, rect);
+
+    if region.apply_region_rect(op, rect) {
+      let right = (rect.x as i64) + rect.width;
+      let bottom = (rect.y as i64) + rect.height;
+
+      for i in covered.len {
+        let x = (i % 8) * 4 - 16;
+        let y = (i / 8) * 4 - 16;
+        if x >= rect.x && x < right && y >= rect.y && y < bottom {
+          covered[i] = op == geom::RegionOp.Add;
+        }
+      }
+    }
+
     t.assert_true(region.rect_count >= 0);
     t.assert_true(region.rect_count <= geom::MAX_REGION_RECTS);
     offset += 5;
@@ -63,16 +79,34 @@ fn fuzz_region_ops(t: goosetest::Test&, data: const u8[:]) {
   t.assert_true(snapshot.copy_region(region));
   t.assert_eq(region.rect_count, snapshot.rect_count);
 
-  // verify copy matches source at a sample of coordinates before and after clearing source
-  var probe_x: i32 = -16;
-  while probe_x <= 16 {
-    let expected = region.region_contains(probe_x, probe_x);
-    t.assert_eq(expected, snapshot.region_contains(probe_x, probe_x));
-    probe_x += 8;
+  for point in [-16, -8, 0, 8, 16] {
+    let v = point as i32;
+    t.assert_eq(region.region_contains(v, v), snapshot.region_contains(v, v));
   }
 
-  let before_clear = region.region_contains(0, 0);
   region.clear_region();
   t.assert_eq(0, region.rect_count);
-  t.assert_eq(before_clear, snapshot.region_contains(0, 0));
+
+  check_coverage(t, snapshot, covered);
+}
+
+// Checks signed hits and the nonnegative paint boxes against the independent edit history.
+fn check_coverage(t: goosetest::Test&, snapshot: const geom::Region&, covered: const bool[:]) {
+  for i in covered.len {
+    let x = ((i % 8) * 4 - 16) as i32;
+    let y = ((i / 8) * 4 - 16) as i32;
+    t.assert_eq(covered[i], snapshot.region_contains(x, y));
+    if x < 0 || y < 0 { continue; }
+
+    var painted = false;
+    for j in snapshot.rect_count {
+      let area = snapshot.region_rect(j);
+      if x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height {
+        painted = true;
+        break;
+      }
+    }
+
+    t.assert_eq(covered[i], painted);
+  }
 }

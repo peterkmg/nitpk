@@ -83,6 +83,48 @@ fn test_fragmentation_limit_preserves_value(t: goosetest::Test&) {
   t.assert_eq(0, value.rect_count);
 }
 
+// The same shape crosses the output origin before a move and lies fully inside it afterwards.
+fn test_translated_hole_matches_clipped_paint(t: goosetest::Test&) {
+  var local = geom::Region {};
+  var moved = geom::Region {};
+  defer local.clear_region();
+  defer moved.clear_region();
+
+  for offset in [0 as i32, 12] {
+    let outer = geom::Rect { x: offset - 8, y: offset - 6, width: 20, height: 16 };
+    let hole = geom::Rect { x: offset - 2, y: offset - 3, width: 6, height: 7 };
+
+    var shape = geom::Region {};
+    defer shape.clear_region();
+    t.assert_true(shape.apply_region_rect(geom::RegionOp.Add, outer));
+    t.assert_true(shape.apply_region_rect(geom::RegionOp.Subtract, hole));
+
+    if offset == 0 {
+      local.move_region(shape);
+    } else {
+      moved.move_region(shape);
+    }
+  }
+
+  for y in 26 as i32 {
+    for x in 26 as i32 {
+      let hit = local.region_contains(x - 12, y - 12);
+      t.assert_eq(hit, moved.region_contains(x, y));
+
+      var painted = false;
+      for i in moved.rect_count {
+        let area = moved.region_rect(i);
+        if x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height {
+          painted = true;
+          break;
+        }
+      }
+
+      t.assert_eq(hit, painted);
+    }
+  }
+}
+
 // Forces odd-offset packing (offsetof == 1) for both Region32 and i32 box_at outputs.
 struct OddPackedRegion {
   lead: u8 = 0,
