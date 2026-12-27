@@ -238,8 +238,7 @@ fn stage_layer(
   let texture .= layer.texture;
 
   if texture.width != w || texture.height != h || texture.format != img.format {
-    device.close_texture(texture);
-    guard device.open_sampled_texture(out.pipeline, w, h, img.format, texture) else { return false; }
+    guard device.replace_texture(out, w, h, img.format, texture) else { return false; }
 
     layer.previous = scene::Snapshot {};
   }

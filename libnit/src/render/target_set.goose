@@ -83,6 +83,7 @@ fn reconfigure_target_format(device: const Device&, out: Renderer&, format: i32)
   device.close_effects(out.effects);
   device.close_layers(out);
   device.close_texture(out.texture);
+  device.clear_spares(out.spares);
   device.close_pipeline(out.pipeline);
 
   guard device.open_pipeline(out.pipeline, format) else { return false; }

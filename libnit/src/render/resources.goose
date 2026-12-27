@@ -154,6 +154,7 @@ fn destroy_renderer_vulkan(device: const Device&, out: Renderer&) {
   device.close_effects(out.effects);
   device.close_layers(out);
   device.close_texture(out.texture);
+  device.clear_spares(out.spares);
   device.release_targets(out);
   device.close_pipeline(out.pipeline);
 

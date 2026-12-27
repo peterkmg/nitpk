@@ -465,24 +465,10 @@ fn ensure_texture(
       return false, true;
   }
 
-  let tracing = log::frame_trace_enabled();
   out.invalidate_replays();
 
-  let c0 = if tracing { clock_ns() } else { 0 };
-  device.close_texture(out.texture);
-
-  if tracing {
-    out.trace.tex_close_ns = clock_ns() - c0;
-  }
-
-  let a0 = if tracing { clock_ns() } else { 0 };
-
-  guard device.open_sampled_texture(out.pipeline, width, height, format, out.texture) else {
+  guard device.replace_texture(out, width, height, format, out.texture) else {
     return false, false;
-  }
-
-  if tracing {
-    out.trace.tex_alloc_ns = clock_ns() - a0;
   }
 
   return true, true;

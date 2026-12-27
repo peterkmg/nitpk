@@ -35,6 +35,7 @@ root struct Renderer {
   effects: Effects = Effects {},
   styles: Effect[>..] = [],
   texture: Texture = Texture {},
+  spares: TextureCache = TextureCache {},
   targets: Target[>..] = [],
   format: i32 = 0,
   signal: vk::Semaphore = 0,
@@ -276,6 +277,7 @@ fn prepare_frame(
   if frame.is_clear {
     out.invalidate_replays();
     device.close_texture(out.texture);
+    device.clear_spares(out.spares);
   } else if out.needs_layers() {
     if !device.prepare_layers(out, state) { return false; }
   } else if !device.stage_source(out, state, frame) {
