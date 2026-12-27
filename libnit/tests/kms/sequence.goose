@@ -69,7 +69,7 @@ fn flips(out: const kms::Output&, props: const kms::Properties&, a: u32, b: u32,
   return out.current_fb() == a;
 }
 
-fn exercise(fd: i32, handle: u64, event: u8&, connector: u32, switch_vt: bool) -> bool {
+fn exercise(fd: i32, handle: u64, connector: u32, switch_vt: bool) -> bool {
   var out = kms::Output {};
   guard out.open_output(fd, connector) else {
     print("No atomic XRGB8888 primary plane or inactive seat for connector ", connector);
@@ -109,9 +109,9 @@ fn exercise(fd: i32, handle: u64, event: u8&, connector: u32, switch_vt: bool) -
   guard flips(out, props, a.fb, b.fb, gen) else { return false; }
   if switch_vt {
     print("Waiting for VT switch");
-    guard wait_for(handle, event, seat::DISABLED) else { return false; }
+    guard wait_for(handle, seat::DISABLED) else { return false; }
     // seatd can revoke master before delivering the disable callback
-    available = resume(handle, event, fd);
+    available = resume(handle, fd);
     guard available else { return false; }
   }
 

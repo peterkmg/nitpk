@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <string.h>
 
+// The probe dispatches one seat on its opening thread.
+static thread_local uint8_t event;
+
 static void enable_seat(struct libseat* seat, void* data)
 {
   (void)seat;
@@ -14,11 +17,19 @@ static void disable_seat(struct libseat* seat, void* data)
   *(uint8_t*)data = 2;
 }
 
-uintptr_t shim_seat_open(void* event)
+uint8_t shim_seat_take_event(void)
+{
+  uint8_t value = event;
+  event = 0;
+  return value;
+}
+
+uintptr_t shim_seat_open(void)
 {
   static const struct libseat_seat_listener listener
       = { .enable_seat = enable_seat, .disable_seat = disable_seat };
-  return (uintptr_t)libseat_open_seat(&listener, event);
+  event = 0;
+  return (uintptr_t)libseat_open_seat(&listener, &event);
 }
 
 int32_t shim_seat_open_device(uintptr_t seat, const char* path, void* out)

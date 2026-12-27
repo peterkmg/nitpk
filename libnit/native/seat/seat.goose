@@ -4,7 +4,9 @@ namespace seat;
 const ENABLED: u8 = 1;
 const DISABLED: u8 = 2;
 
-extern fn open(event: u8&) -> u64 = "shim_seat_open";
+extern fn open() -> u64 = "shim_seat_open";
+
+extern fn take_event() -> u8 = "shim_seat_take_event";
 
 extern fn open_device(seat: u64, path: const u8&, fd: i32&) -> i32 = "shim_seat_open_device";
 

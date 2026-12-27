@@ -10,40 +10,44 @@ import std;
 
 import .sequence;
 
-fn wait_for(handle: u64, event: u8&, expected: u8) -> bool {
+fn wait_for(handle: u64, expected: u8) -> bool {
   let end = clock_ns() + 15_000_000_000;
-  while event == 0 && clock_ns() < end {
+  while clock_ns() < end {
+    let event = seat::take_event();
+    if event != 0 { return event == expected; }
+
     guard seat::dispatch(handle, 500) >= 0 else { return false; }
   }
 
-  return event == expected;
+  return false;
 }
 
-fn session(path: const u8[:], connector: u32) -> bool {
-  var event: u8 = 0;
-  let handle = seat::open(event);
-  guard handle != 0 else { return false; }
-  defer seat::close(handle);
-
-  guard wait_for(handle, event, seat::ENABLED) else { return false; }
-  event = 0;
+fn run_device(handle: u64, path: const u8[:], connector: u32, switch_vt: bool) -> bool {
   var fd: i32 = -1;
   let id = seat::open_device(handle, path[0], fd);
   guard id >= 0 else { return false; }
 
-  let ok = exercise(fd, handle, event, connector, true)
-    && exercise(fd, handle, event, connector, false);
+  let ok = exercise(fd, handle, connector, switch_vt);
   let closed = seat::close_device(handle, id);
   let local = linux::close(fd);
   return ok && closed == 0 && local == 0;
 }
 
-fn resume(handle: u64, event: u8&, fd: i32) -> bool {
-  event = 0;
+fn session(path: const u8[:], connector: u32) -> bool {
+  let handle = seat::open();
+  guard handle != 0 else { return false; }
+
+  let ok = wait_for(handle, seat::ENABLED)
+    && run_device(handle, path, connector, true)
+    && run_device(handle, path, connector, false);
+  let closed = seat::close(handle);
+  return ok && closed == 0;
+}
+
+fn resume(handle: u64, fd: i32) -> bool {
   guard seat::disable(handle) == 0 else { return false; }
   print("Seat disabled");
-  guard wait_for(handle, event, seat::ENABLED) else { return false; }
-  event = 0;
+  guard wait_for(handle, seat::ENABLED) else { return false; }
   guard drm::is_master(fd) == 1 else { return false; }
   print("Seat resumed with DRM master");
   return true;
