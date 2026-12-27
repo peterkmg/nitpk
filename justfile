@@ -96,10 +96,21 @@ _shaders:
     [ build/effect.frag.spv -nt libnit/src/render/shaders/effect.frag ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/effect.frag -o build/effect.frag.spv
     [ build/quad.frag.spv -nt libnit/src/render/shaders/quad.frag ] || glslc --target-env=vulkan1.3 -O libnit/src/render/shaders/quad.frag -o build/quad.frag.spv
 
+# Validate the parent proxies against the installed scanner and XML even after restoring a build cache.
 _parent-protocol:
+    #!/bin/sh
+    set -eu
     mkdir -p build
-    [ build/xdg-shell-client.h -nt /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml ] || wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell-client.h
-    [ build/xdg-shell.c -nt /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml ] || wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml build/xdg-shell.c
+    xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+    tmp=$(mktemp -d build/xdg-shell.XXXXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+
+    wayland-scanner client-header "$xml" "$tmp/xdg-shell-client.h"
+    wayland-scanner private-code "$xml" "$tmp/xdg-shell.c"
+
+    for file in xdg-shell-client.h xdg-shell.c; do
+        cmp -s "$tmp/$file" "build/$file" || mv "$tmp/$file" "build/$file"
+    done
 
 _build-nitpk build *flags: _parent-protocol _shaders
     mkdir -p {{ quote(build) }}
